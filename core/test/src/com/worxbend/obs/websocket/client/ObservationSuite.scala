@@ -158,6 +158,87 @@ class ObservationSuite extends FunSuite:
       assertEquals(window.coalesced, 1L)
     assertEquals(result, Right(()))
 
+  test("an open sampling slot queues the window and does not count a drop"):
+    var removed = false
+    val lost    = SampledSubscription.offerLatest(
+      offer  = () => true,
+      remove = () =>
+        removed = true; None
+      ,
+      commit = () => fail("open slot must not commit a second copy"),
+    )
+    assertEquals(lost, 0L)
+    assert(!removed)
+
+  test("a contended offer that then queues does not count a dropped window"):
+    val offers  = Iterator(false, true)
+    var removes = 0
+    val lost    = SampledSubscription.offerLatest(
+      offer  = () => offers.next(),
+      remove = () =>
+        removes += 1; None
+      ,
+      commit = () => fail("a queued retry must not commit a second copy"),
+    )
+    assertEquals(lost, 0L)
+    assertEquals(removes, 1)
+
+  test("a replacement that never queues counts that window and does not commit it"):
+    val offers  = Iterator(false, false)
+    var commits = 0
+    val lost    = SampledSubscription.offerLatest(
+      offer  = () => offers.next(),
+      remove = () => None,
+      commit = () => commits += 1,
+    )
+    assertEquals(lost, 1L)
+    assertEquals(commits, 0)
+    assert(!offers.hasNext)
+
+  test("removing a queued window commits its replacement and counts only that removal"):
+    var offers  = 0
+    var commits = 0
+    val lost    = SampledSubscription.offerLatest(
+      offer = () =>
+        offers += 1
+        false
+      ,
+      remove = () => Some(()),
+      commit = () => commits += 1,
+    )
+    assertEquals(lost, 1L)
+    assertEquals(offers, 1)
+    assertEquals(commits, 1)
+
+  test("a missed receive still replaces the queued window on the next removal"):
+    val removed = Iterator[Option[Any]](None, Some(()))
+    var commits = 0
+    val lost    = SampledSubscription.offerLatest(
+      offer  = () => false,
+      remove = () => removed.next(),
+      commit = () => commits += 1,
+    )
+    assertEquals(lost, 1L)
+    assertEquals(commits, 1)
+    assert(!removed.hasNext)
+
+  test("an empty sampling window is not queued"):
+    val source     = Channel.buffered[Event](1)
+    val published  = Channel.buffered[Unit](1)
+    val clockIndex = new java.util.concurrent.atomic.AtomicInteger(0)
+    val times      = Vector(0L, 1000000000L)
+    val clock      = () =>
+      val index = clockIndex.getAndIncrement()
+      if index == times.size then published.send(())
+      times.lift(index).getOrElse(0L)
+    val subscription = new ObsSubscription(channel = source, () => 0L, nanoTime = clock)
+    val result       = subscription.withLatestBy(interval = 1.second, maxKeys = 1)(key = _.eventType): sampled =>
+      published.receive()
+      assertEquals(sampled.droppedWindows, 0L)
+      source.done()
+      assertEquals(sampled.next(), Next.Ended)
+    assertEquals(result, Right(()))
+
   test("sampling replaces an unread window and counts that loss deterministically"):
     val source = Channel.buffered[Event](2)
     source.send(event(index = 1))

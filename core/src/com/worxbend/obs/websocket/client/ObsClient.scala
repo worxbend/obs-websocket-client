@@ -75,9 +75,8 @@ object ObsClient:
                     logic.ask(_.fail(error = error))
                     running = false
                   case Right(_) =>
-                    logic.ask(
-                      _.traffic(direction = TrafficDirection.Sent, bytes = Utf8.encodedLength(text = encoded).toInt)
-                    )
+                    val bytes = Utf8.recordedLength(encodedBytes = Utf8.encodedLength(text = encoded))
+                    logic.ask(_.traffic(direction = TrafficDirection.Sent, bytes = bytes))
             case _: ChannelClosed => running = false
       catch
         // A defect here is a client bug, not a retryable transport fault; keep the cause for diagnosis.
@@ -99,7 +98,7 @@ object ObsClient:
               // One actor round-trip per frame: byte accounting rides along with the decode outcome.
               val decoded =
                 Protocol.decode(text = text, maxBytes = config.maxMessageBytes).left.map(SessionWire.malformed)
-              val bytes = Utf8.encodedLength(text = text).toInt
+              val bytes = Utf8.recordedLength(encodedBytes = Utf8.encodedLength(text = text))
               running = logic.ask(_.received(bytes = bytes, decoded = decoded))
       catch
         case NonFatal(cause) =>
@@ -110,7 +109,7 @@ object ObsClient:
           )
     try
       timeoutOption(config.handshakeTimeout)(identified.receive())
-        .getOrElse(Left(ObsError.Timeout(operation = "handshake")))
+        .getOrElse(identifiedOrTimeout(identified))
         .flatMap: initial =>
           val provisional =
             new ObsSession(metadata = initial, config = config, dependencies = dependencies, logic = logic, ids = ids)
@@ -137,3 +136,9 @@ object ObsClient:
                     )
                   )
     finally uninterruptible(logic.ask(_.close()).catching[ChannelClosedException].discard)
+
+  // Ox cancels the losing receive; a queued Identified value stays in the buffer.
+  private[client] def identifiedOrTimeout(
+    identified: Channel[Either[ObsError, ConnectionMetadata]]
+  ): Either[ObsError, ConnectionMetadata] =
+    identified.tryReceive().getOrElse(Left(ObsError.Timeout(operation = "handshake")))

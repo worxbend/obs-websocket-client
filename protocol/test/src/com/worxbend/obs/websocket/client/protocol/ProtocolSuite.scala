@@ -1,6 +1,7 @@
 package com.worxbend.obs.websocket.client.protocol
 
 import munit.FunSuite
+import com.github.plokhotnyuk.jsoniter_scala.core.ReaderConfig
 import com.worxbend.obs.websocket.client.protocol.requests.*
 import scala.language.implicitConversions
 
@@ -45,6 +46,14 @@ class ProtocolSuite extends FunSuite:
       ProtocolError(path            = "$", message = malformedJsonMessage),
     )
 
+  test("jsoniter's too-long string failure is the frame size limit"):
+    assertEquals(
+      JsonValue.decodeFailure(error =
+        new RuntimeException("too long string exceeded 'maxCharBufSize', offset: 0x00000010")
+      ),
+      ProtocolError.SizeLimit,
+    )
+
   test("wire envelope rejects malformed fields"):
     List("[]", "{}", "{\"op\":1.5,\"d\":{}}", "{\"op\":2147483648,\"d\":{}}", "{\"op\":6,\"d\":false}").foreach:
       input => assert(Protocol.decode(text = input).isLeft)
@@ -52,8 +61,18 @@ class ProtocolSuite extends FunSuite:
   test("JSON byte limit counts UTF-8 bytes"):
     assertEquals(JsonValue.parse(text = "\"α\"", maxBytes = 3), Left(ProtocolError.SizeLimit))
     assertEquals(JsonValue.parse(text = "0", maxBytes = 0), Left(ProtocolError.SizeLimit))
+    assertEquals(JsonValue.parse(text = "", maxBytes = 0), Left(ProtocolError.SizeLimit))
     assertEquals(JsonValue.parse(text = "1234", maxBytes = 3), Left(ProtocolError.SizeLimit))
+    assert(JsonValue.parse(text = "1234", maxBytes = 4).isRight)
     assert(JsonValue.parse(text = "\"α\"", maxBytes = 4).isRight)
+    assert(JsonValue.parse(text = "0", maxBytes = Int.MaxValue).isRight)
+
+  test("a string past jsoniter's default char buffer parses under the frame byte limit"):
+    val length = ReaderConfig.maxCharBufSize + 1
+    JsonValue.parse(text = "\"" + ("a" * length) + "\"") match
+      case Right(JsonValue.Str(value)) => assertEquals(value.length, length)
+      case Left(error)                 => fail(error.message)
+      case Right(other)                => fail(other.getClass.getSimpleName)
 
   test("nested decode failures report full dotted paths"):
     val nested = JsonValue.parse(text = """{"op":6,"d":{"requestStatus":{"result":true,"code":"high"}}}""").toOption.get

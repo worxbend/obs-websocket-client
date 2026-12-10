@@ -38,3 +38,13 @@ class Utf8Suite extends FunSuite:
     assertEquals(Utf8.encodedLength(text = of(0x78, 0xd800)), 4L) // high surrogate at the end
     assertEquals(Utf8.encodedLength(text = of(0xd800, 0xd800)), 6L) // consecutive high surrogates
     assertEquals(Utf8.encodedLength(text = of(0xdc00, 0x1f600, 0xd800)), 10L) // low, valid pair, high
+
+  test("recorded length keeps an in-range UTF-8 size"):
+    assertEquals(Utf8.recordedLength(encodedBytes = 0L), 0)
+    assertEquals(Utf8.recordedLength(encodedBytes = 1L), 1)
+    assertEquals(Utf8.recordedLength(encodedBytes = Int.MaxValue.toLong), Int.MaxValue)
+
+  test("recorded length saturates above Int.MaxValue"):
+    assertEquals(Utf8.recordedLength(encodedBytes = Int.MaxValue.toLong + 1L), Int.MaxValue)
+    assertEquals(Utf8.recordedLength(encodedBytes = 1L << 32), Int.MaxValue)
+    assertEquals(Utf8.recordedLength(encodedBytes = Long.MaxValue), Int.MaxValue)

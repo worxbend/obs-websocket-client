@@ -22,3 +22,9 @@ private[client] object Utf8:
       else total += 3
       index += 1
     total
+
+  /** `traffic` records an `Int`. Past `Int.MaxValue` the count saturates; widen `Traffic.bytes` if one frame must stay
+    * exact.
+    */
+  def recordedLength(encodedBytes: Long): Int =
+    if encodedBytes > Int.MaxValue then Int.MaxValue else encodedBytes.toInt

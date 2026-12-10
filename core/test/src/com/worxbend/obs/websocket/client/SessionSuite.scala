@@ -287,6 +287,18 @@ class SessionSuite extends FunSuite:
     assert(result.isLeft)
     assert(peer.closed.tryReceive().nonEmpty)
 
+  test("a queued Identified value is kept when the handshake receive is cancelled"):
+    supervised:
+      val identified = Channel.buffered[Either[ObsError, ConnectionMetadata]](1)
+      val metadata   = ConnectionMetadata(
+        obsWebSocketVersion  = "5.6.3",
+        negotiatedRpcVersion = 1,
+        availableRequests    = Set.empty,
+      )
+      identified.send(Right(metadata))
+      assertEquals(ObsClient.identifiedOrTimeout(identified), Right(metadata))
+      assertEquals(identified.tryReceive(), None)
+
   test("password provider authentication and redaction"):
     supervised:
       val peer     = new Peer

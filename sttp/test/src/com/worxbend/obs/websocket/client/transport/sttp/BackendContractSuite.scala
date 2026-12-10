@@ -40,6 +40,9 @@ abstract class BackendContractSuite extends FunSuite:
   /** okkhttp maps handshake rejections differently; every other adapter shares the default. */
   protected def upgradeRejectionMessage: String = "WebSocket upgrade rejected"
 
+  /** A shielded upgrade may finish as a transport failure after the deadline wins the race. */
+  protected def silentUpgradeFailure: ObsError = ObsError.Timeout(operation = "connection")
+
   /** What an empty-payload peer close surfaces as: Pekko synthesizes 1000; JDK-backed adapters surface the
     * protocol-level no-status code.
     */
@@ -162,7 +165,7 @@ abstract class BackendContractSuite extends FunSuite:
       assertTcpReleased(socket = socket)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
       connect(config = ObsConfig(uri = uri, connectionTimeout = 100.millis), options = defaultOptions)(_ => ())
-    assertEquals(result, Left(ObsError.Timeout(operation = "connection")))
+    assertEquals(result, Left(silentUpgradeFailure))
 
   test(s"$backendName: authentication required by the server without a password fails the handshake"):
     def serve(socket: java.net.Socket): Unit =

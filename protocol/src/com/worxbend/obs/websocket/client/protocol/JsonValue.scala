@@ -1,7 +1,6 @@
 package com.worxbend.obs.websocket.client.protocol
 
 import com.github.plokhotnyuk.jsoniter_scala.core.*
-import scala.util.Try
 
 /** Lossless JSON values. Numbers deliberately retain decimal precision. */
 sealed trait JsonValue
@@ -81,13 +80,26 @@ object JsonValue:
       case Null => out.writeNull()
 
   /** Decoding errors contain structure only, never the potentially secret input. jsoniter appends a payload hex dump to
-    * every message, so only whitelisted fixed reasons may surface; everything else stays "Malformed JSON".
+    * every message, so only whitelisted fixed reasons may surface; everything else stays "Malformed JSON". A string
+    * that exceeds the char buffer is the frame size limit. Failures that are not parse errors propagate.
     */
   def parse(text: String, maxBytes: Int = Protocol.defaultMaxBytes): Either[ProtocolError, JsonValue] =
     // The UTF-8 byte count subsumes the char count: every char encodes to at least one byte.
-    val bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8)
-    if maxBytes < 1 || bytes.length > maxBytes then Left(ProtocolError.SizeLimit)
-    else Try(readFromArray[JsonValue](bytes)).toEither.left.map(decodeFailure)
+    if maxBytes < 1 || text.length > maxBytes then Left(ProtocolError.SizeLimit)
+    else
+      val bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+      if bytes.length > maxBytes then Left(ProtocolError.SizeLimit)
+      else
+        try Right(readFromArray[JsonValue](buf = bytes, config = readerConfig(maxBytes = maxBytes)))
+        catch case error: JsonReaderException => Left(decodeFailure(error = error))
+
+  /** jsoniter's `withMaxCharBufSize` rejects anything above this. */
+  private val jsoniterMaxCharBufSize: Int = 2147483645
+
+  /** The default 4 MiB char buffer is below the frame limit, so screenshot text would be rejected as malformed. */
+  private def readerConfig(maxBytes: Int): ReaderConfig =
+    if maxBytes <= ReaderConfig.maxCharBufSize then ReaderConfig
+    else ReaderConfig.withMaxCharBufSize(math.min(maxBytes, jsoniterMaxCharBufSize))
 
   /** Fixed structural reasons from this codec and jsoniter's numeric limits; they describe shape, never content. */
   private val structuralReasons = List(
@@ -97,15 +109,21 @@ object JsonValue:
     "value exceeds limit for scale",
   )
 
+  /** jsoniter's fixed char-buffer failure. Its message includes a hex dump, so only the prefix is matched. */
+  private val tooLongStringReason = "too long string exceeded 'maxCharBufSize'"
+
   // Package-visible for tests: a non-jsoniter throwable may carry a null message and must still
   // collapse to "Malformed JSON" instead of NPEing.
   private[protocol] def decodeFailure(error: Throwable): ProtocolError =
-    ProtocolError(
-      path    = "$",
-      message = structuralReasons
-        .find(reason => Option(error.getMessage).exists(_.startsWith(s"$reason, offset:")))
-        .getOrElse("Malformed JSON"),
-    )
+    val message = Option(error.getMessage)
+    if message.exists(_.startsWith(s"$tooLongStringReason, offset:")) then ProtocolError.SizeLimit
+    else
+      ProtocolError(
+        path    = "$",
+        message = structuralReasons
+          .find(reason => message.exists(_.startsWith(s"$reason, offset:")))
+          .getOrElse("Malformed JSON"),
+      )
 
   def render(value: JsonValue): String = writeToString(value)
 

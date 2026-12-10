@@ -33,3 +33,6 @@ class Fs2ContractSuite extends BackendContractSuite:
   ): Either[ObsError, A] =
     Fs2ReconnectingObsClient.run(config = config, policy = policy)(use = use)
   override protected def expectedCleanCloseCode: Option[Int] = Some(1005)
+
+  override protected def silentUpgradeFailure: ObsError =
+    ObsError.Transport(message = "WebSocket connection failed")

@@ -106,6 +106,28 @@ private[client] object SampledSubscription:
         Left(ObsError.InternalError(message = s"Sampling key function failed: ${Defect.describe(cause = cause)}"))
 
   private def publishWindow[K](window: EventWindow[K], output: Channel[EventWindow[K]], dropped: AtomicLong): Unit =
-    if window.values.nonEmpty && !output.trySend(window) then
-      output.tryReceive().foreach(_ => dropped.incrementAndGet().discard)
-      output.trySend(window).discard
+    if window.values.nonEmpty then
+      val lost = offerLatest(
+        offer  = () => output.trySend(window),
+        remove = () => output.tryReceive(),
+        // trySend may return false while this one-slot buffer is empty. send commits that retry.
+        commit = () => output.send(window),
+      )
+      if lost > 0L then dropped.addAndGet(lost).discard
+
+  /** Counts a window only when it is not left queued. A real removal frees the slot, so `commit` publishes into it. */
+  private[client] def offerLatest(offer: () => Boolean, remove: () => Option[Any], commit: () => Unit): Long =
+    def commitRemoved(): Long =
+      commit()
+      1L
+
+    if offer() then 0L
+    else
+      remove() match
+        case Some(_) => commitRemoved()
+        case None    =>
+          if offer() then 0L
+          else
+            remove() match
+              case Some(_) => commitRemoved()
+              case None    => 1L

@@ -6,9 +6,15 @@ import com.worxbend.obs.websocket.client.reconnect.{ReconnectDecision, Reconnect
 import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
 import Fs2Runner.given
+import java.util.concurrent.{CountDownLatch, TimeUnit}
+import java.util.concurrent.atomic.AtomicInteger
 import munit.FunSuite
+import scala.concurrent.{Future, Promise}
 import scala.concurrent.duration.*
+import scala.util.Success
 import sttp.client4.httpclient.fs2.HttpClientFs2Backend
+import sttp.client4.testing.ResponseStub
+import sttp.client4.{GenericRequest, SttpClientException}
 
 /** fs2-specific client cases; the cross-backend wire contract lives in [[Fs2ContractSuite]]. */
 class Fs2ObsClientSuite extends FunSuite:
@@ -85,3 +91,134 @@ class Fs2ObsClientSuite extends FunSuite:
             () => fail("No connection acquired"),
           )(_ => ())
         assertEquals(result, Left(ObsError.Transport(message = "WebSocket upgrade rejected")))
+
+  test("connection deadline keeps a finished upgrade rejection"):
+    val backend = HttpClientFs2Backend
+      .stub[IO]
+      .whenAnyRequest
+      .thenRespondF: (_: GenericRequest[?, ?]) =>
+        IO.sleep(400.millis).flatMap(_ => IO.pure(ResponseStub.exact(Left("late rejection"))))
+    assertEquals(
+      connect(backend = backend, connectionTimeout = 50.millis),
+      Left(ObsError.Transport(message = "WebSocket upgrade rejected")),
+    )
+
+  test("connection deadline keeps a finished connection failure"):
+    val backend = HttpClientFs2Backend
+      .stub[IO]
+      .whenAnyRequest
+      .thenRespondF: (request: GenericRequest[?, ?]) =>
+        IO.sleep(400.millis).flatMap: _ =>
+          IO.raiseError(
+            new SttpClientException.ConnectException(request, new java.net.ConnectException("secret"))
+          )
+    assertEquals(
+      connect(backend = backend, connectionTimeout = 50.millis),
+      Left(ObsError.Transport(message = "WebSocket connection failed")),
+    )
+
+  test("interrupted dispatcher startup propagates InterruptedException and keeps the interrupt flag"):
+    val _ = Thread.interrupted()
+    Thread.currentThread().interrupt()
+    val thrown =
+      try
+        val _ = Fs2ObsClient.connect(config = ObsConfig(uri = "ws://127.0.0.1:1"))(_ => ())
+        None
+      catch case error: InterruptedException => Some(error)
+    try
+      assert(thrown.isDefined)
+      assert(Thread.currentThread().isInterrupted)
+    finally
+      val _ = Thread.interrupted()
+
+  test("an already published dispatcher is released when allocation is interrupted"):
+    val _                     = Thread.interrupted()
+    val (dispatcher, release) = Dispatcher.parallel[IO].allocated.unsafeRunSync()
+    Fs2ObsClient.releaseInterruptedAllocation(
+      queued = Some(Success((dispatcher, release))),
+      cancel = () => Future.successful(()),
+    )
+    assertDispatcherClosed(dispatcher)
+
+  test("a dispatcher published only after cancellation is released and the cancel is awaited"):
+    val _                     = Thread.interrupted()
+    val (dispatcher, release) = Dispatcher.parallel[IO].allocated.unsafeRunSync()
+    val polls                 = new AtomicInteger()
+    val firstPoll             = new CountDownLatch(1)
+    val cancelGate            = Promise[Unit]()
+    val waiting               = new Thread(() =>
+      Fs2ObsClient.releaseInterruptedAllocation(
+        queued =
+          if polls.getAndIncrement() == 0 then
+            firstPoll.countDown()
+            None
+          else Some(Success((dispatcher, release))),
+        cancel = () => cancelGate.future,
+      )
+    )
+    waiting.start()
+    try
+      assert(firstPoll.await(2, TimeUnit.SECONDS))
+      assert(waiting.isAlive)
+      assertDispatcherOpen(dispatcher)
+      assert(cancelGate.success(()).isCompleted)
+      waiting.join(2000)
+      assert(!waiting.isAlive)
+      assertDispatcherClosed(dispatcher)
+    finally
+      val _ = cancelGate.trySuccess(())
+      waiting.interrupt()
+      waiting.join(2000)
+
+  test("an interrupted allocation with no published dispatcher waits for cancellation"):
+    val _          = Thread.interrupted()
+    val cancelGate = Promise[Unit]()
+    val started    = new CountDownLatch(1)
+    val waiting    = new Thread(() =>
+      Fs2ObsClient.releaseInterruptedAllocation(
+        queued = None,
+        cancel = () =>
+          started.countDown()
+          cancelGate.future,
+      )
+    )
+    waiting.start()
+    try
+      assert(started.await(2, TimeUnit.SECONDS))
+      assert(waiting.isAlive)
+      assert(cancelGate.success(()).isCompleted)
+      waiting.join(2000)
+      assert(!waiting.isAlive)
+    finally
+      val _ = cancelGate.trySuccess(())
+      waiting.interrupt()
+      waiting.join(2000)
+
+  test("connection deadline stays a timeout when acquisition publishes no outcome"):
+    val backend = HttpClientFs2Backend
+      .stub[IO]
+      .whenAnyRequest
+      .thenRespondF: (_: GenericRequest[?, ?]) =>
+        IO.sleep(400.millis).flatMap(_ => IO.raiseError(new IllegalStateException("not a client failure")))
+    assertEquals(
+      connect(backend = backend, connectionTimeout = 50.millis),
+      Left(ObsError.Timeout(operation = "connection")),
+    )
+
+  private def assertDispatcherOpen(dispatcher: Dispatcher[IO]): Unit =
+    dispatcher.unsafeRunAndForget(IO.unit)
+
+  private def assertDispatcherClosed(dispatcher: Dispatcher[IO]): Unit =
+    val closed = intercept[IllegalStateException]:
+      dispatcher.unsafeRunAndForget(IO.unit)
+    assertEquals(closed.getMessage, "Dispatcher already closed")
+
+  private def connect(
+    backend:           sttp.client4.WebSocketStreamBackend[IO, sttp.capabilities.fs2.Fs2Streams[IO]],
+    connectionTimeout: FiniteDuration,
+  ): Either[ObsError, Unit] =
+    Fs2ObsClient.withBackend(
+      backend = backend,
+      config  = ObsConfig(connectionTimeout = connectionTimeout),
+      () => fail("No connection acquired"),
+    )(_ => ())
