@@ -108,5 +108,15 @@ class ConfigurationSuite extends munit.FunSuite:
       "ObsSettings(url=ws://localhost:4455, password=<unset>)",
     )
 
+  test("configuration rendering strips URL userinfo, query and fragment"):
+    val rendered = ObsSettings(url = "ws://user:secret@localhost:4455/path?token=t#f", password = None).toString
+    assertEquals(rendered, "ObsSettings(url=ws://localhost:4455/path, password=<unset>)")
+
+  test("configuration rendering reports a blank password as unset"):
+    assertEquals(
+      ObsSettings(url = "ws://localhost:4455", password = Some(Sensitive(value = "  "))).toString,
+      "ObsSettings(url=ws://localhost:4455, password=<unset>)",
+    )
+
   test("parameterless configuration loader reads the default source"):
     assertEquals(Configuration.read, Configuration.read(source = ConfigSource.default))

@@ -24,18 +24,40 @@ final class ReconnectPolicy private (
       val nanos       = (BigDecimal(exponential) * factor).toBigInt.min(BigInt(maxDelay.toNanos)).longValue
       Right(nanos.nanos)
 
+  override def toString: String =
+    s"ReconnectPolicy(maxRetries=$maxRetries, initialDelay=$initialDelay, maxDelay=$maxDelay, " +
+      s"jitterFraction=$jitterFraction, resetAfter=$resetAfter)"
+
 object ReconnectPolicy:
+  private val DefaultMaxRetries: Int              = 5
+  private val DefaultInitialDelay: FiniteDuration = 250.millis
+  private val DefaultMaxDelay: FiniteDuration     = 10.seconds
+  private val DefaultJitterFraction: Double       = 0.2
+  private val DefaultResetAfter: FiniteDuration   = 30.seconds
+
+  /** WebSocket close codes that signal a transient server or network condition. */
+  private val TransientCloseCodes: Set[Int] = Set(1001, 1006, 1011, 1012, 1013)
+
+  /** The policy that [[create]] builds with every parameter left at its default. */
+  val default: ReconnectPolicy = new ReconnectPolicy(
+    maxRetries     = DefaultMaxRetries,
+    initialDelay   = DefaultInitialDelay,
+    maxDelay       = DefaultMaxDelay,
+    jitterFraction = DefaultJitterFraction,
+    resetAfter     = DefaultResetAfter,
+  )
+
   /** The only way in. Validates: nonnegative `maxRetries`, positive `initialDelay` with `maxDelay` covering it, and a
     * finite `jitterFraction` between zero and one, and nonnegative `resetAfter`. Defaults: 5 retries, 250 ms initial
     * delay, 10 s cap, 0.2 jitter, and 30 s of callback lifetime before resetting the budget/backoff. `resetAfter =
     * Duration.Zero` explicitly opts into the legacy reset-on-every-callback behavior.
     */
   def create(
-    maxRetries:     Int = 5,
-    initialDelay:   FiniteDuration = 250.millis,
-    maxDelay:       FiniteDuration = 10.seconds,
-    jitterFraction: Double = 0.2,
-    resetAfter:     FiniteDuration = 30.seconds,
+    maxRetries:     Int = DefaultMaxRetries,
+    initialDelay:   FiniteDuration = DefaultInitialDelay,
+    maxDelay:       FiniteDuration = DefaultMaxDelay,
+    jitterFraction: Double = DefaultJitterFraction,
+    resetAfter:     FiniteDuration = DefaultResetAfter,
   ): Either[ObsError, ReconnectPolicy] =
     if maxRetries < 0 then Left(ObsError.InvalidConfiguration(message = "Reconnect retry count must be nonnegative"))
     else if initialDelay <= Duration.Zero || maxDelay < initialDelay then
@@ -65,8 +87,11 @@ object ReconnectPolicy:
     * identically after reconnect and therefore never retry. The terminal OBS close codes (1000, 4009, 4010, 4011) never
     * retry either.
     */
-  private[client] def retryable(error: ObsError): Boolean = error match
+  def isRetryable(error: ObsError): Boolean = error match
     case ObsError.Transport(_, None)       => true
-    case ObsError.Transport(_, Some(code)) => Set(1001, 1006, 1011, 1012, 1013).contains(code)
+    case ObsError.Transport(_, Some(code)) => TransientCloseCodes.contains(code)
     case ObsError.Timeout(_)               => true
     case _                                 => false
+
+  /** Internal alias of [[isRetryable]], kept for existing internal callers. */
+  private[client] def retryable(error: ObsError): Boolean = isRetryable(error = error)

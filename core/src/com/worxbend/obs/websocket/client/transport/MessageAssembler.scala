@@ -5,8 +5,9 @@ import com.worxbend.obs.websocket.client.util.Utf8
 
 /** Aggregates bounded JSON text fragments delivered by a WebSocket backend. UTF-8 size accounting is arithmetic per
   * fragment, so no encoded array is materialized per fragment. Any transport whose backend delivers decoded text
-  * fragments — sync or streaming — can reuse one instance per incoming message; control frames and binary frames are
-  * the transport's own concern.
+  * fragments — sync or streaming — can use it. Create one instance per incoming message; an instance is not reset
+  * after it completes a message and must not be reused. Control frames and binary frames are the transport's own
+  * concern.
   */
 final private[client] class MessageAssembler(maxMessageBytes: Int):
   private val text  = new java.lang.StringBuilder

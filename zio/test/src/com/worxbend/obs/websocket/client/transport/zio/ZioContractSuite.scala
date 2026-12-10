@@ -33,3 +33,6 @@ class ZioContractSuite extends BackendContractSuite:
   ): Either[ObsError, A] =
     ZioReconnectingObsClient.run(config = config, policy = policy)(use = use)
   override protected def expectedCleanCloseCode: Option[Int] = Some(1005)
+
+  override protected def silentUpgradeFailure: ObsError =
+    ObsError.Transport(message = "WebSocket connection failed")

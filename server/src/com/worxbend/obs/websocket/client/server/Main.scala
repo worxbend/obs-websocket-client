@@ -1,6 +1,6 @@
 package com.worxbend.obs.websocket.client.server
 
-import java.net.{InetAddress, URI}
+import java.net.{InetAddress, UnknownHostException, URI}
 import java.nio.file.Paths
 import ox.*
 import org.slf4j.LoggerFactory
@@ -34,7 +34,13 @@ object Main extends OxApp:
     logger.info("Swagger UI: {}", swaggerUrl(host = config.http.host, port = binding.port))
     never
 
-  /** Wildcard binds are reachable through loopback; URI rendering brackets IPv6 hosts. */
+  /** Wildcard binds are reachable through loopback; URI rendering brackets IPv6 hosts. A host that fails to resolve
+    * renders as configured, so a log line never tears down a server that is already bound.
+    */
   private[server] def swaggerUrl(host: String, port: Int): String =
-    val reachable = if InetAddress.getByName(host).isAnyLocalAddress then "127.0.0.1" else host
+    val reachable = if isAnyLocal(host = host) then "127.0.0.1" else host
     new URI("http", null, reachable, port, "/docs", null, null).toString
+
+  private def isAnyLocal(host: String): Boolean =
+    try InetAddress.getByName(host).isAnyLocalAddress
+    catch case _: (UnknownHostException | SecurityException) => false

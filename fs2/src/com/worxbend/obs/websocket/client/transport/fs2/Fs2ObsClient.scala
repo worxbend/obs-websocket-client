@@ -2,20 +2,20 @@ package com.worxbend.obs.websocket.client.transport.fs2
 
 import cats.effect.IO
 import cats.effect.std.Dispatcher
-import com.worxbend.obs.websocket.client.transport.JdkClientOptions
+import com.worxbend.obs.websocket.client.transport.{JdkClientOptions, ShieldedAcquisition}
 import com.worxbend.obs.websocket.client.{ObsClient, ObsConfig, ObsError, ObsSession}
 import Fs2Runner.given
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.atomic.AtomicReference
 import ox.either.catching
-import ox.{resourceScope, timeoutOption, uninterruptible, useInScope, ResourceScope}
-import scala.concurrent.{ExecutionContext, Future}
+import ox.{resourceScope, uninterruptible, useInScope, ResourceScope}
+import scala.concurrent.Future
 import scala.util.{Success, Try}
+import scala.util.control.NonFatal
 import sttp.capabilities.fs2.Fs2Streams
 import sttp.client4.httpclient.fs2.HttpClientFs2Backend
 import sttp.client4.ws.async.asWebSocketUnsafe
 import sttp.client4.{basicRequest, SttpClientException, WebSocketStreamBackend}
 import sttp.model.{Header, Uri}
+import sttp.ws.WebSocket
 
 /** fs2 entrypoints own each connection for precisely the callback's lifetime, mirroring `SttpObsClient`. The blocking
   * direct-style session API is presented unchanged; the cats-effect runtime and the dispatcher stay internal
@@ -96,49 +96,48 @@ object Fs2ObsClient:
     abortConnection: () => Unit,
     options:         Fs2Options,
   )(using ResourceScope): Either[ObsError, Fs2Transport] =
-    // Ox 1.0.9 uninterruptible drops a returned Either when its joiner was interrupted, and timeoutOption then
-    // substitutes a connection timeout. Publish the finished outcome so that race cannot discard it.
-    val shieldedOutcome = new AtomicReference(Option.empty[Either[ObsError, Fs2Transport]])
-    val withinDeadline  = timeoutOption(config.connectionTimeout):
-      // The JDK client underneath the fs2 backend does not cancel buildAsync when its waiter is interrupted. Shield
-      // acquisition until the backend deadline, and register cleanup before unmasking.
-      uninterruptible:
-        val acquired =
-          Fs2Runner
-            .await(effect =
-              basicRequest
-                .get(uri)
-                .headers(options.headers.entries.map((name, value) => Header(name, value))*)
-                .followRedirects(false)
-                .readTimeout(config.connectionTimeout)
-                .response(asWebSocketUnsafe)
-                .send(backend)
-                .map(_.body)
-            )
-            .left
-            .map(_ => ObsError.Transport(message = "WebSocket upgrade rejected"))
-            .catching[SttpClientException]
-            .left
-            .map(_ => ObsError.Transport(message = "WebSocket connection failed"))
-            .flatten
-            .map: socket =>
-              // Registration happens inside acquisition, before the timeout can discard
-              // its result. The outer resource scope outlives both acquisition and use.
-              useInScope(
-                new Fs2Transport(
-                  socket          = socket,
-                  maxMessageBytes = config.maxMessageBytes,
-                  shutdownTimeout = config.shutdownTimeout,
-                  abortConnection = abortConnection,
-                  writeTimeout    = options.writeTimeout,
-                  readIdleTimeout = options.readIdleTimeout,
-                )
-              )(
-                _.close()
-              )
-        shieldedOutcome.set(Some(acquired))
-        acquired
-    withinDeadline.orElse(shieldedOutcome.get()).getOrElse(Left(ObsError.Timeout(operation = "connection")))
+    // The JDK client underneath the fs2 backend does not cancel buildAsync when its waiter is interrupted. Shield
+    // acquisition until the backend deadline, and register cleanup before unmasking.
+    ShieldedAcquisition.within(timeout = config.connectionTimeout):
+      upgrade(backend = backend, uri = uri, config = config, options = options).map: socket =>
+        // Registration happens inside acquisition, before the timeout can discard
+        // its result. The outer resource scope outlives both acquisition and use.
+        useInScope(
+          new Fs2Transport(
+            socket          = socket,
+            maxMessageBytes = config.maxMessageBytes,
+            shutdownTimeout = config.shutdownTimeout,
+            abortConnection = abortConnection,
+            writeTimeout    = options.writeTimeout,
+            readIdleTimeout = options.readIdleTimeout,
+          )
+        )(
+          _.close()
+        )
+
+  private def upgrade(
+    backend: WebSocketStreamBackend[IO, Fs2Streams[IO]],
+    uri:     Uri,
+    config:  ObsConfig,
+    options: Fs2Options,
+  ): Either[ObsError, WebSocket[IO]] =
+    Fs2Runner
+      .await(effect =
+        basicRequest
+          .get(uri)
+          .headers(options.headers.entries.map((name, value) => Header(name, value))*)
+          .followRedirects(false)
+          .readTimeout(config.connectionTimeout)
+          .response(asWebSocketUnsafe)
+          .send(backend)
+          .map(_.body)
+      )
+      .left
+      .map(_ => ObsError.Transport(message = "WebSocket upgrade rejected"))
+      .catching[SttpClientException]
+      .left
+      .map(_ => ObsError.Transport(message = "WebSocket connection failed"))
+      .flatten
 
   /** `unsafeRunSync` is `unsafeRunTimed(...).get`. On `InterruptedException` that path cancels without waiting, returns
     * `None`, and the `.get` becomes `NoSuchElementException` with the interrupt flag cleared. A tuple already queued
@@ -146,13 +145,12 @@ object Fs2ObsClient:
     */
   private[fs2] def allocateDispatcher()(using ResourceScope): Dispatcher[IO] =
     val (future, cancel) = Dispatcher.parallel[IO].allocated.unsafeToFutureCancelable()
-    val completion       = new LinkedBlockingQueue[Try[(Dispatcher[IO], IO[Unit])]]()
-    future.onComplete(outcome => completion.put(outcome))(using ExecutionContext.parasitic)
-    val taken =
-      try completion.take()
+    val taken            =
+      try Fs2Runner.park(future = future)
       catch
         case interrupted: InterruptedException =>
-          try releaseInterruptedAllocation(queued = Option(completion.poll()), cancel = cancel)
+          try releaseInterruptedAllocation(pollPublished = () => future.value, cancel = cancel)
+          catch case NonFatal(error) => interrupted.addSuppressed(error)
           finally Thread.currentThread().interrupt()
           throw interrupted
     val (dispatcher, releaseDispatcher) = taken.get
@@ -163,17 +161,17 @@ object Fs2ObsClient:
     * cancellation finalizers finish, then release a tuple that won that race.
     */
   private[fs2] def releaseInterruptedAllocation(
-    queued: => Option[Try[(Dispatcher[IO], IO[Unit])]],
-    cancel: () => Future[Unit],
+    pollPublished: () => Option[Try[(Dispatcher[IO], IO[Unit])]],
+    cancel:        () => Future[Unit],
   ): Unit =
     val cancellation = cancel()
-    queued match
+    pollPublished() match
       case Some(Success((_, release))) =>
-        awaitEffect(release)
-        awaitFuture(cancellation)
+        try awaitEffect(release)
+        finally awaitFuture(cancellation)
       case _ =>
         awaitFuture(cancellation)
-        queued match
+        pollPublished() match
           case Some(Success((_, release))) => awaitEffect(release)
           case _                           => ()
 
@@ -183,6 +181,4 @@ object Fs2ObsClient:
 
   private def awaitFuture(future: Future[Unit]): Unit =
     uninterruptible:
-      val completion = new LinkedBlockingQueue[Try[Unit]]()
-      future.onComplete(outcome => completion.put(outcome))(using ExecutionContext.parasitic)
-      val _ = completion.take().get
+      Fs2Runner.park(future = future).get

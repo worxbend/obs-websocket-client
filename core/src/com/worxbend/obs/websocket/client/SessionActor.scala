@@ -1,7 +1,7 @@
 package com.worxbend.obs.websocket.client
 
 import ox.channels.{ActorRef, ChannelClosedException}
-import ox.discard
+import ox.{discard, uninterruptible}
 import ox.either.catching
 import scala.util.control.NonFatal
 
@@ -23,3 +23,8 @@ private[client] object SessionActor:
         )
         .catching[ChannelClosedException]
         .discard
+
+    /** Close the session, uninterruptibly so a close in flight is never lost to caller interruption. A closed mailbox
+      * means the session is already gone.
+      */
+    def closeUninterruptibly(): Unit = uninterruptible(logic.ask(_.close()).catching[ChannelClosedException].discard)

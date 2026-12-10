@@ -3,6 +3,7 @@ package com.worxbend.obs.websocket.client.transport.pekko
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import munit.FunSuite
+import scala.concurrent.duration.*
 import scala.concurrent.{Future, Promise}
 
 class PekkoRunnerSuite extends FunSuite:
@@ -40,8 +41,11 @@ class PekkoRunnerSuite extends FunSuite:
         ()
       catch case _: InterruptedException => interrupted.set(true)
     )
+    waiting.setDaemon(true)
     waiting.start()
-    Thread.sleep(200)
+    val deadline = 2.seconds.fromNow
+    while waiting.getState != Thread.State.WAITING && deadline.hasTimeLeft() do Thread.onSpinWait()
+    assertEquals(waiting.getState, Thread.State.WAITING)
     waiting.interrupt()
     waiting.join(5000)
     assert(!waiting.isAlive, "Interrupted wait must finish promptly")

@@ -2,7 +2,7 @@
 
 JMH microbenchmarks comparing the current implementations against verbatim private copies of the
 legacy code they replaced (recovered from commit `7185fb1`). Development-only module: not
-published, not in `coverage.measured`, not in any CI compile list.
+published and not in `coverage.measured`. CI lints and format-checks the bench sources.
 
 ## How to run
 

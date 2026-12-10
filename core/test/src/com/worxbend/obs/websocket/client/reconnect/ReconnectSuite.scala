@@ -91,6 +91,17 @@ class ReconnectSuite extends FunSuite:
     assertEquals(defaults.maxDelay, 10.seconds)
     assertEquals(defaults.jitterFraction, 0.2)
     assertEquals(defaults.resetAfter, 30.seconds)
+    val default = ReconnectPolicy.default
+    assertEquals(defaults.maxRetries, default.maxRetries)
+    assertEquals(defaults.initialDelay, default.initialDelay)
+    assertEquals(defaults.maxDelay, default.maxDelay)
+    assertEquals(defaults.jitterFraction, default.jitterFraction)
+    assertEquals(defaults.resetAfter, default.resetAfter)
+    assertEquals(
+      default.toString,
+      "ReconnectPolicy(maxRetries=5, initialDelay=250 milliseconds, maxDelay=10 seconds, jitterFraction=0.2, " +
+        "resetAfter=30 seconds)",
+    )
     assertEquals(policy.delay(retry = 0, sample = 0.5), Right(1.millis))
     assertEquals(policy.delay(retry = 1, sample = 0.5), Right(2.millis))
     assertEquals(policy.delay(retry = Int.MaxValue, sample = 1.0), Right(4.millis))
@@ -193,6 +204,10 @@ class ReconnectSuite extends FunSuite:
     List(1001, 1006, 1011, 1012, 1013).foreach(code =>
       assert(ReconnectPolicy.retryable(error = ObsError.Transport(message = "transient", closeCode = Some(code))))
     )
+    List(1000, 4009, 4010, 4011).foreach(code =>
+      assert(!ReconnectPolicy.isRetryable(error = ObsError.Transport(message = "terminal", closeCode = Some(code))))
+    )
+    assert(ReconnectPolicy.isRetryable(error = ObsError.Timeout(operation = "read")))
 
   test("retry budget includes every connection attempt and terminates"):
     val connector = new Connector(failures = List.fill(8)(transient))

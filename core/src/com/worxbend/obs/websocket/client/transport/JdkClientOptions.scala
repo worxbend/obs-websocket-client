@@ -4,6 +4,7 @@ import java.net.ProxySelector
 import java.net.http.HttpClient
 import javax.net.ssl.SSLContext
 import scala.concurrent.duration.FiniteDuration
+import scala.jdk.DurationConverters.*
 
 /** Options for the private JDK client owned by `connect` on the JDK-backed adapters (sttp, zio, fs2); backend
   * injection remains available for other backends. TLS hostname verification stays enabled. Custom trust/key material
@@ -15,7 +16,7 @@ final case class JdkClientOptions(
   sslContext: Option[SSLContext] = None,
 ):
   private[client] def build(connectionTimeout: FiniteDuration): HttpClient =
-    val builder = HttpClient.newBuilder().connectTimeout(java.time.Duration.ofNanos(connectionTimeout.toNanos))
+    val builder = HttpClient.newBuilder().connectTimeout(connectionTimeout.toJava)
     proxy.foreach(value => builder.proxy(value))
     sslContext.foreach(value => builder.sslContext(value))
     builder.build()

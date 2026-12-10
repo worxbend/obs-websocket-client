@@ -1,15 +1,16 @@
 package com.worxbend.obs.websocket.client.transport.zio
 
-import com.worxbend.obs.websocket.client.transport.JdkClientOptions
+import com.worxbend.obs.websocket.client.transport.{JdkClientOptions, ShieldedAcquisition}
 import com.worxbend.obs.websocket.client.{ObsClient, ObsConfig, ObsError, ObsSession}
 import _root_.zio.Task
 import ox.either.catching
-import ox.{resourceScope, timeoutOption, uninterruptible, useInScope, ResourceScope}
+import ox.{resourceScope, useInScope, ResourceScope}
 import sttp.capabilities.zio.ZioStreams
 import sttp.client4.httpclient.zio.HttpClientZioBackend
 import sttp.client4.ws.async.asWebSocketUnsafe
 import sttp.client4.{basicRequest, SttpClientException, WebSocketStreamBackend}
 import sttp.model.{Header, Uri}
+import sttp.ws.WebSocket
 
 /** ZIO entrypoints own each connection for precisely the callback's lifetime, mirroring `SttpObsClient`. The blocking
   * direct-style session API is presented unchanged; the ZIO runtime stays an internal implementation detail. Callers
@@ -83,40 +84,45 @@ object ZioObsClient:
     abortConnection: () => Unit,
     options:         ZioOptions,
   )(using ResourceScope): Either[ObsError, ZioTransport] =
-    timeoutOption(config.connectionTimeout):
-      // The JDK client underneath the ZIO backend does not cancel buildAsync when its waiter is interrupted. Shield
-      // acquisition until the backend deadline, and register cleanup before unmasking.
-      uninterruptible:
-        ZioRunner
-          .await(effect =
-            basicRequest
-              .get(uri)
-              .headers(options.headers.entries.map((name, value) => Header(name, value))*)
-              .followRedirects(false)
-              .readTimeout(config.connectionTimeout)
-              .response(asWebSocketUnsafe)
-              .send(backend)
-              .map(_.body)
+    // The JDK client underneath the ZIO backend does not cancel buildAsync when its waiter is interrupted. Shield
+    // acquisition until the backend deadline, and register cleanup before unmasking.
+    ShieldedAcquisition.within(timeout = config.connectionTimeout):
+      upgrade(backend = backend, uri = uri, config = config, options = options).map: socket =>
+        // Registration happens inside acquisition, before the timeout can discard
+        // its result. The outer resource scope outlives both acquisition and use.
+        useInScope(
+          new ZioTransport(
+            socket          = socket,
+            maxMessageBytes = config.maxMessageBytes,
+            shutdownTimeout = config.shutdownTimeout,
+            abortConnection = abortConnection,
+            writeTimeout    = options.writeTimeout,
+            readIdleTimeout = options.readIdleTimeout,
           )
-          .left
-          .map(_ => ObsError.Transport(message = "WebSocket upgrade rejected"))
-          .catching[SttpClientException]
-          .left
-          .map(_ => ObsError.Transport(message = "WebSocket connection failed"))
-          .flatten
-          .map: socket =>
-            // Registration happens inside acquisition, before the timeout can discard
-            // its result. The outer resource scope outlives both acquisition and use.
-            useInScope(
-              new ZioTransport(
-                socket          = socket,
-                maxMessageBytes = config.maxMessageBytes,
-                shutdownTimeout = config.shutdownTimeout,
-                abortConnection = abortConnection,
-                writeTimeout    = options.writeTimeout,
-                readIdleTimeout = options.readIdleTimeout,
-              )
-            )(
-              _.close()
-            )
-    .getOrElse(Left(ObsError.Timeout(operation = "connection")))
+        )(
+          _.close()
+        )
+
+  private def upgrade(
+    backend: WebSocketStreamBackend[Task, ZioStreams],
+    uri:     Uri,
+    config:  ObsConfig,
+    options: ZioOptions,
+  ): Either[ObsError, WebSocket[Task]] =
+    ZioRunner
+      .await(effect =
+        basicRequest
+          .get(uri)
+          .headers(options.headers.entries.map((name, value) => Header(name, value))*)
+          .followRedirects(false)
+          .readTimeout(config.connectionTimeout)
+          .response(asWebSocketUnsafe)
+          .send(backend)
+          .map(_.body)
+      )
+      .left
+      .map(_ => ObsError.Transport(message = "WebSocket upgrade rejected"))
+      .catching[SttpClientException]
+      .left
+      .map(_ => ObsError.Transport(message = "WebSocket connection failed"))
+      .flatten

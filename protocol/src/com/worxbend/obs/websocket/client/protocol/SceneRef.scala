@@ -19,9 +19,11 @@ final class SceneRef private (val name: Field[String], val uuid: Field[String]):
 
 object SceneRef:
   def byName(value: String): Either[ProtocolError, SceneRef] =
-    if value.trim.isEmpty then Left(ProtocolError(path = "sceneName", message = "Name must not be blank"))
-    else Right(new SceneRef(name = Field.Value(value = value), uuid = Field.Missing))
+    Selector
+      .nonBlank(value = value, path = "sceneName", message = "Name must not be blank")
+      .map(name => new SceneRef(name = Field.Value(value = name), uuid = Field.Missing))
 
   def byUuid(value: String): Either[ProtocolError, SceneRef] =
-    if value.trim.isEmpty then Left(ProtocolError(path = "sceneUuid", message = "UUID must not be blank"))
-    else Right(new SceneRef(name = Field.Missing, uuid = Field.Value(value = value)))
+    Selector
+      .nonBlank(value = value, path = "sceneUuid", message = "UUID must not be blank")
+      .map(uuid => new SceneRef(name = Field.Missing, uuid = Field.Value(value = uuid)))

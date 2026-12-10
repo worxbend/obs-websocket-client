@@ -22,6 +22,22 @@ class ZioRunnerSuite extends FunSuite:
       ZioRunner.await(effect = ZIO.fail(error))
     assertEquals(thrown, error)
 
+  test("an ExecutionException with a non-fatal cause is rethrown unchanged"):
+    val error  = new java.util.concurrent.ExecutionException("wrapped", new IOException("cause"))
+    val thrown = intercept[java.util.concurrent.ExecutionException]:
+      ZioRunner.await(effect = ZIO.fail(error))
+    assertEquals(thrown, error)
+
+  test("completed unwraps a fatal ExecutionException cause"):
+    val interrupted = new InterruptedException("fatal")
+    // munit's intercept rethrows fatal throwables, so catch the InterruptedException directly.
+    val thrown =
+      try
+        ZioRunner.completed(outcome = scala.util.Failure(new java.util.concurrent.ExecutionException(interrupted)))
+        None
+      catch case error: InterruptedException => Some(error)
+    assertEquals(thrown, Some(interrupted))
+
   test("interruption cancels the fiber and propagates promptly"):
     val cancelled   = new AtomicBoolean(false)
     val interrupted = new AtomicBoolean(false)

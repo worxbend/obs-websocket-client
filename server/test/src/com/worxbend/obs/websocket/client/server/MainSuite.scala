@@ -15,6 +15,9 @@ class MainSuite extends munit.FunSuite:
   test("swagger URL keeps a routable host unchanged"):
     assertEquals(Main.swaggerUrl(host = "127.0.0.1", port = 8080), loopbackSwaggerUrl)
 
+  test("swagger URL keeps an unresolvable host instead of failing"):
+    assertEquals(Main.swaggerUrl(host = "no-such-host.invalid", port = 8080), "http://no-such-host.invalid:8080/docs")
+
   test("no arguments select the default configuration source"):
     assertEquals(
       Configuration.load(source = Main.configSource(args = Array.empty)),

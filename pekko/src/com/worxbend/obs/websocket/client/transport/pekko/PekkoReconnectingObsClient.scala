@@ -15,12 +15,15 @@ import ox.{resourceScope, useInScope}
 
 /** Opt-in reconnect over the Pekko backend. Each successful attempt invokes a fresh, explicitly identified callback.
   * Requests from old generations are never retained or resubmitted. Applications must recreate their local event
-  * subscriptions inside every generation callback. The retry budget and backoff restart whenever a generation's
-  * callback completes; only attempts that fail before reaching the callback consume the cumulative budget. One private
+  * subscriptions inside every generation callback. The retry budget and backoff restart only when a generation's
+  * callback lasts at least `policy.resetAfter`; see [[com.worxbend.obs.websocket.client.reconnect.Reconnect]]. One private
   * actor system serves every attempt and terminates (bounded 5 s wait) when `run` returns; invalid config or options
   * build none. The backend-agnostic loop lives in [[com.worxbend.obs.websocket.client.reconnect.Reconnect]].
   */
 object PekkoReconnectingObsClient:
+  /** Owned settings (`options`) reused for every new connection generation; all generations share the run's actor
+    * system.
+    */
   def run[A](
     config:   ObsConfig,
     policy:   ReconnectPolicy,

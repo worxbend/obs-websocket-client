@@ -3,8 +3,8 @@ package com.worxbend.obs.websocket.client
 import com.worxbend.obs.websocket.client.protocol.*
 import com.worxbend.obs.websocket.client.util.{Defect, Utf8}
 import ox.*
-import ox.channels.{Actor, BufferCapacity, Channel, ChannelClosed, ChannelClosedException}
-import ox.either.catching
+import com.worxbend.obs.websocket.client.SessionActor.closeUninterruptibly
+import ox.channels.{Actor, ActorRef, BufferCapacity, Channel, ChannelClosed}
 import scala.util.control.NonFatal
 
 /** Scoped single-connection entry point: [[withTransport]] owns one OBS connection for exactly the callback's
@@ -58,55 +58,8 @@ object ObsClient:
     val logic            = Actor.create(
       new SessionLogic(config = config, authenticationPassword = password, outgoing = outgoing, identified = identified)
     )
-    forkDiscard:
-      try
-        var running = true
-        while running do
-          outgoing.receiveOrClosed() match
-            case message: WireMessage =>
-              if logic.ask(_.canSend(message = message)) then
-                val encoded = Protocol.encode(message = message)
-                transport.send(text = encoded) match
-                  case Left(error: ObsError.MessageTooLarge) =>
-                    // Deterministic local rejection: nothing reached the socket, so only the
-                    // offending request or batch fails and the session keeps running.
-                    logic.ask(_.sendRejected(message = message, error = error))
-                  case Left(error) =>
-                    logic.ask(_.fail(error = error))
-                    running = false
-                  case Right(_) =>
-                    val bytes = Utf8.recordedLength(encodedBytes = Utf8.encodedLength(text = encoded))
-                    logic.ask(_.traffic(direction = TrafficDirection.Sent, bytes = bytes))
-            case _: ChannelClosed => running = false
-      catch
-        // A defect here is a client bug, not a retryable transport fault; keep the cause for diagnosis.
-        case NonFatal(cause) =>
-          logic.ask(
-            _.fail(error =
-              ObsError.InternalError(message = s"Transport send defect: ${Defect.describe(cause = cause)}")
-            )
-          )
-    forkDiscard:
-      try
-        var running = true
-        while running do
-          transport.receive() match
-            case Left(error) =>
-              logic.ask(_.transportFailed(error = error))
-              running = false
-            case Right(text) =>
-              // One actor round-trip per frame: byte accounting rides along with the decode outcome.
-              val decoded =
-                Protocol.decode(text = text, maxBytes = config.maxMessageBytes).left.map(SessionWire.malformed)
-              val bytes = Utf8.recordedLength(encodedBytes = Utf8.encodedLength(text = text))
-              running = logic.ask(_.received(bytes = bytes, decoded = decoded))
-      catch
-        case NonFatal(cause) =>
-          logic.ask(
-            _.fail(error =
-              ObsError.InternalError(message = s"Transport receive defect: ${Defect.describe(cause = cause)}")
-            )
-          )
+    forkDiscard(writerLoop(transport = transport, outgoing = outgoing, logic = logic))
+    forkDiscard(readerLoop(transport = transport, config = config, logic = logic))
     try
       timeoutOption(config.handshakeTimeout)(identified.receive())
         .getOrElse(identifiedOrTimeout(identified))
@@ -115,27 +68,82 @@ object ObsClient:
             new ObsSession(metadata = initial, config = config, dependencies = dependencies, logic = logic, ids = ids)
           provisional.discoverVersion
             .flatMap: version =>
-              version
-                .array(name = "availableRequests")
-                .left
-                .map(SessionWire.malformed)
-                .flatMap: values =>
-                  values.foldLeft[Either[ObsError, Set[String]]](Right(Set.empty)):
-                    case (acc, JsonValue.Str(value)) => acc.map(_ + value)
-                    case (_, _)                      =>
-                      Left(ObsError.MalformedPayload(path = "availableRequests", message = "Expected request names"))
-                .map: available =>
-                  use(
-                    new ObsSession(
-                      metadata     = initial.copy(availableRequests = available),
-                      config       = config,
-                      dependencies = dependencies,
-                      logic        = logic,
-                      ids          = ids,
-                      discovery    = Some(version),
-                    )
+              parseAvailableRequests(version = version).map: available =>
+                use(
+                  new ObsSession(
+                    metadata     = initial.copy(availableRequests = available),
+                    config       = config,
+                    dependencies = dependencies,
+                    logic        = logic,
+                    ids          = ids,
+                    discovery    = Some(version),
                   )
-    finally uninterruptible(logic.ask(_.close()).catching[ChannelClosedException].discard)
+                )
+    finally logic.closeUninterruptibly()
+
+  /** Drains `outgoing` onto the socket until the channel closes or the transport fails. */
+  private def writerLoop(
+    transport: ObsTransport,
+    outgoing:  Channel[WireMessage],
+    logic:     ActorRef[SessionLogic],
+  ): Unit =
+    failOnDefect(logic = logic, stage = "send"):
+      var running = true
+      while running do
+        outgoing.receiveOrClosed() match
+          case message: WireMessage =>
+            if logic.ask(_.canSend(message = message)) then
+              val encoded = Protocol.encode(message = message)
+              transport.send(text = encoded) match
+                case Left(error: ObsError.MessageTooLarge) =>
+                  // Deterministic local rejection: nothing reached the socket, so only the
+                  // offending request or batch fails and the session keeps running.
+                  logic.ask(_.sendRejected(message = message, error = error))
+                case Left(error) =>
+                  logic.ask(_.fail(error = error))
+                  running = false
+                case Right(_) =>
+                  val bytes = Utf8.recordedLength(encodedBytes = Utf8.encodedLength(text = encoded))
+                  logic.ask(_.traffic(direction = TrafficDirection.Sent, bytes = bytes))
+          case _: ChannelClosed => running = false
+
+  /** Feeds inbound frames to the session actor until the transport fails or the actor stops reading. */
+  private def readerLoop(transport: ObsTransport, config: ObsConfig, logic: ActorRef[SessionLogic]): Unit =
+    failOnDefect(logic = logic, stage = "receive"):
+      var running = true
+      while running do
+        transport.receive() match
+          case Left(error) =>
+            logic.ask(_.transportFailed(error = error))
+            running = false
+          case Right(text) =>
+            // One actor round-trip per frame: byte accounting rides along with the decode outcome.
+            val decoded =
+              Protocol.decode(text = text, maxBytes = config.maxMessageBytes).left.map(SessionWire.malformed)
+            val bytes = Utf8.recordedLength(encodedBytes = Utf8.encodedLength(text = text))
+            running = logic.ask(_.received(bytes = bytes, decoded = decoded))
+
+  /** A defect in a transport loop is a client bug, not a retryable transport fault; keep the cause for diagnosis. */
+  private def failOnDefect(logic: ActorRef[SessionLogic], stage: String)(loop: => Unit): Unit =
+    try loop
+    catch
+      case NonFatal(cause) =>
+        logic.ask(
+          _.fail(error =
+            ObsError.InternalError(message = s"Transport $stage defect: ${Defect.describe(cause = cause)}")
+          )
+        )
+
+  private def parseAvailableRequests(version: JsonObject): Either[ObsError, Set[String]] =
+    version
+      .array(name = "availableRequests")
+      .left
+      .map(SessionWire.malformed)
+      .flatMap: values =>
+        values.foldLeft[Either[ObsError, Set[String]]](Right(Set.empty)):
+          case (acc, JsonValue.Str(value)) => acc.map(_ + value)
+          case (_, _)                      =>
+            Left(ObsError.MalformedPayload(path = "availableRequests", message = "Expected request names"))
 
   // Ox cancels the losing receive; a queued Identified value stays in the buffer.
   private[client] def identifiedOrTimeout(

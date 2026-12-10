@@ -1,20 +1,9 @@
 package com.worxbend.obs.websocket.client.protocol
 
 import munit.FunSuite
-import java.nio.charset.StandardCharsets.UTF_8
 
 class RequestApiSuite extends FunSuite:
-  private val stream   = getClass.getResourceAsStream("/catalog-fixtures.json")
-  private val fixtures =
-    try
-      JsonValue
-        .parse(text = String(stream.readAllBytes(), UTF_8))
-        .toOption
-        .get
-        .asInstanceOf[JsonValue.Arr]
-        .value
-        .map(_.asInstanceOf[JsonObject])
-    finally stream.close()
+  private val fixtures = TestFixtures.objects(name = "/catalog-fixtures.json")
 
   test("every category method submits the independent catalog fixture with all named arguments"):
     var submitted = Vector.empty[Request[?]]

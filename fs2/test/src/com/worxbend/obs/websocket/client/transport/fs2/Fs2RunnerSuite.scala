@@ -110,9 +110,10 @@ class Fs2RunnerSuite extends FunSuite:
     assertEquals(Fs2Runner.await(effect = IO.pure(99)), 99)
 
   test("interruption cancels the fiber and propagates promptly"):
+    val started     = new CountDownLatch(1)
     val cancelled   = new AtomicBoolean(false)
     val interrupted = new AtomicBoolean(false)
-    val effect      = IO.never.onCancel(IO(cancelled.set(true)).void)
+    val effect      = (IO(started.countDown()) *> IO.never[Unit]).onCancel(IO(cancelled.set(true)).void)
     val waiting     = new Thread(() =>
       try
         Fs2Runner.await(effect = effect)
@@ -120,7 +121,7 @@ class Fs2RunnerSuite extends FunSuite:
       catch case _: InterruptedException => interrupted.set(true)
     )
     waiting.start()
-    Thread.sleep(200.millis.toMillis)
+    assert(started.await(2, TimeUnit.SECONDS))
     waiting.interrupt()
     waiting.join(5000)
     assert(!waiting.isAlive, "Interrupted wait must finish promptly")

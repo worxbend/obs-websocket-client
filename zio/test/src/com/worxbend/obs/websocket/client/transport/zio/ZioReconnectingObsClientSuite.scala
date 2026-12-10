@@ -96,15 +96,22 @@ class ZioReconnectingObsClientSuite extends FunSuite:
     assertEquals(attempts.get(), 2)
     assert(System.nanoTime() - started < 6.seconds.toNanos)
 
-  test("original and owned-client overloads preserve config and backend option validation"):
-    val invalid       = ObsConfig(uri = "http://invalid")
+  test("defaulted and explicit clientOptions both preserve config and backend option validation"):
+    val invalid    = ObsConfig(uri = "http://invalid")
+    val invalidUri = Left(
+      ObsError.InvalidConfiguration(message = "Expected ws/wss URI with host, without credentials, query or fragment")
+    )
     val clientOptions = JdkClientOptions()
-    assert(ZioReconnectingObsClient.run(config = invalid, policy = policy): (_, _) =>
-      ReconnectDecision.Complete(value = ())
-    .isLeft)
-    assert(ZioReconnectingObsClient.run(config = invalid, policy = policy, clientOptions = clientOptions): (_, _) =>
-      ReconnectDecision.Complete(value = ())
-    .isLeft)
+    assertEquals(
+      ZioReconnectingObsClient.run(config = invalid, policy = policy): (_, _) =>
+        ReconnectDecision.Complete(value = ()),
+      invalidUri,
+    )
+    assertEquals(
+      ZioReconnectingObsClient.run(config = invalid, policy = policy, clientOptions = clientOptions): (_, _) =>
+        ReconnectDecision.Complete(value = ()),
+      invalidUri,
+    )
     val invalidOptions = ZioOptions(writeTimeout = Duration.Zero)
     val result         = ZioReconnectingObsClient.run(
       config        = ObsConfig(),
@@ -115,4 +122,4 @@ class ZioReconnectingObsClientSuite extends FunSuite:
       clientOptions = clientOptions,
     ): (_, _) =>
       ReconnectDecision.Complete(value = ())
-    assertEquals(result.swap.toOption, invalidOptions.validate.swap.toOption)
+    assertEquals(result, Left(ObsError.InvalidConfiguration(message = "Write deadline must be positive")))

@@ -23,6 +23,15 @@ object Versions:
   val scoverage  = "2.5.2"
   val pureconfig = "0.17.10"
   val logback    = "1.6.5"
+  val jmh        = "1.37"
+
+  // Direct-import pins that mirror sttp 4.0.27's transitive resolution: recheck all three on sttp bumps.
+  val okhttp     = "5.5.0"
+  val zio        = "2.1.26"
+  val catsEffect = "3.7.1"
+
+  // pekko-http declares pekko-stream as `provided`, so the pekko backend pins it explicitly.
+  val pekkoStream = "1.1.5"
 
   // Next minor after the latest tag (v0.3.0); snapshot must sort above every released version.
   val snapshot = "0.4.0-SNAPSHOT"
@@ -39,6 +48,7 @@ object Versions:
     version
 
 object Deps:
+  val sttpCore     = mvn"com.softwaremill.sttp.client4::core:${Versions.sttp}"
   val jsoniterCore = mvn"com.github.plokhotnyuk.jsoniter-scala::jsoniter-scala-core:${Versions.jsoniter}"
   // Codec derivation macros: server only. Published libraries hand-write codecs, so POMs skip it.
   val jsoniterMacros = mvn"com.github.plokhotnyuk.jsoniter-scala::jsoniter-scala-macros:${Versions.jsoniter}"
@@ -66,10 +76,15 @@ trait ProjectModule extends Java25Module with ScoverageModule with ScalafmtModul
   trait Tests extends ScoverageTests with TestModule.Munit with ScalafmtModule with ScalafixModule:
     def mvnDeps = Seq(mvn"org.scalameta::munit:${Versions.munit}")
 
+/** The one place the build reads OBS_RELEASE_VERSION, so every consumer sees the same validated value. */
+object releaseVersion extends Module:
+  def value = Task.Input:
+    Versions.release(environment = Task.env)
+
 trait LibraryModule extends ProjectModule with PublishModule with Mima:
   def mimaPreviousVersions = Versions.compatBaseline
-  def publishVersion       = Task.Input:
-    Versions.release(environment = Task.env)
+  def publishVersion       = Task:
+    releaseVersion.value()
   def pomSettings = PomSettings(
     description    = "A scoped direct-style Scala 3 client for OBS WebSocket 5.x",
     organization   = "com.worxbend",
@@ -243,7 +258,7 @@ object core extends LibraryModule:
 object sttp extends LibraryModule:
   def artifactName = "obs-websocket-client-sttp"
   def moduleDeps   = Seq(core)
-  def mvnDeps      = Seq(mvn"com.softwaremill.sttp.client4::core:${Versions.sttp}")
+  def mvnDeps      = Seq(Deps.sttpCore)
   object test extends Tests
 
 object okhttp extends LibraryModule:
@@ -251,8 +266,8 @@ object okhttp extends LibraryModule:
   def moduleDeps   = Seq(sttp)
   def mvnDeps      = Seq(
     mvn"com.softwaremill.sttp.client4::okhttp-backend:${Versions.sttp}",
-    // Direct import (okhttp3.*); pin mirrors sttp 4.0.27's transitive resolution — recheck on sttp bumps.
-    mvn"com.squareup.okhttp3:okhttp:5.5.0",
+    // Direct import (okhttp3.*).
+    mvn"com.squareup.okhttp3:okhttp:${Versions.okhttp}",
   )
   object test extends Tests:
     def moduleDeps = super.moduleDeps ++ Seq(build.sttp.test)
@@ -261,10 +276,10 @@ object zio extends LibraryModule:
   def artifactName = "obs-websocket-client-zio"
   def moduleDeps   = Seq(core)
   def mvnDeps      = Seq(
-    mvn"com.softwaremill.sttp.client4::core:${Versions.sttp}",
+    Deps.sttpCore,
     mvn"com.softwaremill.sttp.client4::zio:${Versions.sttp}",
-    // Direct import (_root_.zio.*); pin mirrors sttp 4.0.27's transitive resolution — recheck on sttp bumps.
-    mvn"dev.zio::zio:2.1.26",
+    // Direct import (_root_.zio.*).
+    mvn"dev.zio::zio:${Versions.zio}",
   )
   object test extends Tests:
     def moduleDeps = super.moduleDeps ++ Seq(build.sttp.test)
@@ -273,10 +288,10 @@ object fs2 extends LibraryModule:
   def artifactName = "obs-websocket-client-fs2"
   def moduleDeps   = Seq(core)
   def mvnDeps      = Seq(
-    mvn"com.softwaremill.sttp.client4::core:${Versions.sttp}",
+    Deps.sttpCore,
     mvn"com.softwaremill.sttp.client4::fs2:${Versions.sttp}",
-    // Direct import (cats.effect.*); pin mirrors sttp 4.0.27's transitive resolution — recheck on sttp bumps.
-    mvn"org.typelevel::cats-effect:3.7.1",
+    // Direct import (cats.effect.*).
+    mvn"org.typelevel::cats-effect:${Versions.catsEffect}",
   )
   object test extends Tests:
     def moduleDeps = super.moduleDeps ++ Seq(build.sttp.test)
@@ -284,11 +299,11 @@ object fs2 extends LibraryModule:
 object pekko extends LibraryModule:
   def artifactName = "obs-websocket-client-pekko"
   def moduleDeps   = Seq(core)
-  // pekko-http declares pekko-stream as `provided`; the backend cannot run without it.
+  // The backend cannot run without pekko-stream; see Versions.pekkoStream.
   def mvnDeps = Seq(
-    mvn"com.softwaremill.sttp.client4::core:${Versions.sttp}",
+    Deps.sttpCore,
     mvn"com.softwaremill.sttp.client4::pekko-http-backend:${Versions.sttp}",
-    mvn"org.apache.pekko::pekko-stream:1.1.5",
+    mvn"org.apache.pekko::pekko-stream:${Versions.pekkoStream}",
   )
   object test extends Tests:
     def moduleDeps = super.moduleDeps ++ Seq(build.sttp.test)
@@ -317,7 +332,7 @@ object server extends ProjectModule:
       s"""package com.worxbend.obs.websocket.client.server
          |
          |private[server] object BuildInfo:
-         |  val version: String = "${Versions.release(environment = Task.env)}"
+         |  val version: String = "${releaseVersion.value()}"
          |""".stripMargin,
     )
     Seq(PathRef(Task.dest))
@@ -332,8 +347,8 @@ object server extends ProjectModule:
 // Mixin order matters: JmhModule alone extends only JavaModule, whose sourceFileExtensions filter
 // would silently drop every .scala file from `sources`.
 object bench extends Java25Module with JmhModule with ScalafmtModule:
-  def jmhCoreVersion = "1.37"
-  def moduleDeps     = Seq(sttp)
+  def jmhCoreVersion = Versions.jmh
+  def moduleDeps     = Seq(core)
 
 object integration extends ProjectModule:
   // Doc snippets compile against every published backend entrypoint.

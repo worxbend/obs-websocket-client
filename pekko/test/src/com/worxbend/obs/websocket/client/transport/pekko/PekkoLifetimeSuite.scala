@@ -1,7 +1,6 @@
 package com.worxbend.obs.websocket.client.transport.pekko
 
 import com.worxbend.obs.websocket.client.{ConnectionState, ObsConfig, ObsError}
-import com.worxbend.obs.websocket.client.protocol.Protocol
 import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
 import java.net.{Socket, SocketException, SocketTimeoutException}
 import munit.FunSuite
@@ -110,8 +109,7 @@ class PekkoLifetimeSuite extends FunSuite:
     try
       val result = LocalWebSocketPeer.run(server = socket =>
         identify(socket)
-        val request = Protocol.decode(LocalWebSocketPeer.receive(socket)._2).toOption.get
-        respondVersion(socket, request.data.string("requestId").toOption.get)
+        LocalWebSocketPeer.answerDiscovery(socket)
         completeClose(socket)): uri =>
         PekkoObsClient.withNativeSystem(system, ObsConfig(uri = uri), PekkoOptions()): healthy =>
           val stalled = LocalWebSocketPeer.run(server = socket =>
@@ -192,18 +190,8 @@ class PekkoLifetimeSuite extends FunSuite:
       PekkoObsClient.shutdownSystem(system)
 
   private def identify(socket: Socket): Unit =
-    LocalWebSocketPeer.upgrade(socket)
-    LocalWebSocketPeer.send(socket, """{"op":0,"d":{"obsWebSocketVersion":"5.6.3","rpcVersion":1}}""")
-    assertEquals(LocalWebSocketPeer.receive(socket)._1, 1)
-    LocalWebSocketPeer.send(socket, """{"op":2,"d":{"negotiatedRpcVersion":1}}""")
-    val request = Protocol.decode(LocalWebSocketPeer.receive(socket)._2).toOption.get
-    respondVersion(socket, request.data.string("requestId").toOption.get)
-
-  private def respondVersion(socket: Socket, id: String): Unit =
-    LocalWebSocketPeer.send(
-      socket,
-      s"""{"op":7,"d":{"requestType":"GetVersion","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":{"availableRequests":[]}}}""",
-    )
+    LocalWebSocketPeer.identify(socket)
+    LocalWebSocketPeer.answerDiscovery(socket)
 
   private def completeClose(socket: Socket): Unit =
     assertEquals(LocalWebSocketPeer.receive(socket)._1, 8)

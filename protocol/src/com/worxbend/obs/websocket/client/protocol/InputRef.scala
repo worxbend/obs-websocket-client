@@ -10,9 +10,11 @@ final class InputRef private (val name: Field[String], val uuid: Field[String]):
 
 object InputRef:
   def byName(value: String): Either[ProtocolError, InputRef] =
-    if value.trim.isEmpty then Left(ProtocolError(path = "inputName", message = "Name must not be blank"))
-    else Right(new InputRef(name = Field.Value(value = value), uuid = Field.Missing))
+    Selector
+      .nonBlank(value = value, path = "inputName", message = "Name must not be blank")
+      .map(name => new InputRef(name = Field.Value(value = name), uuid = Field.Missing))
 
   def byUuid(value: String): Either[ProtocolError, InputRef] =
-    if value.trim.isEmpty then Left(ProtocolError(path = "inputUuid", message = "UUID must not be blank"))
-    else Right(new InputRef(name = Field.Missing, uuid = Field.Value(value = value)))
+    Selector
+      .nonBlank(value = value, path = "inputUuid", message = "UUID must not be blank")
+      .map(uuid => new InputRef(name = Field.Missing, uuid = Field.Value(value = uuid)))

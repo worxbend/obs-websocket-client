@@ -29,7 +29,8 @@ final private[client] class RequestExchange(
         val admission  = Channel.buffered[Boolean](1)
         var outcome    = DiagnosticOutcome.Cancelled
         var registered = false
-        var submitted  = false
+        // Written on the timeoutOption fork and read only after the race joins; the join gives visibility.
+        var submitted = false
         try
           val remaining = budget - (dependencies.nanoTime() - started).nanos
           val completed = (if remaining <= Duration.Zero then None
@@ -38,7 +39,7 @@ final private[client] class RequestExchange(
                                val prepared = message(id)
                                submitted = true
                                logic.askOrClosed: state =>
-                                 val registered =
+                                 val registration =
                                    if dependencies.nanoTime() - started >= budget.toNanos then
                                      Left(ObsError.Timeout(operation = requestType))
                                    else
@@ -49,8 +50,8 @@ final private[client] class RequestExchange(
                                        message     = prepared,
                                        reply       = reply,
                                      )
-                                 admission.trySendOrClosed(registered.isRight).discard
-                                 registered
+                                 admission.trySendOrClosed(registration.isRight).discard
+                                 registration
                                .flatMap(_ => reply.receive())
           ).getOrElse(reply.tryReceive().getOrElse(Left(ObsError.Timeout(operation = requestType))))
           outcome = DiagnosticOutcome.from(result = completed)

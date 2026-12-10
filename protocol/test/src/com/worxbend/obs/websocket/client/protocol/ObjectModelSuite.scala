@@ -2,19 +2,12 @@ package com.worxbend.obs.websocket.client.protocol
 
 import com.worxbend.obs.websocket.client.protocol.models.*
 import munit.FunSuite
-import java.nio.charset.StandardCharsets.UTF_8
 
 class ObjectModelSuite extends FunSuite:
   private val sceneId: String = "scene-id"
 
-  private def resource(name: String): JsonValue =
-    val stream = getClass.getResourceAsStream(name)
-    try JsonValue.parse(text = String(stream.readAllBytes(), UTF_8)).toOption.get
-    finally stream.close()
-
-  private val fixtures = resource(name = "/model-fixtures.json").asInstanceOf[JsonObject]
-  private val catalog  =
-    resource(name = "/catalog-fixtures.json").asInstanceOf[JsonValue.Arr].value.map(_.asInstanceOf[JsonObject])
+  private val fixtures = TestFixtures.obj(name = "/model-fixtures.json")
+  private val catalog  = TestFixtures.objects(name = "/catalog-fixtures.json")
   private val codecs: Vector[(String, ValueCodec[? <: ObjectModel])] = Vector(
     "Scene"              -> Scene.codec,
     "Input"              -> Input.codec,

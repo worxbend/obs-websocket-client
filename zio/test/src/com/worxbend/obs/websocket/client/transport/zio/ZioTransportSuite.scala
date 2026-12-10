@@ -14,27 +14,34 @@ class ZioTransportSuite extends FunSuite:
   private val incomingSizeLimitMessage: String = "Incoming message exceeds configured byte limit"
   private val closedWebSocketMessage: String   = "WebSocket closed"
 
-  final private class Peer(frames: List[WebSocketFrame], failure: Option[Throwable] = None) extends WebSocket[Task]:
-    @volatile private var remaining              = frames
+  /** Shared always-open socket plumbing for the hand-written backend doubles below; serves `frames` in order. */
+  abstract private class FakeSocket(frames: List[WebSocketFrame]) extends WebSocket[Task]:
+    @volatile private var remaining               = frames
+    override def isOpen(): Task[Boolean]          = ZIO.succeed(true)
+    override val upgradeHeaders: Headers          = Headers(Nil)
+    implicit override val monad: MonadError[Task] = new RIOMonadAsyncError
+
+    protected def hasNextFrame: Boolean = remaining.nonEmpty
+
+    protected def nextFrame(): WebSocketFrame =
+      val frame = remaining.head
+      remaining = remaining.tail
+      frame
+
+  final private class Peer(frames: List[WebSocketFrame], failure: Option[Throwable] = None)
+      extends FakeSocket(frames = frames):
     @volatile var sent: List[WebSocketFrame]     = Nil
     override def receive(): Task[WebSocketFrame] = failure match
       case Some(error) => ZIO.fail(error)
-      case None        =>
-        ZIO.succeed:
-          val frame = remaining.head
-          remaining = remaining.tail
-          frame
+      case None        => ZIO.succeed(nextFrame())
     override def send(frame: WebSocketFrame, isContinuation: Boolean): Task[Unit] = failure match
       case Some(error) => ZIO.fail(error)
       case None        =>
         ZIO.succeed:
           sent = sent :+ frame
-    override def isOpen(): Task[Boolean]          = ZIO.succeed(true)
-    override val upgradeHeaders: Headers          = Headers(Nil)
-    implicit override val monad: MonadError[Task] = new RIOMonadAsyncError
 
-  private def transport(peer: Peer, limit: Int = 1024): ZioTransport =
-    new ZioTransport(socket = peer, maxMessageBytes = limit, shutdownTimeout = 1.second, () => ())
+  private def transport(peer: Peer, limit: Int = 1024, abort: () => Unit = () => ()): ZioTransport =
+    new ZioTransport(socket = peer, maxMessageBytes = limit, shutdownTimeout = 1.second, abortConnection = abort)
 
   test("fragmented text is reassembled across ping and pong control frames"):
     val ping = Array[Byte](1, 2, 3)
@@ -59,12 +66,7 @@ class ZioTransportSuite extends FunSuite:
   test("incoming limit breach aborts the connection"):
     var aborted = false
     val peer    = new Peer(frames = List(WebSocketFrame.Text("é", false, None), WebSocketFrame.text("é")))
-    val socket  = new ZioTransport(
-      socket          = peer,
-      maxMessageBytes = 3,
-      shutdownTimeout = 1.second,
-      () => aborted = true,
-    )
+    val socket  = transport(peer = peer, limit = 3, abort = () => aborted = true)
     assertEquals(socket.receive(), Left(ObsError.MessageTooLarge(message = incomingSizeLimitMessage)))
     assert(aborted)
 
@@ -123,24 +125,14 @@ class ZioTransportSuite extends FunSuite:
   test("forced cleanup runs even when close fails"):
     var aborted = false
     val peer    = new Peer(frames = Nil, failure = Some(new IOException("close failed")))
-    val socket  = new ZioTransport(
-      socket          = peer,
-      maxMessageBytes = 1024,
-      shutdownTimeout = 1.second,
-      () => aborted = true,
-    )
+    val socket  = transport(peer = peer, abort = () => aborted = true)
     socket.close()
     assert(aborted)
 
   test("close restores interruption and still aborts instead of throwing"):
     var aborted = false
     val peer    = new Peer(frames = Nil, failure = Some(new InterruptedException("teardown")))
-    val socket  = new ZioTransport(
-      socket          = peer,
-      maxMessageBytes = 1024,
-      shutdownTimeout = 1.second,
-      () => aborted = true,
-    )
+    val socket  = transport(peer = peer, abort = () => aborted = true)
     socket.close()
     assert(aborted)
     assert(Thread.currentThread().isInterrupted)
@@ -191,26 +183,18 @@ class ZioTransportSuite extends FunSuite:
   /** Models a foreign backend whose write ignores interruption but unblocks when its socket is aborted. The foreign
     * write runs on a ZIO executor thread, which scope joins cannot await, so completion is signalled through a latch.
     */
-  final private class BlockedPeer(frames: List[WebSocketFrame]) extends WebSocket[Task]:
+  final private class BlockedPeer(frames: List[WebSocketFrame]) extends FakeSocket(frames = frames):
     private val started                          = ox.channels.Channel.buffered[Unit](1)
     private val released                         = new java.util.concurrent.Semaphore(0)
-    @volatile private var remaining              = frames
     val finished                                 = new java.util.concurrent.CountDownLatch(1)
-    override def receive(): Task[WebSocketFrame] =
-      ZIO.succeed:
-        val frame = remaining.head
-        remaining = remaining.tail
-        frame
+    override def receive(): Task[WebSocketFrame] = ZIO.succeed(nextFrame())
     override def send(frame: WebSocketFrame, isContinuation: Boolean): Task[Unit] =
       ZIO.attemptBlocking:
         val _ = started.trySendOrClosed(())
         released.acquireUninterruptibly()
         val _ = finished.countDown()
-    def awaitWrite(): Unit                        = started.receive()
-    def abort(): Unit                             = released.release(10)
-    override def isOpen(): Task[Boolean]          = ZIO.succeed(true)
-    override val upgradeHeaders: Headers          = Headers(Nil)
-    implicit override val monad: MonadError[Task] = new RIOMonadAsyncError
+    def awaitWrite(): Unit = started.receive()
+    def abort(): Unit      = released.release(10)
 
   private def blockedTransport(peer: BlockedPeer): ZioTransport =
     new ZioTransport(
@@ -249,17 +233,13 @@ class ZioTransportSuite extends FunSuite:
       assert(peer.finished.await(10, java.util.concurrent.TimeUnit.SECONDS))
 
   /** Models a foreign backend whose read blocks indefinitely until its socket is aborted. */
-  final private class SilentPeer(frames: List[WebSocketFrame] = Nil) extends WebSocket[Task]:
+  final private class SilentPeer(frames: List[WebSocketFrame] = Nil) extends FakeSocket(frames = frames):
     private val started                          = ox.channels.Channel.buffered[Unit](1)
     private val gate                             = new java.util.concurrent.Semaphore(0)
-    @volatile private var remaining              = frames
     @volatile var aborted                        = false
     override def receive(): Task[WebSocketFrame] =
       ZIO.attemptBlocking:
-        if remaining.nonEmpty then
-          val frame = remaining.head
-          remaining = remaining.tail
-          frame
+        if hasNextFrame then nextFrame()
         else
           val _ = started.trySendOrClosed(())
           gate.acquireUninterruptibly()
@@ -269,9 +249,6 @@ class ZioTransportSuite extends FunSuite:
     def abort(): Unit                                                             =
       aborted = true
       gate.release(10)
-    override def isOpen(): Task[Boolean]          = ZIO.succeed(true)
-    override val upgradeHeaders: Headers          = Headers(Nil)
-    implicit override val monad: MonadError[Task] = new RIOMonadAsyncError
 
   private def idleTransport(
     peer:            SilentPeer,
@@ -332,7 +309,7 @@ class ZioTransportSuite extends FunSuite:
     assert(peer.aborted)
 
   /** Models a backend operation that fails with an unmapped exception type once the abort lands. */
-  final private class CancellingPeer extends WebSocket[Task]:
+  final private class CancellingPeer extends FakeSocket(frames = Nil):
     private val started                          = new java.util.concurrent.Semaphore(0)
     private val released                         = new java.util.concurrent.Semaphore(0)
     override def receive(): Task[WebSocketFrame] = ZIO.die(new UnsupportedOperationException)
@@ -341,11 +318,8 @@ class ZioTransportSuite extends FunSuite:
         started.release()
         released.acquireUninterruptibly()
         throw new java.util.concurrent.CancellationException("pool cancelled after abort")
-    def awaitSend(): Unit                         = started.acquire()
-    def abort(): Unit                             = released.release(10)
-    override def isOpen(): Task[Boolean]          = ZIO.succeed(true)
-    override val upgradeHeaders: Headers          = Headers(Nil)
-    implicit override val monad: MonadError[Task] = new RIOMonadAsyncError
+    def awaitSend(): Unit = started.acquire()
+    def abort(): Unit     = released.release(10)
 
   test("a post-abort write failure maps to a transport error instead of a foreign defect"):
     val peer      = new CancellingPeer

@@ -1,17 +1,9 @@
 package com.worxbend.obs.websocket.client.protocol
 
 import munit.FunSuite
-import java.nio.charset.StandardCharsets.UTF_8
 
 class CatalogSuite extends FunSuite:
-  private val fixtureStream =
-    val stream = getClass.getResourceAsStream("/catalog-fixtures.json")
-    require(stream != null, "Missing test resource /catalog-fixtures.json")
-    stream
-  private val fixtures =
-    try
-      JsonValue.parse(text = String(fixtureStream.readAllBytes(), UTF_8)).toOption.get.asInstanceOf[JsonValue.Arr].value
-    finally fixtureStream.close()
+  private val fixtures = TestFixtures.objects(name = "/catalog-fixtures.json")
 
   private def decode(kind: String, name: String, data: JsonObject): Either[ProtocolError, JsonObject] = kind match
     case "request" =>
@@ -42,12 +34,11 @@ class CatalogSuite extends FunSuite:
         )
       )
 
-  fixtures.foreach: json =>
-    val fixture = json.asInstanceOf[JsonObject]
-    val kind    = fixture.string(name = "kind").toOption.get
-    val name    = fixture.string(name = "name").toOption.get
-    val valid   = fixture.obj(name = "valid").toOption.get
-    val fields  = fixture.array(name = "fields").toOption.get.map(_.asInstanceOf[JsonObject])
+  fixtures.foreach: fixture =>
+    val kind   = fixture.string(name = "kind").toOption.get
+    val name   = fixture.string(name = "name").toOption.get
+    val valid  = fixture.obj(name = "valid").toOption.get
+    val fields = fixture.array(name = "fields").toOption.get.map(_.asInstanceOf[JsonObject])
     test(s"$kind $name valid fixture and unknown-field compatibility"):
       assertEquals(decode(kind = kind, name = name, data = valid), Right(valid))
       val extended = valid.copy(fields = valid.fields.updated("futureField", JsonValue.Bool(value = true)))
@@ -75,13 +66,11 @@ class CatalogSuite extends FunSuite:
 
   test("all request response instance decoders match registry"):
     fixtures
-      .filter(_.asInstanceOf[JsonObject].string(name = "kind").toOption.contains("request"))
-      .foreach: value =>
-        val fixture  = value.asInstanceOf[JsonObject]
+      .filter(_.string(name = "kind").toOption.contains("request"))
+      .foreach: fixture =>
         val name     = fixture.string(name = "name").toOption.get
         val request  = Catalog.decodeRequest(name = name, data = fixture.obj(name = "valid").toOption.get).toOption.get
         val response = fixtures
-          .map(_.asInstanceOf[JsonObject])
           .find(f =>
             f.string(name = "kind").toOption.contains("response") && f.string(name = "name").toOption.contains(name)
           )
@@ -90,8 +79,8 @@ class CatalogSuite extends FunSuite:
 
   test("catalog counts match the pinned schema provenance"):
     // Counts recorded in protocol-spec/provenance.json for the pinned schema revision.
-    val requests = fixtures.map(_.asInstanceOf[JsonObject]).filter(_.string(name = "kind").toOption.contains("request"))
-    val events   = fixtures.map(_.asInstanceOf[JsonObject]).filter(_.string(name = "kind").toOption.contains("event"))
+    val requests = fixtures.filter(_.string(name = "kind").toOption.contains("request"))
+    val events   = fixtures.filter(_.string(name = "kind").toOption.contains("event"))
     assertEquals(requests.size, 147)
     assertEquals(events.size, 60)
     assertEquals(Catalog.requestNames.size, requests.size)
@@ -125,7 +114,6 @@ class CatalogSuite extends FunSuite:
   test("requests built with all-default fields encode none of the optional keys"):
     // The contract defaults = omission: every generated baseline omits its optional keys on the wire.
     val optionalByName = fixtures
-      .map(_.asInstanceOf[JsonObject])
       .filter(_.string(name = "kind").toOption.contains("request"))
       .map: fixture =>
         fixture.string(name = "name").toOption.get ->
@@ -149,7 +137,6 @@ class CatalogSuite extends FunSuite:
   test("omitted optional fields stay absent when decoded requests are re-encoded"):
     // Defaults mean omission: a request decoded without its optional keys encodes none of them.
     fixtures
-      .map(_.asInstanceOf[JsonObject])
       .filter(_.string(name = "kind").toOption.contains("request"))
       .foreach: fixture =>
         val name         = fixture.string(name = "name").toOption.get

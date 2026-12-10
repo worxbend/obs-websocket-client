@@ -1,6 +1,9 @@
 package com.worxbend.obs.websocket.client.protocol
 
-/** Safe structural decode failure. Payloads and credentials are excluded. */
+/** Safe protocol-level failure: either a structural decode failure or a local validation failure from a protocol-level
+  * smart constructor (workflows, models). `path` names the JSON path or the invalid argument. Payload contents and
+  * credentials are never included.
+  */
 final case class ProtocolError(path: String, message: String)
 
 object ProtocolError:

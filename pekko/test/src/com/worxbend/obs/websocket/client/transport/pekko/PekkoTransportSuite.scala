@@ -2,9 +2,11 @@ package com.worxbend.obs.websocket.client.transport.pekko
 
 import com.worxbend.obs.websocket.client.ObsError
 import java.io.IOException
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import munit.FunSuite
 import org.apache.pekko.http.scaladsl.model.ws.PeerClosedConnectionException
-import scala.concurrent.{ExecutionContext, Future}
+import scala.concurrent.{ExecutionContext, Future, Promise}
 import scala.concurrent.duration.*
 import sttp.monad.FutureMonad
 import sttp.model.Headers
@@ -15,7 +17,13 @@ class PekkoTransportSuite extends FunSuite:
   private val incomingSizeLimitMessage: String = "Incoming message exceeds configured byte limit"
   private val closedWebSocketMessage: String   = "WebSocket closed"
 
-  final private class Peer(frames: List[WebSocketFrame], failure: Option[Throwable] = None) extends WebSocket[Future]:
+  /** Shared always-open socket plumbing for the hand-written backend doubles below. */
+  abstract private class StubSocket extends WebSocket[Future]:
+    override def isOpen(): Future[Boolean]          = Future.successful(true)
+    override val upgradeHeaders: Headers            = Headers(Nil)
+    implicit override val monad: MonadError[Future] = new FutureMonad()(using ExecutionContext.parasitic)
+
+  final private class Peer(frames: List[WebSocketFrame], failure: Option[Throwable] = None) extends StubSocket:
     @volatile private var remaining                = frames
     @volatile var sent: List[WebSocketFrame]       = Nil
     override def receive(): Future[WebSocketFrame] = failure match
@@ -30,12 +38,9 @@ class PekkoTransportSuite extends FunSuite:
       case None        =>
         Future.successful:
           sent = sent :+ frame
-    override def isOpen(): Future[Boolean]          = Future.successful(true)
-    override val upgradeHeaders: Headers            = Headers(Nil)
-    implicit override val monad: MonadError[Future] = new FutureMonad()(using ExecutionContext.parasitic)
 
-  private def transport(peer: Peer, limit: Int = 1024): PekkoTransport =
-    new PekkoTransport(socket = peer, maxMessageBytes = limit, shutdownTimeout = 1.second, () => ())
+  private def transport(peer: Peer, limit: Int = 1024, abort: () => Unit = () => ()): PekkoTransport =
+    new PekkoTransport(socket = peer, maxMessageBytes = limit, shutdownTimeout = 1.second, abortConnection = abort)
 
   test("fragmented text is reassembled across ping and pong control frames"):
     val ping = Array[Byte](1, 2, 3)
@@ -58,16 +63,11 @@ class PekkoTransportSuite extends FunSuite:
     )
 
   test("incoming limit breach aborts the connection"):
-    var aborted = false
+    val aborted = new AtomicBoolean(false)
     val peer    = new Peer(frames = List(WebSocketFrame.Text("é", false, None), WebSocketFrame.text("é")))
-    val socket  = new PekkoTransport(
-      socket          = peer,
-      maxMessageBytes = 3,
-      shutdownTimeout = 1.second,
-      () => aborted = true,
-    )
+    val socket  = transport(peer = peer, limit = 3, abort = () => aborted.set(true))
     assertEquals(socket.receive(), Left(ObsError.MessageTooLarge(message = incomingSizeLimitMessage)))
-    assert(aborted)
+    assert(aborted.get())
 
   test("exact byte limit is accepted"):
     assertEquals(transport(peer = new Peer(frames = List(WebSocketFrame.text("é"))), limit = 2).receive(), Right("é"))
@@ -132,30 +132,57 @@ class PekkoTransportSuite extends FunSuite:
     assertEquals(peer.sent, List(WebSocketFrame.close))
 
   test("forced cleanup runs even when close fails"):
-    var aborted = false
+    val aborted = new AtomicBoolean(false)
     val peer    = new Peer(frames = Nil, failure = Some(new IOException("close failed")))
-    val socket  = new PekkoTransport(
-      socket          = peer,
-      maxMessageBytes = 1024,
-      shutdownTimeout = 1.second,
-      () => aborted = true,
-    )
-    socket.close()
-    assert(aborted)
+    transport(peer = peer, abort = () => aborted.set(true)).close()
+    assert(aborted.get())
 
   test("close restores interruption and still aborts instead of throwing"):
-    var aborted = false
+    val aborted = new AtomicBoolean(false)
     val peer    = new Peer(frames = Nil, failure = Some(new InterruptedException("teardown")))
-    val socket  = new PekkoTransport(
-      socket          = peer,
+    try
+      transport(peer = peer, abort = () => aborted.set(true)).close()
+      val interrupted = Thread.currentThread().isInterrupted
+      assert(aborted.get())
+      assert(interrupted, "close must restore the interrupt flag")
+    finally
+      val _ = Thread.interrupted()
+
+  /** Records every sent frame type into a shared event log, so close ordering can be asserted end to end. */
+  final private class OrderedPeer(events: ConcurrentLinkedQueue[String]) extends StubSocket:
+    override def receive(): Future[WebSocketFrame] = Future.failed(new UnsupportedOperationException)
+    override def send(frame: WebSocketFrame, isContinuation: Boolean): Future[Unit] =
+      Future.successful:
+        val event = frame match
+          case _: WebSocketFrame.Close => "close-sent"
+          case _                       => "other-sent"
+        val _ = events.add(event)
+
+  test("close sends the close frame, awaits native closure, then aborts"):
+    val events                      = new ConcurrentLinkedQueue[String]()
+    def record(event: String): Unit =
+      val _ = events.add(event)
+    val transport = new PekkoTransport(
+      socket          = new OrderedPeer(events = events),
       maxMessageBytes = 1024,
       shutdownTimeout = 1.second,
-      () => aborted = true,
+      abortConnection = () => record(event = "abort"),
+      awaitClosed     = () => record(event = "await"),
     )
-    socket.close()
-    assert(aborted)
-    assert(Thread.currentThread().isInterrupted)
-    val _ = Thread.interrupted()
+    transport.close()
+    assertEquals(events.toArray.toList, List[AnyRef]("close-sent", "await", "abort"))
+
+  test("an awaitClosed that never completes is bounded by the shutdown deadline and still aborts"):
+    val aborted   = new AtomicBoolean(false)
+    val transport = new PekkoTransport(
+      socket          = new Peer(frames = Nil),
+      maxMessageBytes = 1024,
+      shutdownTimeout = 40.millis,
+      abortConnection = () => aborted.set(true),
+      awaitClosed     = () => PekkoRunner.await(future = Promise[Unit]().future),
+    )
+    ox.timeout(2.seconds)(transport.close())
+    assert(aborted.get())
 
   test("incoming limit counts large fragments without materializing encoded copies"):
     val fragment = "é" * 3000
@@ -202,7 +229,7 @@ class PekkoTransportSuite extends FunSuite:
   /** Models a foreign backend whose write ignores interruption but unblocks when its socket is aborted. The foreign
     * write runs on a foreign executor thread, which scope joins cannot await, so completion is signalled through a latch.
     */
-  final private class BlockedPeer(frames: List[WebSocketFrame]) extends WebSocket[Future]:
+  final private class BlockedPeer(frames: List[WebSocketFrame]) extends StubSocket:
     private val started                            = ox.channels.Channel.buffered[Unit](1)
     private val released                           = new java.util.concurrent.Semaphore(0)
     @volatile private var remaining                = frames
@@ -218,11 +245,8 @@ class PekkoTransportSuite extends FunSuite:
         released.acquireUninterruptibly()
         val _ = finished.countDown()
       }(using ExecutionContext.global)
-    def awaitWrite(): Unit                          = started.receive()
-    def abort(): Unit                               = released.release(10)
-    override def isOpen(): Future[Boolean]          = Future.successful(true)
-    override val upgradeHeaders: Headers            = Headers(Nil)
-    implicit override val monad: MonadError[Future] = new FutureMonad()(using ExecutionContext.parasitic)
+    def awaitWrite(): Unit = started.receive()
+    def abort(): Unit      = released.release(10)
 
   private def blockedTransport(peer: BlockedPeer): PekkoTransport =
     new PekkoTransport(
@@ -254,14 +278,15 @@ class PekkoTransportSuite extends FunSuite:
 
   test("caller interruption aborts an in-progress write before the scope can join it"):
     val peer = new BlockedPeer(frames = Nil)
-    ox.supervised:
-      val sending = ox.forkCancellable(blockedTransport(peer = peer).send(text = "{}"))
-      peer.awaitWrite()
-      val _ = sending.cancel()
-      assert(peer.finished.await(10, java.util.concurrent.TimeUnit.SECONDS))
+    ox.timeout(2.seconds):
+      ox.supervised:
+        val sending = ox.forkCancellable(blockedTransport(peer = peer).send(text = "{}"))
+        peer.awaitWrite()
+        val _ = sending.cancel()
+        assert(peer.finished.await(10, java.util.concurrent.TimeUnit.SECONDS))
 
   /** Models a foreign backend whose read blocks indefinitely until its socket is aborted. */
-  final private class SilentPeer(frames: List[WebSocketFrame] = Nil) extends WebSocket[Future]:
+  final private class SilentPeer(frames: List[WebSocketFrame] = Nil) extends StubSocket:
     private val started                            = ox.channels.Channel.buffered[Unit](1)
     private val gate                               = new java.util.concurrent.Semaphore(0)
     @volatile private var remaining                = frames
@@ -282,9 +307,6 @@ class PekkoTransportSuite extends FunSuite:
     def abort(): Unit                                                               =
       aborted = true
       gate.release(10)
-    override def isOpen(): Future[Boolean]          = Future.successful(true)
-    override val upgradeHeaders: Headers            = Headers(Nil)
-    implicit override val monad: MonadError[Future] = new FutureMonad()(using ExecutionContext.parasitic)
 
   private def idleTransport(
     peer:            SilentPeer,
@@ -338,14 +360,15 @@ class PekkoTransportSuite extends FunSuite:
   test("caller interruption aborts a receive waiting inside the idle deadline"):
     val peer      = new SilentPeer
     val transport = idleTransport(peer = peer, deadline = 10.seconds)
-    ox.supervised:
-      val receiving = ox.forkCancellable(transport.receive())
-      peer.awaitRead()
-      val _ = receiving.cancel()
+    ox.timeout(2.seconds):
+      ox.supervised:
+        val receiving = ox.forkCancellable(transport.receive())
+        peer.awaitRead()
+        val _ = receiving.cancel()
     assert(peer.aborted)
 
   /** Models a backend operation that fails with an unmapped exception type once the abort lands. */
-  final private class CancellingPeer extends WebSocket[Future]:
+  final private class CancellingPeer extends StubSocket:
     private val started                            = new java.util.concurrent.Semaphore(0)
     private val released                           = new java.util.concurrent.Semaphore(0)
     override def receive(): Future[WebSocketFrame] = Future.failed(new UnsupportedOperationException)
@@ -355,11 +378,8 @@ class PekkoTransportSuite extends FunSuite:
         released.acquireUninterruptibly()
         throw new java.util.concurrent.CancellationException("pool cancelled after abort")
       }(using ExecutionContext.global)
-    def awaitSend(): Unit                           = started.acquire()
-    def abort(): Unit                               = released.release(10)
-    override def isOpen(): Future[Boolean]          = Future.successful(true)
-    override val upgradeHeaders: Headers            = Headers(Nil)
-    implicit override val monad: MonadError[Future] = new FutureMonad()(using ExecutionContext.parasitic)
+    def awaitSend(): Unit = started.acquire()
+    def abort(): Unit     = released.release(10)
 
   test("a post-abort write failure maps to a transport error instead of a foreign defect"):
     val peer      = new CancellingPeer

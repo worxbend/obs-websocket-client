@@ -4,6 +4,7 @@ import com.worxbend.obs.websocket.client.ObsError
 import java.net.Proxy
 import okhttp3.OkHttpClient
 import scala.concurrent.duration.*
+import scala.jdk.DurationConverters.*
 
 /** Options for the private OkHttp client owned by `connect`; backend injection remains available through
   * `SttpObsClient.withBackend`. The connection deadline always comes from `ObsConfig.connectionTimeout`, matching the
@@ -22,11 +23,11 @@ final case class OkHttpClientOptions(
     else Right(this)
 
   private[okhttp] def build(connectionTimeout: FiniteDuration): OkHttpClient =
-    val builder = new OkHttpClient.Builder().connectTimeout(java.time.Duration.ofNanos(connectionTimeout.toNanos))
+    val builder = new OkHttpClient.Builder().connectTimeout(connectionTimeout.toJava)
     proxy.foreach(value => builder.proxy(value))
-    readTimeout.foreach(value => builder.readTimeout(java.time.Duration.ofNanos(value.toNanos)))
-    writeTimeout.foreach(value => builder.writeTimeout(java.time.Duration.ofNanos(value.toNanos)))
-    callTimeout.foreach(value => builder.callTimeout(java.time.Duration.ofNanos(value.toNanos)))
+    readTimeout.foreach(value => builder.readTimeout(value.toJava))
+    writeTimeout.foreach(value => builder.writeTimeout(value.toJava))
+    callTimeout.foreach(value => builder.callTimeout(value.toJava))
     builder.build()
 
   override def toString: String =

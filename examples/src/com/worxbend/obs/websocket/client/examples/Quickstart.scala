@@ -1,6 +1,6 @@
 package com.worxbend.obs.websocket.client.examples
 
-import com.worxbend.obs.websocket.client.{ObsConfig, ObsError, ObsSession, PasswordProvider}
+import com.worxbend.obs.websocket.client.{ObsConfig, ObsError, ObsSession}
 import com.worxbend.obs.websocket.client.protocol.requests.{
   GetSceneList,
   GetSceneListResponse,
@@ -21,11 +21,7 @@ object Quickstart:
     SttpObsClient.connect(config = config)(use = discover).flatten
 
   def configuration(args: Array[String], environment: Map[String, String]): ObsConfig =
-    ObsConfig(
-      uri = args.headOption.getOrElse("ws://localhost:4455"),
-      // A blank password (e.g. an empty OBS_WS_PASSWORD) means no authentication, matching ObsSettings.
-      passwordProvider = PasswordProvider.fixed(value = environment.get("OBS_WS_PASSWORD").filter(_.trim.nonEmpty)),
-    )
+    CliConfiguration.fromCli(args = args, environment = environment)
 
   /** Execute the CLI without terminating its process, so embedders and tests can inspect the status. */
   private[examples] def execute(args: Array[String], environment: Map[String, String]): Int =

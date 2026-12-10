@@ -1,5 +1,7 @@
 package com.worxbend.obs.websocket.client.protocol
 
+import scala.annotation.tailrec
+
 /** Structural codecs shared by generated bindings; unknown object keys are retained. */
 trait ValueCodec[A]:
   def decode(value: JsonValue, path: String): Either[ProtocolError, A]
@@ -35,14 +37,15 @@ object ValueCodec:
         // Either per element.
         val decoded = Vector.newBuilder[A]
         decoded.sizeHint(values.length)
-        var failure: ProtocolError = null
-        var index                  = 0
-        while failure == null && index < values.length do
-          element.decode(value = values(index), path = s"$path[$index]") match
-            case Right(entry) => val _ = decoded += entry
-            case Left(error)  => failure = error
-          index += 1
-        if failure == null then Right(decoded.result()) else Left(failure)
+        @tailrec def loop(index: Int): Either[ProtocolError, Vector[A]] =
+          if index == values.length then Right(decoded.result())
+          else
+            element.decode(value = values(index), path = s"$path[$index]") match
+              case Right(entry) =>
+                val _ = decoded += entry
+                loop(index = index + 1)
+              case Left(error) => Left(error)
+        loop(index = 0)
       case _ => Left(ProtocolError(path = path, message = "Expected array"))
     def encode(value: Vector[A]): JsonValue = JsonValue.Arr(value = value.map(element.encode))
 

@@ -10,6 +10,14 @@ final case class ReadinessPolicy(maxAttempts: Int = 3, delay: FiniteDuration = 1
     else Right(())
 
 object ReadinessPolicy:
+  /** OBS `NotReady` request status: the server cannot serve the request yet. */
+  private[client] val NotReadyCode: Int = 207
+
+  /** Only an explicit `NotReady` rejection is worth retrying. */
+  private[client] def isRetryable(result: Either[ObsError, ?]): Boolean = result match
+    case Left(ObsError.RequestRejected(_, _, NotReadyCode, _)) => true
+    case _                                                     => false
+
   /** One rejection for raw and unreviewed requests asking for readiness retries. */
   private[client] val unsupportedRequest: ObsError =
     ObsError.InvalidConfiguration(message = "Readiness retries require a reviewed typed read request")

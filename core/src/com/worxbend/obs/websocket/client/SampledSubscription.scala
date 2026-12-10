@@ -22,9 +22,9 @@ final class SampledSubscription[K] private[client] (
     * `Next.Failed` with its concrete `ObsError`.
     */
   def next(): Next[EventWindow[K]] = channel.receiveOrClosed() match
-    case window: EventWindow[?]                        => Next.Item(value = window.asInstanceOf[EventWindow[K]])
     case ChannelClosed.Error(error: SessionTerminated) => Next.Failed(error = error.error)
-    case _                                             => Next.Ended
+    case _: ChannelClosed                              => Next.Ended
+    case window: EventWindow[K]                        => Next.Item(value = window)
 
   /** Clean closure completes silently; a concrete failure is emitted once before completion. */
   def flow: Flow[Either[ObsError, EventWindow[K]]] = Next.drain(() => next())

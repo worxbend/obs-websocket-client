@@ -6,12 +6,28 @@ import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
 import munit.FunSuite
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 import sttp.client4.pekkohttp.PekkoHttpBackend
 
 /** Pekko-specific client cases; the cross-backend wire contract lives in [[PekkoContractSuite]]. */
 class PekkoObsClientSuite extends FunSuite:
-  private val hello      = """{"op":0,"d":{"obsWebSocketVersion":"5.6.3","rpcVersion":1}}"""
-  private val identified = """{"op":2,"d":{"negotiatedRpcVersion":1}}"""
+  private val OwnedSystemName = "obs-websocket-client-pekko-(\\d+)".r
+
+  /** Names of the owned actor systems that still have live threads. */
+  private def ownedSystemNames(): Set[String] =
+    Thread.getAllStackTraces.keySet.asScala.toSet.flatMap(thread => OwnedSystemName.findFirstIn(thread.getName))
+
+  private def systemId(name: String): Long = name.stripPrefix("obs-websocket-client-pekko-").toLong
+
+  private def eventually(within: FiniteDuration)(condition: => Boolean): Boolean =
+    val deadline = within.fromNow
+    while !condition && deadline.hasTimeLeft() do Thread.sleep(5)
+    condition
+
+  private def identifyDiscoverAndClose(socket: java.net.Socket): Unit =
+    LocalWebSocketPeer.identify(socket        = socket)
+    LocalWebSocketPeer.answerDiscovery(socket = socket)
+    assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
 
   test("injected backend entrypoint rejects malformed URI as configuration"):
     val backend = PekkoHttpBackend()
@@ -66,15 +82,14 @@ class PekkoObsClientSuite extends FunSuite:
     )
 
   test("invalid options build no actor system"):
-    def threads: Int = Thread.getAllStackTraces.keySet.toArray
-      .count(_.asInstanceOf[Thread].getName.contains("obs-websocket-client-pekko"))
-    assertEquals(threads, 0)
+    val before = PekkoObsClient.newSystemName()
     val result = PekkoObsClient.connect(
       config  = ObsConfig(),
       options = PekkoOptions(writeTimeout = Duration.Zero),
     )(_ => ())
     assertEquals(result, Left(ObsError.InvalidConfiguration(message = "Write deadline must be positive")))
-    assertEquals(threads, 0, "Validation must precede actor system allocation")
+    val after = PekkoObsClient.newSystemName()
+    assertEquals(systemId(name = after), systemId(name = before) + 1, "Validation must precede actor system allocation")
 
   test("reconnect with invalid config builds no actor system"):
     val before = PekkoObsClient.newSystemName()
@@ -84,10 +99,7 @@ class PekkoObsClientSuite extends FunSuite:
     )((_, _) => ReconnectDecision.Complete(value = ()))
     assert(result.left.exists(_.isInstanceOf[ObsError.InvalidConfiguration]), s"$result")
     val after = PekkoObsClient.newSystemName()
-    assertEquals(
-      after.stripPrefix("obs-websocket-client-pekko-").toLong,
-      before.stripPrefix("obs-websocket-client-pekko-").toLong + 1,
-    )
+    assertEquals(systemId(name = after), systemId(name = before) + 1)
 
   test("owned actor system names are unique"):
     val first  = PekkoObsClient.newSystemName()
@@ -103,61 +115,33 @@ class PekkoObsClientSuite extends FunSuite:
         override def postStop(): Unit           = gate.acquire()
         def receive: PartialFunction[Any, Unit] = { case _ => () })
     )
-    val start = System.nanoTime()
-    PekkoObsClient.shutdownSystem(system = system, timeout = 100.millis)
-    assert(System.nanoTime() - start < 5.seconds.toNanos, "An expired termination wait must proceed")
-    gate.release(10)
-    val _ = PekkoRunner.await(future = system.whenTerminated)
+    try
+      val start = System.nanoTime()
+      PekkoObsClient.shutdownSystem(system = system, timeout = 100.millis)
+      assert(System.nanoTime() - start < 2.seconds.toNanos, "An expired termination wait must proceed")
+    finally
+      gate.release(10)
+      val _ = PekkoRunner.await(future = system.whenTerminated)
 
   test("the owned actor system terminates when the connection closes"):
-    def threads: Int = Thread.getAllStackTraces.keySet.toArray
-      .count(_.asInstanceOf[Thread].getName.contains("obs-websocket-client-pekko"))
-    def serve(socket: java.net.Socket): Unit =
-      LocalWebSocketPeer.upgrade(socket = socket)
-      LocalWebSocketPeer.send(socket    = socket, text = hello)
-      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get.op, 1)
-      LocalWebSocketPeer.send(socket = socket, text = identified)
-      val discovery = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get
-      val id        = discovery.data.string(name = "requestId").toOption.get
-      LocalWebSocketPeer.send(
-        socket = socket,
-        text   =
-          s"""{"op":7,"d":{"requestType":"GetVersion","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":{"availableRequests":[]}}}""",
-      )
-      assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
-    val result = LocalWebSocketPeer.run(server = serve): uri =>
+    val result = LocalWebSocketPeer.run(server = identifyDiscoverAndClose): uri =>
       PekkoObsClient.connect(config = ObsConfig(uri = uri))(_ => ())
     assertEquals(result, Right(()))
-    val deadline = 2.seconds.fromNow
-    while threads > 0 && deadline.hasTimeLeft() do Thread.sleep(5)
-    assertEquals(threads, 0, "The owned actor system must terminate and release its threads")
+    assert(
+      eventually(within = 2.seconds)(condition = ownedSystemNames().isEmpty),
+      "The owned actor system must terminate and release its threads",
+    )
 
   test("reconnect generations share one owned actor system, terminated after run returns"):
-    val SystemName           = "obs-websocket-client-pekko-(\\d+)".r
-    def systems: Set[String] = Thread.getAllStackTraces.keySet.toArray.toSet
-      .flatMap(thread => SystemName.findFirstIn(thread.asInstanceOf[Thread].getName))
-    def serve(socket: java.net.Socket): Unit =
-      LocalWebSocketPeer.upgrade(socket = socket)
-      LocalWebSocketPeer.send(socket    = socket, text = hello)
-      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get.op, 1)
-      LocalWebSocketPeer.send(socket = socket, text = identified)
-      val discovery = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get
-      val id        = discovery.data.string(name = "requestId").toOption.get
-      LocalWebSocketPeer.send(
-        socket = socket,
-        text   =
-          s"""{"op":7,"d":{"requestType":"GetVersion","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":{"availableRequests":[]}}}""",
-      )
-      assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
     val policy = ReconnectPolicy
       .create(maxRetries = 3, initialDelay = 1.millis, maxDelay = 4.millis, jitterFraction = 0.0)
       .toOption
       .get
     var seen   = Vector.empty[Set[String]]
-    val result = LocalWebSocketPeer.runAll(scripts = List(serve, serve)): uri =>
+    val result = LocalWebSocketPeer.runAll(scripts = List(identifyDiscoverAndClose, identifyDiscoverAndClose)): uri =>
       val config = ObsConfig(uri = uri)
       PekkoReconnectingObsClient.run(config = config, policy = policy): (generation, _) =>
-        seen = seen :+ systems
+        seen = seen :+ ownedSystemNames()
         if generation.value == 1 then
           ReconnectDecision.Retry(
             cause                = ObsError.Transport(message = "drop"),
@@ -168,16 +152,14 @@ class PekkoObsClientSuite extends FunSuite:
     assertEquals(seen.size, 2)
     assertEquals(seen.map(_.size), Vector(1, 1), s"one live owned system per generation: $seen")
     assertEquals(seen(0), seen(1), "generations must share one actor system")
-    val deadline = 2.seconds.fromNow
-    while systems.nonEmpty && deadline.hasTimeLeft() do Thread.sleep(5)
-    assertEquals(systems, Set.empty[String], "owned actor system must terminate after run returns")
+    assert(
+      eventually(within = 2.seconds)(condition = ownedSystemNames().isEmpty),
+      s"owned actor system must terminate after run returns: ${ownedSystemNames()}",
+    )
 
   test("a peer normal close completes with the synthetic code 1000"):
     def serve(socket: java.net.Socket): Unit =
-      LocalWebSocketPeer.upgrade(socket = socket)
-      LocalWebSocketPeer.send(socket    = socket, text = hello)
-      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get.op, 1)
-      LocalWebSocketPeer.send(socket = socket, text = identified)
+      LocalWebSocketPeer.identify(socket = socket)
       assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get.op, 6)
       LocalWebSocketPeer.send(socket = socket, text = "", opcode = 8)
     val result = LocalWebSocketPeer.run(server = serve): uri =>

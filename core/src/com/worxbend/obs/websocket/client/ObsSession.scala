@@ -1,10 +1,9 @@
 package com.worxbend.obs.websocket.client
 
 import com.worxbend.obs.websocket.client.protocol.*
-import com.worxbend.obs.websocket.client.SessionActor.askOrClosed
-import ox.channels.{ActorRef, Channel, ChannelClosedException}
-import ox.{discard, sleep, timeoutOption, uninterruptible}
-import ox.either.catching
+import com.worxbend.obs.websocket.client.SessionActor.{askOrClosed, closeUninterruptibly}
+import ox.channels.{ActorRef, Channel}
+import ox.{sleep, timeoutOption, uninterruptible}
 import java.util.concurrent.atomic.AtomicLong
 
 /** A live, identified connection to one OBS server. The session belongs to the `ObsClient.withTransport` callback and
@@ -99,11 +98,7 @@ final class ObsSession private[client] (
   private def retryReady[A](policy: ReadinessPolicy)(run: => Either[ObsError, A]): Either[ObsError, A] =
     var result   = run
     var attempts = 1
-    while attempts < policy.maxAttempts &&
-      (result match
-        case Left(ObsError.RequestRejected(_, _, 207, _)) => true
-        case _                                            => false)
-    do
+    while attempts < policy.maxAttempts && ReadinessPolicy.isRetryable(result = result) do
       sleep(policy.delay)
       result = run
       attempts += 1
@@ -278,4 +273,4 @@ final class ObsSession private[client] (
   /** Completes all outstanding requests and subscriptions immediately. Uninterruptible so a close in flight cannot be
     * silently lost when the caller is interrupted.
     */
-  def close(): Unit = uninterruptible(logic.ask(_.close()).catching[ChannelClosedException].discard)
+  def close(): Unit = logic.closeUninterruptibly()

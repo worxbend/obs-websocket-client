@@ -135,8 +135,8 @@ class Fs2ObsClientSuite extends FunSuite:
     val _                     = Thread.interrupted()
     val (dispatcher, release) = Dispatcher.parallel[IO].allocated.unsafeRunSync()
     Fs2ObsClient.releaseInterruptedAllocation(
-      queued = Some(Success((dispatcher, release))),
-      cancel = () => Future.successful(()),
+      pollPublished = () => Some(Success((dispatcher, release))),
+      cancel        = () => Future.successful(()),
     )
     assertDispatcherClosed(dispatcher)
 
@@ -148,7 +148,7 @@ class Fs2ObsClientSuite extends FunSuite:
     val cancelGate            = Promise[Unit]()
     val waiting               = new Thread(() =>
       Fs2ObsClient.releaseInterruptedAllocation(
-        queued =
+        pollPublished = () =>
           if polls.getAndIncrement() == 0 then
             firstPoll.countDown()
             None
@@ -176,8 +176,8 @@ class Fs2ObsClientSuite extends FunSuite:
     val started    = new CountDownLatch(1)
     val waiting    = new Thread(() =>
       Fs2ObsClient.releaseInterruptedAllocation(
-        queued = None,
-        cancel = () =>
+        pollPublished = () => None,
+        cancel        = () =>
           started.countDown()
           cancelGate.future,
       )

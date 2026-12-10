@@ -4,7 +4,7 @@ import com.worxbend.obs.websocket.client.protocol.Event
 import com.worxbend.obs.websocket.client.protocol.events.{ExitStarted, RecordStateChanged, StreamStateChanged}
 import com.worxbend.obs.websocket.client.protocol.requests.{GetRecordStatus, GetStreamStatus, GetStreamStatusResponse}
 import com.worxbend.obs.websocket.client.transport.sttp.{SttpObsClient, SttpOptions}
-import com.worxbend.obs.websocket.client.{Next, ObsConfig, ObsError, ObsSession, PasswordProvider}
+import com.worxbend.obs.websocket.client.{Next, ObsConfig, ObsError, ObsSession}
 import scala.concurrent.duration.*
 
 /** Event-driven studio monitor. Blocks on a subscription and reacts to each event; it never polls on a timer.
@@ -118,11 +118,7 @@ object StudioMonitor:
       .flatten
 
   def configuration(args: Array[String], environment: Map[String, String]): ObsConfig =
-    ObsConfig(
-      uri = args.headOption.getOrElse("ws://localhost:4455"),
-      // A blank password (e.g. an empty OBS_WS_PASSWORD) means no authentication, matching ObsSettings.
-      passwordProvider = PasswordProvider.fixed(value = environment.get("OBS_WS_PASSWORD").filter(_.trim.nonEmpty)),
-    )
+    CliConfiguration.fromCli(args = args, environment = environment)
 
   /** Execute the CLI without terminating its process, so embedders and tests can inspect the status. */
   private[examples] def execute(args: Array[String], environment: Map[String, String]): Int =

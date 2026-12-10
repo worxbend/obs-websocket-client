@@ -59,7 +59,7 @@ abstract private[client] class AbstractObsTransport(
 
   override def receive(): Either[ObsError, String] =
     readIdleTimeout match
-      case None => guarded(operation = readMessage(assembler = new MessageAssembler(maxMessageBytes = maxMessageBytes)))
+      case None           => guarded(operation = readMessage(assembler = newAssembler()))
       case Some(deadline) => boundedRead(deadline = deadline)
 
   override def send(text: String): Either[ObsError, Unit] =
@@ -88,16 +88,7 @@ abstract private[client] class AbstractObsTransport(
     deadline: FiniteDuration,
     stage:    String,
   )(operation: => Either[ObsError, Unit]): Either[ObsError, Unit] =
-    supervised:
-      val writing = fork(guarded(operation = operation))
-      try
-        timeoutOption(deadline)(writing.join()).getOrElse:
-          abort()
-          Left(ObsError.Timeout(operation = stage))
-      catch
-        case interrupted: InterruptedException =>
-          abort()
-          throw interrupted
+    bounded(deadline = deadline, stage = stage)(operation = operation)
 
   /** The opt-in read-idle deadline covers the whole receive, including aggregation of every fragment, so a peer that
     * stalls mid-message is detected exactly like a silent one. On expiry the connection is destroyed before joining the
@@ -105,16 +96,27 @@ abstract private[client] class AbstractObsTransport(
     * half-open connections engage reconnect instead of stalling event subscriptions forever.
     */
   private def boundedRead(deadline: FiniteDuration): Either[ObsError, String] =
+    bounded(deadline = deadline, stage = "read")(operation = readMessage(assembler = newAssembler()))
+
+  /** Runs `operation` in a fork and times only its join. On expiry or interruption the connection is aborted first, so
+    * the enclosing scope never waits on a blocked socket operation; expiry then reports `Timeout(stage)`.
+    */
+  private def bounded[A](
+    deadline: FiniteDuration,
+    stage:    String,
+  )(operation: => Either[ObsError, A]): Either[ObsError, A] =
     supervised:
-      val reading = fork(guarded(operation = readMessage(assembler = new MessageAssembler(maxMessageBytes))))
+      val running = fork(guarded(operation = operation))
       try
-        timeoutOption(deadline)(reading.join()).getOrElse:
+        timeoutOption(deadline)(running.join()).getOrElse:
           abort()
-          Left(ObsError.Timeout(operation = "read"))
+          Left(ObsError.Timeout(operation = stage))
       catch
         case interrupted: InterruptedException =>
           abort()
           throw interrupted
+
+  private def newAssembler(): MessageAssembler = new MessageAssembler(maxMessageBytes = maxMessageBytes)
 
   private def guarded[A](operation: => Either[ObsError, A]): Either[ObsError, A] =
     try operation

@@ -6,9 +6,14 @@ import _root_.sttp.tapir.*
 import _root_.sttp.tapir.json.jsoniter.*
 import _root_.sttp.tapir.server.ServerEndpoint
 import _root_.sttp.tapir.swagger.bundle.SwaggerInterpreter
+import com.worxbend.obs.websocket.client.util.Defect
+import org.slf4j.LoggerFactory
 import scala.util.control.NonFatal
 
 private[server] object Endpoints:
+  private val logger      = LoggerFactory.getLogger(getClass)
+  private val unavailable = ApiFailure(message = "OBS is unavailable")
+
   val health: PublicEndpoint[Unit, Unit, Health, Any] = endpoint.get
     .in("health")
     .description("HTTP server liveness; does not connect to OBS.")
@@ -29,7 +34,15 @@ private[server] object Endpoints:
     api ++ SwaggerInterpreter()
       .fromServerEndpoints[Identity](api, "OBS WebSocket client sample", BuildInfo.version)
 
-  /** Unchecked service defects get the same redacted 503 as expected OBS failures. */
+  /** Unchecked service defects get the same redacted 503 as expected OBS failures. Logs carry only the error case or
+    * the defect class: messages and OBS comments can hold peer-controlled or sensitive detail.
+    */
   private def obsVersion(service: ObsReadService): Either[ApiFailure, VersionInformation] =
-    try service.version().left.map(_ => ApiFailure(message = "OBS is unavailable"))
-    catch case NonFatal(_) => Left(ApiFailure(message = "OBS is unavailable"))
+    try
+      service.version().left.map: error =>
+        logger.warn("OBS version request failed: {}", error.productPrefix)
+        unavailable
+    catch
+      case NonFatal(cause) =>
+        logger.error("OBS version request defect: {}", Defect.describe(cause = cause))
+        Left(unavailable)

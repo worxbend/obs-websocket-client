@@ -6,6 +6,7 @@ import java.util.Optional
 import java.util.concurrent.{CompletableFuture, Executor}
 import javax.net.ssl.{SSLContext, SSLParameters}
 import scala.concurrent.duration.FiniteDuration
+import scala.jdk.DurationConverters.*
 
 /** A non-owning view of the already-constructed client. sttp 4's JDK WebSocket path ignores request readTimeout
   * and copies HttpClient.connectTimeout into its native WebSocket builder instead. Override that value only, so the
@@ -15,7 +16,7 @@ import scala.concurrent.duration.FiniteDuration
 final private[sttp] class AcquisitionHttpClient(delegate: HttpClient, acquisitionTimeout: FiniteDuration)
     extends HttpClient:
   override def connectTimeout(): Optional[java.time.Duration] =
-    Optional.of(java.time.Duration.ofNanos(acquisitionTimeout.toNanos))
+    Optional.of(acquisitionTimeout.toJava)
   override def cookieHandler(): Optional[CookieHandler] = delegate.cookieHandler()
   override def followRedirects(): HttpClient.Redirect   = delegate.followRedirects()
   override def proxy(): Optional[ProxySelector]         = delegate.proxy()

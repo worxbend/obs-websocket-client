@@ -12,6 +12,17 @@ import scala.util.control.NonFatal
   * callback lasts at least `policy.resetAfter`. Handshake completion alone is not stable recovery.
   */
 object Reconnect:
+  /** Runs `use` once per connected generation until it completes or stops, or the retry policy gives up.
+    *
+    * Returns `Left` with:
+    *   - the validation error when `config` is invalid;
+    *   - the last cause once `policy.maxRetries` is spent;
+    *   - a cause that [[ReconnectPolicy]] classifies as non-retryable;
+    *   - `InvalidConfiguration` when `timing` yields an invalid jitter sample;
+    *   - `InternalError` when `onNotice` throws a non-fatal exception.
+    *
+    * Exceptions thrown by `use` propagate unchanged.
+    */
   def run[A](
     connector: ReconnectConnector,
     config:    ObsConfig,
