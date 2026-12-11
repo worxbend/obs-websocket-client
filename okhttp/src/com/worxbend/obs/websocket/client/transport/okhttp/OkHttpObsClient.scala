@@ -35,11 +35,12 @@ object OkHttpObsClient:
       options.validate.flatMap: validOptions =>
         clientOptions.validate.flatMap: validClientOptions =>
           resourceScope:
-            val client =
-              useInScope(validClientOptions.build(connectionTimeout = valid.connectionTimeout))(release)
+            // The upgrade request reuses connectionTimeout as its OkHttp read timeout, so clamp it once for both.
+            val connectionTimeout = OkHttpClientOptions.okHttpDeadline(duration = valid.connectionTimeout)
+            val client            = useInScope(validClientOptions.build(connectionTimeout = connectionTimeout))(release)
             SttpObsClient.withBackend(
               backend         = OkHttpSyncBackend.usingClient(client = client),
-              config          = valid,
+              config          = valid.copy(connectionTimeout = connectionTimeout),
               abortConnection = () => abort(client = client),
               options         = validOptions,
             )(

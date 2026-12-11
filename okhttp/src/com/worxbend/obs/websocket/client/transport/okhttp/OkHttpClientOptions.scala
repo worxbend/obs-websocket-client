@@ -29,12 +29,24 @@ final case class OkHttpClientOptions(
     else Right(this)
 
   private[okhttp] def build(connectionTimeout: FiniteDuration): OkHttpClient =
-    val builder = new OkHttpClient.Builder().connectTimeout(connectionTimeout.toJava)
+    import OkHttpClientOptions.okHttpDeadline
+    val builder = new OkHttpClient.Builder().connectTimeout(okHttpDeadline(duration = connectionTimeout).toJava)
     proxy.foreach(value => builder.proxy(value))
-    readTimeout.foreach(value => builder.readTimeout(value.toJava))
-    writeTimeout.foreach(value => builder.writeTimeout(value.toJava))
-    callTimeout.foreach(value => builder.callTimeout(value.toJava))
+    readTimeout.foreach(value => builder.readTimeout(okHttpDeadline(duration = value).toJava))
+    writeTimeout.foreach(value => builder.writeTimeout(okHttpDeadline(duration = value).toJava))
+    callTimeout.foreach(value => builder.callTimeout(okHttpDeadline(duration = value).toJava))
     builder.build()
 
   override def toString: String =
     s"OkHttpClientOptions(proxy=<redacted>, readTimeout=$readTimeout, writeTimeout=$writeTimeout, callTimeout=$callTimeout)"
+
+object OkHttpClientOptions:
+  /** Clamps a positive deadline into the range OkHttp can represent. OkHttp truncates every timeout to whole
+    * milliseconds, where 0 means "no timeout", so a sub-millisecond deadline would silently become infinite; it also
+    * rejects values above `Int.MaxValue` milliseconds (about 24.8 days) with `IllegalArgumentException`.
+    */
+  private[okhttp] def okHttpDeadline(duration: FiniteDuration): FiniteDuration =
+    duration.max(MinDeadline).min(MaxDeadline)
+
+  private val MinDeadline: FiniteDuration = 1.millis
+  private val MaxDeadline: FiniteDuration = Int.MaxValue.toLong.millis

@@ -118,7 +118,7 @@ This is defense in depth, not a hard heap bound: on okhttp and pekko a malicious
 
 ## Calling from a ZIO or cats-effect application
 
-The adapters present a blocking API on purpose. From an effect application, wrap every blocking entrypoint in the effect system's blocking wrapper:
+The adapters present a blocking API on purpose. From an effect application, wrap every blocking entrypoint in the effect system's interruptible blocking wrapper:
 
 ```scala
 import com.worxbend.obs.websocket.client.*
@@ -127,7 +127,7 @@ import com.worxbend.obs.websocket.client.transport.zio.ZioObsClient
 import _root_.zio.ZIO
 
 def readVersionEffect(config: ObsConfig) =
-  ZIO.attemptBlocking(ZioObsClient.connect(config)(_.request(GetVersion())).flatten)
+  ZIO.attemptBlockingInterrupt(ZioObsClient.connect(config)(_.request(GetVersion())).flatten)
 ```
 
 ```scala
@@ -137,10 +137,10 @@ import com.worxbend.obs.websocket.client.protocol.requests.GetVersion
 import com.worxbend.obs.websocket.client.transport.fs2.Fs2ObsClient
 
 def readVersionEffect(config: ObsConfig) =
-  IO.blocking(Fs2ObsClient.connect(config)(_.request(GetVersion())).flatten)
+  IO.interruptible(Fs2ObsClient.connect(config)(_.request(GetVersion())).flatten)
 ```
 
-The same applies to blocking session calls (requests, `next()`, reconnect `run`) made inside an effect: keep them inside `ZIO.attemptBlocking` / `IO.blocking`, or run the whole callback on a virtual thread. (`ZIO.blocking` instead shifts an existing effect onto the blocking executor; `IO.blocking` is the side-effect wrapper.) The bridge always uses the shared `Runtime.default` (zio) and `IORuntime.global` (fs2) regardless of your application's runtime — your runtime and the client's bridge never share worker pools, so a blocked bridge call never starves your effect scheduler. The fs2 adapter additionally allocates and releases a `Dispatcher.parallel` per `connect` call. The pekko adapter creates one `ActorSystem` per `connect`; group related work inside a single connection callback rather than opening many short-lived connections.
+The same applies to blocking session calls (requests, `next()`, reconnect `run`) made inside an effect: keep them inside `ZIO.attemptBlockingInterrupt` / `IO.interruptible`, or run the whole callback on a virtual thread. Fiber cancellation then interrupts the blocked thread, and the client turns that interrupt into prompt teardown (acquisition stays bounded by `connectionTimeout`). (`ZIO.attemptBlocking` and `IO.blocking` run the call on the blocking pool too, but fiber cancellation cannot interrupt them, so a cancelled fiber waits for the call to return.) The bridge always uses the shared `Runtime.default` (zio) and `IORuntime.global` (fs2) regardless of your application's runtime — your runtime and the client's bridge never share worker pools, so a blocked bridge call never starves your effect scheduler. The fs2 adapter additionally allocates and releases a `Dispatcher.parallel` per `connect` call. The pekko adapter creates one `ActorSystem` per `connect`; group related work inside a single connection callback rather than opening many short-lived connections.
 
 ## Continue
 

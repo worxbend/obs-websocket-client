@@ -1,9 +1,10 @@
 package com.worxbend.obs.websocket.client.protocol
 
+import com.worxbend.obs.websocket.client.protocol.TestFixtures.orFail
 import munit.FunSuite
 
 class RequestApiSuite extends FunSuite:
-  private val fixtures = TestFixtures.objects(name = "/catalog-fixtures.json")
+  private val fixtures = TestFixtures.catalog
 
   test("every category method submits the independent catalog fixture with all named arguments"):
     var submitted = Vector.empty[Request[?]]
@@ -21,10 +22,8 @@ class RequestApiSuite extends FunSuite:
         .filter(!_.getName.contains("$default$"))
         .foreach: method =>
           val name    = s"${method.getName.head.toUpper}${method.getName.tail}"
-          val fixture = fixtures
-            .find(f => f.string(name = "kind").contains("request") && f.string(name = "name").contains(name))
-            .get
-          val request = Catalog.decodeRequest(name = name, data = fixture.obj(name = "valid").toOption.get).toOption.get
+          val fixture = TestFixtures.catalogFixture(kind = "request", name = name)
+          val request = Catalog.decodeRequest(name = name, data = fixture.obj(name = "valid").orFail).orFail
           val args    = request.asInstanceOf[Product].productIterator.map(_.asInstanceOf[Object]).toArray
           assertEquals(method.invoke(target, args*), Left("recorded"))
           assertEquals(submitted.last.requestType, name)
@@ -39,11 +38,11 @@ class RequestApiSuite extends FunSuite:
     fixtures
       .filter(_.string(name = "kind").contains("event"))
       .foreach: fixture =>
-        val name      = fixture.string(name = "name").toOption.get
+        val name      = fixture.string(name = "name").orFail
         val companion = Class.forName(s"com.worxbend.obs.websocket.client.protocol.events.$name$$")
         val singleton = companion.getField("MODULE$").get(null)
         val selector  = companion.getMethod("selector").invoke(singleton).asInstanceOf[EventSelector[Event]]
-        val event     = Event.decode(eventType = name, data = fixture.obj(name = "valid").toOption.get).toOption.get
+        val event     = Event.decode(eventType = name, data = fixture.obj(name = "valid").orFail).orFail
         assertEquals(selector.eventType, name)
         assertEquals(selector.select(event), Some(event))
         assertEquals(selector.select(UnknownEvent(eventType = name, eventData = JsonObject.empty)), None)

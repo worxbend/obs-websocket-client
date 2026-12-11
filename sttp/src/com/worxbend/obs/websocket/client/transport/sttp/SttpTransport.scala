@@ -3,7 +3,7 @@ package com.worxbend.obs.websocket.client.transport.sttp
 import com.worxbend.obs.websocket.client.transport.{AbstractObsTransport, TransportFrame}
 import com.worxbend.obs.websocket.client.ObsError
 import _root_.sttp.client4.ws.SyncWebSocket
-import _root_.sttp.ws.{WebSocketClosed, WebSocketFrame}
+import _root_.sttp.ws.{WebSocketClosed, WebSocketException, WebSocketFrame}
 import java.io.IOException
 import java.util.concurrent.ExecutionException
 import scala.concurrent.duration.*
@@ -54,13 +54,16 @@ final private[sttp] class SttpTransport(
     case close: WebSocketFrame.Close                    => TransportFrame.Close(close.statusCode)
 
   // sttp sync backend blocks via cf.get(): JDK send failure arrives as ExecutionException(cause). Unwrap so it maps
-  // like the async adapters; other causes stay "WebSocket operation failed".
+  // like the async adapters; other causes stay "WebSocket operation failed". Other WebSocketException subclasses
+  // (OkHttp's SendMessageException when the backend rejects a send) are retryable transport failures, not defects;
+  // WebSocketClosed is matched first so its close code survives.
   private def socketBoundary[A](operation: => A): Either[ObsError, A] =
     try Right(operation)
     catch
       case failure: ExecutionException => Left(transportError(failure = Option(failure.getCause).getOrElse(failure)))
       case failure: WebSocketClosed    => Left(transportError(failure = failure))
       case failure: IOException        => Left(transportError(failure = failure))
+      case failure: WebSocketException => Left(transportError(failure = failure))
 
   private def transportError(failure: Throwable): ObsError = failure match
     case closed: WebSocketClosed =>

@@ -1,5 +1,7 @@
 package com.worxbend.obs.websocket.client.protocol
 
+import com.github.plokhotnyuk.jsoniter_scala.core.JsonWriterException
+
 object Protocol:
   /** Default frame byte limit; ObsConfig.maxMessageBytes starts from this value. Sized for base64 screenshot payloads,
     * which routinely exceed 1 MiB.
@@ -27,3 +29,10 @@ object Protocol:
       )
     )
   )
+
+  /** Internal: [[encode]] with an unpaired UTF-16 surrogate reported as an invalid request, not a transport defect. */
+  private[client] def encodeChecked(message: WireMessage): Either[ProtocolError, String] =
+    try Right(encode(message = message))
+    catch
+      case _: JsonWriterException =>
+        Left(ProtocolError(path = "$", message = "String contains an unpaired UTF-16 surrogate"))

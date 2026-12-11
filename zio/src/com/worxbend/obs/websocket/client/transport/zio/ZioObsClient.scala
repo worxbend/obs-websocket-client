@@ -147,6 +147,9 @@ object ZioObsClient:
           .get(uri)
           .headers(options.headers.entries.map((name, value) => Header(name, value))*)
           .followRedirects(false)
+          // sttp's HttpClient WebSocket path ignores this read timeout. On the owned-client path the JDK HttpClient
+          // connectTimeout, set from config.connectionTimeout by JdkClientOptions.build, bounds the upgrade; injected
+          // backends must bound acquisition themselves (see withBackend).
           .readTimeout(config.connectionTimeout)
           .response(asWebSocketUnsafe)
           .send(backend)

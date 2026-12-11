@@ -11,7 +11,10 @@ enum ConnectionState:
   case Connecting, AwaitingHello, Identifying, Ready, Closing, Closed, Failed
 
 object ConnectionState:
-  /** Pure transition table, also used by the live session. */
+  /** Pure transition table for handshake progress (`Connecting -> AwaitingHello -> Identifying -> Ready`) and
+    * `Closing -> Closed`. The live session consults it only for handshake steps: on termination it enters `Closed` or
+    * `Failed` directly from any phase, so `Closing` is never observed.
+    */
   def transition(from: ConnectionState, to: ConnectionState): Either[ObsError, ConnectionState] =
     val allowed = (from, to) match
       case (Connecting, AwaitingHello) | (AwaitingHello, Identifying) | (Identifying, Ready) => true

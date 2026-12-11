@@ -5,7 +5,7 @@ import java.nio.file.Paths
 import ox.*
 import org.slf4j.LoggerFactory
 import pureconfig.ConfigSource
-import _root_.sttp.tapir.server.netty.sync.NettySyncServer
+import _root_.sttp.tapir.server.netty.sync.{NettySyncServer, NettySyncServerBinding}
 
 /** Local HTTP sample with a loopback bind by default.
   *
@@ -23,16 +23,19 @@ object Main extends OxApp:
     args.headOption.fold(ConfigSource.default)(path => ConfigSource.file(Paths.get(path)))
 
   private[server] def serve(config: Configuration)(using Ox): Unit =
-    val service = ObsReadService.live(config = config.obs.clientConfig)
-    val binding = useInScope(
+    val binding = start(http = config.http, service = ObsReadService.live(config = config.obs.clientConfig))
+    logger.info("Swagger UI: {}", swaggerUrl(host = config.http.host, port = binding.port))
+    never
+
+  /** Binds Netty to `http` and stops it when the enclosing scope ends. */
+  private[server] def start(http: HttpConfig, service: ObsReadService)(using Ox): NettySyncServerBinding =
+    useInScope(
       NettySyncServer()
-        .host(config.http.host)
-        .port(config.http.port)
+        .host(http.host)
+        .port(http.port)
         .addEndpoints(Endpoints.all(service = service))
         .start()
     )(_.stop())
-    logger.info("Swagger UI: {}", swaggerUrl(host = config.http.host, port = binding.port))
-    never
 
   /** Wildcard binds are reachable through loopback; URI rendering brackets IPv6 hosts. A host that fails to resolve
     * renders as configured, so a log line never tears down a server that is already bound.

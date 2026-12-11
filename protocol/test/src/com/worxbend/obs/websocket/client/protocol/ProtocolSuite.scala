@@ -1,5 +1,6 @@
 package com.worxbend.obs.websocket.client.protocol
 
+import com.worxbend.obs.websocket.client.protocol.TestFixtures.orFail
 import munit.FunSuite
 import com.github.plokhotnyuk.jsoniter_scala.core.{JsonWriterException, ReaderConfig}
 import com.worxbend.obs.websocket.client.protocol.requests.*
@@ -11,7 +12,7 @@ class ProtocolSuite extends FunSuite:
   test("wire JSON preserves decimal precision and unknown settings"):
     val text =
       """{"op":6,"d":{"requestId":"α","nested":{"fraction":0.123456789012345678901234567890,"huge":9223372036854775808},"list":[true,false,null,"x"]}}"""
-    val decoded = Protocol.decode(text = text).toOption.get
+    val decoded = Protocol.decode(text = text).orFail
     assertEquals(Protocol.decode(text = Protocol.encode(message = decoded)), Right(decoded))
 
   test("encode throws JsonWriterException on an unpaired UTF-16 surrogate"):
@@ -22,7 +23,7 @@ class ProtocolSuite extends FunSuite:
     )
 
   test("malformed JSON never leaks its content"):
-    List("secret", "{\"password\":\"secret\"", "[1,}").foreach: input =>
+    List("secret", "{\"password\":\"secret\"", "[1,}", "{\"x\":1]", "[1}").foreach: input =>
       assertEquals(JsonValue.parse(text = input), Left(ProtocolError(path = "$", message = malformedJsonMessage)))
 
   test("structural policy violations report their fixed safe reason"):
@@ -41,6 +42,24 @@ class ProtocolSuite extends FunSuite:
     )
     assertEquals(
       JsonValue.parse(text = "1e6179"),
+      Left(ProtocolError(path = "$", message = "value exceeds limit for scale")),
+    )
+
+  test("structural limits accept values exactly at their boundary"):
+    assert(JsonValue.parse(text = "[" * 64 + "0" + "]" * 64).isRight)
+    assertEquals(
+      JsonValue.parse(text = "[" * 65 + "0" + "]" * 65),
+      Left(ProtocolError(path = "$", message = "JSON nesting exceeds 64")),
+    )
+    // jsoniter's digit and scale limits are exclusive: 308 digits and scale 6178 are already rejected.
+    assert(JsonValue.parse(text = "9" * 307).isRight)
+    assertEquals(
+      JsonValue.parse(text = "9" * 308),
+      Left(ProtocolError(path = "$", message = "value exceeds limit for number of digits")),
+    )
+    assert(JsonValue.parse(text = "1e6177").isRight)
+    assertEquals(
+      JsonValue.parse(text = "1e6178"),
       Left(ProtocolError(path = "$", message = "value exceeds limit for scale")),
     )
 
@@ -63,8 +82,14 @@ class ProtocolSuite extends FunSuite:
     )
 
   test("wire envelope rejects malformed fields"):
-    List("[]", "{}", "{\"op\":1.5,\"d\":{}}", "{\"op\":2147483648,\"d\":{}}", "{\"op\":6,\"d\":false}").foreach:
-      input => assert(Protocol.decode(text = input).isLeft)
+    List(
+      "[]"                           -> ProtocolError(path = "$", message = "Expected object"),
+      "{}"                           -> ProtocolError(path = "$.op", message = "Required field is missing"),
+      "{\"op\":1.5,\"d\":{}}"        -> ProtocolError(path = "$.op", message = "Expected 32-bit integer"),
+      "{\"op\":2147483648,\"d\":{}}" -> ProtocolError(path = "$.op", message = "Expected 32-bit integer"),
+      "{\"op\":6,\"d\":false}"       -> ProtocolError(path = "$.d", message = "Expected object"),
+    ).foreach: (input, expected) =>
+      assertEquals(Protocol.decode(text = input), Left(expected))
 
   test("JSON byte limit counts UTF-8 bytes"):
     assertEquals(JsonValue.parse(text = "\"α\"", maxBytes = 3), Left(ProtocolError.SizeLimit))
@@ -83,9 +108,9 @@ class ProtocolSuite extends FunSuite:
       case Right(other)                => fail(other.getClass.getSimpleName)
 
   test("nested decode failures report full dotted paths"):
-    val nested = JsonValue.parse(text = """{"op":6,"d":{"requestStatus":{"result":true,"code":"high"}}}""").toOption.get
-    val envelope = ValueCodec.obj.decode(value = nested, path = "$").toOption.get
-    val data     = envelope.obj(name = "d").toOption.get
+    val nested   = JsonValue.parse(text = """{"op":6,"d":{"requestStatus":{"result":true,"code":"high"}}}""").orFail
+    val envelope = ValueCodec.obj.decode(value = nested, path = "$").orFail
+    val data     = envelope.obj(name = "d").orFail
     assertEquals(
       data.obj(name = "requestStatus").flatMap(_.int(name = "code")),
       Left(ProtocolError(path = "$.d.requestStatus.code", message = "Expected number")),
@@ -123,10 +148,16 @@ class ProtocolSuite extends FunSuite:
       GetProfileParameterResponse.decode(data = fields),
       Right(GetProfileParameterResponse(parameterValue = None, defaultParameterValue = Some("default"))),
     )
-    assert(GetProfileParameterResponse.decode(data = JsonObject.empty).isLeft)
+    assertEquals(
+      GetProfileParameterResponse.decode(data = JsonObject.empty),
+      Left(ProtocolError(path = "parameterValue", message = "Required field is missing")),
+    )
 
   test("malformed known event is rejected while unknown event is preserved"):
-    assert(Event.decode(eventType = "CurrentProgramSceneChanged", data = JsonObject.empty).isLeft)
+    assertEquals(
+      Event.decode(eventType = "CurrentProgramSceneChanged", data = JsonObject.empty),
+      Left(ProtocolError(path = "sceneName", message = "Required field is missing")),
+    )
     assertEquals(
       Event.decode(eventType = "FutureEvent", data = JsonObject.empty),
       Right(UnknownEvent(eventType = "FutureEvent", eventData = JsonObject.empty)),
@@ -138,7 +169,10 @@ class ProtocolSuite extends FunSuite:
       JsonObject(fields = Map("x" -> JsonValue.Str(value = "a"))).optionalString(name = "x"),
       Right(Some("a")),
     )
-    assert(JsonObject(fields = Map("x" -> JsonValue.Null)).optionalString(name = "x").isLeft)
+    assertEquals(
+      JsonObject(fields = Map("x" -> JsonValue.Null)).optionalString(name = "x"),
+      Left(ProtocolError(path = "x", message = "Expected string")),
+    )
 
   test("UTF-8 authentication matches independently computed vector"):
     assertEquals(
@@ -150,12 +184,11 @@ class ProtocolSuite extends FunSuite:
       "hRPwuZ1gatdRB2rztwbomuiw2cq2/yH+EroCZA5oLdo=",
     )
 
-  test("JSON rejects mismatched closing delimiters"):
-    assert(JsonValue.parse(text = "{\"x\":1]").isLeft)
-    assert(JsonValue.parse(text = "[1}").isLeft)
-
   test("request validation rejects unsupported explicit null before sending"):
-    assert(SetCurrentProgramScene(sceneName = Field.Null).validate.isLeft)
+    assertEquals(
+      SetCurrentProgramScene(sceneName = Field.Null).validate,
+      Left(ProtocolError(path = "sceneName", message = "Expected string")),
+    )
     assert(SetCurrentProgramScene(sceneName = Field.Value(value = "main")).validate.isRight)
     assertEquals(RawRequest(requestType = "NewRequest").requestData, JsonObject.empty)
 
@@ -174,6 +207,15 @@ class ProtocolSuite extends FunSuite:
       "1Ct943GAT+6YQUUX47Ia/ncufilbe6+oD6lY+5kaCu4=",
     )
 
+  test("authentication leaves the caller-owned password bytes unchanged"):
+    val password  = "supersecretpassword".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+    val before    = password.toVector
+    val salt      = "lM1GncleQOaCu9lT1yeUZhFYnqhsLLP1G5lAGo3ixaI="
+    val challenge = "+IxH4CnCiqpX1rM9scsNynZzbOe4KhDeYcTNS3PDaeY="
+    val first     = Authentication.compute(password = password, salt = salt, challenge = challenge)
+    assertEquals(password.toVector, before)
+    assertEquals(Authentication.compute(password = password, salt = salt, challenge = challenge), first)
+
   test("numbers beyond DECIMAL128 retain every digit rather than silently rounding"):
     val literals = List(
       "12345678901234567890123456789012345678901234567890",
@@ -181,7 +223,7 @@ class ProtocolSuite extends FunSuite:
       "12345678901234567890123456789012345678901234567890e-100",
     )
     literals.foreach: literal =>
-      val decoded = JsonValue.parse(text = literal).toOption.get.asInstanceOf[JsonValue.Num]
+      val decoded = JsonValue.parse(text = literal).orFail.asInstanceOf[JsonValue.Num]
       assertEquals(decoded.value.bigDecimal.compareTo(new java.math.BigDecimal(literal)), 0)
       assertEquals(JsonValue.parse(text = JsonValue.render(value = decoded)), Right(decoded))
 

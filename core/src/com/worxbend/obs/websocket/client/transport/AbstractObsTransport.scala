@@ -1,5 +1,6 @@
 package com.worxbend.obs.websocket.client.transport
 
+import com.worxbend.obs.websocket.client.transport.AbstractObsTransport.{ReadStage, ShutdownStage, WriteStage}
 import com.worxbend.obs.websocket.client.util.Utf8
 import com.worxbend.obs.websocket.client.{ObsError, ObsTransport}
 import java.util.concurrent.atomic.AtomicBoolean
@@ -57,20 +58,26 @@ abstract private[client] class AbstractObsTransport(
 
   private val aborted = new AtomicBoolean(false)
 
+  /** The opt-in read-idle deadline covers the whole receive, including aggregation of every fragment, so a peer that
+    * stalls mid-message is detected exactly like a silent one. On expiry the connection is destroyed before joining the
+    * reader, matching the write path. Expiry surfaces as `Timeout`, which `ReconnectPolicy` classifies as retryable, so
+    * half-open connections engage reconnect instead of stalling event subscriptions forever.
+    */
   override def receive(): Either[ObsError, String] =
     readIdleTimeout match
       case None           => guarded(operation = readMessage(assembler = newAssembler()))
-      case Some(deadline) => boundedRead(deadline = deadline)
+      case Some(deadline) =>
+        bounded(deadline = deadline, stage = ReadStage)(operation = readMessage(assembler = newAssembler()))
 
   override def send(text: String): Either[ObsError, Unit] =
     if Utf8.encodedLength(text = text) > maxMessageBytes then
       Left(ObsError.MessageTooLarge(message = "Outgoing message exceeds configured byte limit"))
-    else boundedWrite(deadline = writeTimeout, stage = "write")(operation = sendTextFrame(text = text))
+    else bounded(deadline = writeTimeout, stage = WriteStage)(operation = sendTextFrame(text = text))
 
   override def close(): Unit =
     try
       try
-        val _ = boundedWrite(deadline = shutdownTimeout, stage = "shutdown")(operation = sendCloseFrame())
+        val _ = bounded(deadline = shutdownTimeout, stage = ShutdownStage)(operation = sendCloseFrame())
       catch case _: InterruptedException => Thread.currentThread().interrupt()
     finally abort()
 
@@ -81,25 +88,11 @@ abstract private[client] class AbstractObsTransport(
     aborted.set(true)
     abortConnection()
 
-  /** Only the interruptible join is timed. Destroy the foreign resource before the enclosing scope joins a potentially
-    * uninterruptible send. `abortConnection` must promptly unblock all socket operations.
-    */
-  private def boundedWrite(
-    deadline: FiniteDuration,
-    stage:    String,
-  )(operation: => Either[ObsError, Unit]): Either[ObsError, Unit] =
-    bounded(deadline = deadline, stage = stage)(operation = operation)
-
-  /** The opt-in read-idle deadline covers the whole receive, including aggregation of every fragment, so a peer that
-    * stalls mid-message is detected exactly like a silent one. On expiry the connection is destroyed before joining the
-    * reader, matching the write path. Expiry surfaces as `Timeout`, which `ReconnectPolicy` classifies as retryable, so
-    * half-open connections engage reconnect instead of stalling event subscriptions forever.
-    */
-  private def boundedRead(deadline: FiniteDuration): Either[ObsError, String] =
-    bounded(deadline = deadline, stage = "read")(operation = readMessage(assembler = newAssembler()))
-
   /** Runs `operation` in a fork and times only its join. On expiry or interruption the connection is aborted first, so
     * the enclosing scope never waits on a blocked socket operation; expiry then reports `Timeout(stage)`.
+    *
+    * Only the interruptible join is timed. Destroy the foreign resource before the enclosing scope joins a potentially
+    * uninterruptible send. `abortConnection` must promptly unblock all socket operations.
     */
   private def bounded[A](
     deadline: FiniteDuration,
@@ -138,7 +131,7 @@ abstract private[client] class AbstractObsTransport(
           case Right(Some(message)) => Right(message)
           case Right(None)          => readMessage(assembler = assembler)
       case Right(TransportFrame.Ping(payload)) =>
-        boundedWrite(deadline = writeTimeout, stage = "write")(operation = sendPongFrame(payload = payload)) match
+        bounded(deadline = writeTimeout, stage = WriteStage)(operation = sendPongFrame(payload = payload)) match
           case Left(error) => Left(error)
           case Right(_)    => readMessage(assembler = assembler)
       case Right(TransportFrame.Pong)              => readMessage(assembler = assembler)
@@ -146,3 +139,9 @@ abstract private[client] class AbstractObsTransport(
         Left(ObsError.Transport(message = "WebSocket closed", closeCode = Some(statusCode)))
       case Right(TransportFrame.Binary) =>
         Left(ObsError.UnsupportedMessage(message = "Binary messages are unsupported; use OBS JSON encoding"))
+
+private[client] object AbstractObsTransport:
+  /** Stage names reported in `ObsError.Timeout`. */
+  private val WriteStage: String    = "write"
+  private val ShutdownStage: String = "shutdown"
+  private val ReadStage: String     = "read"

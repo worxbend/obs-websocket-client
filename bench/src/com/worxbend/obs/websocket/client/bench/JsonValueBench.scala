@@ -72,7 +72,7 @@ private object JsonValueBench:
       )
     )
 
-  /** ~4 KB: nested objects and arrays of numbers/strings. */
+  /** ~3 KB: nested objects and arrays of numbers/strings. */
   val mediumDocument: String =
     fields(
       entries = Seq(
@@ -94,7 +94,7 @@ private object JsonValueBench:
       )
     )
 
-  /** ~60 KB: wide arrays of nested objects, standing in for a large batched event. */
+  /** ~115 KB: wide arrays of nested objects, standing in for a large batched event. */
   val largeDocument: String =
     fields(
       entries = Seq(

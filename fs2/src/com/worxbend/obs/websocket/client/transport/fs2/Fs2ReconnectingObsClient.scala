@@ -19,7 +19,10 @@ import com.worxbend.obs.websocket.client.{ObsConfig, ObsError, ObsSession}
   * backend-agnostic loop lives in [[com.worxbend.obs.websocket.client.reconnect.Reconnect]].
   */
 object Fs2ReconnectingObsClient:
-  /** Owned-client settings (`clientOptions`, proxy/TLS) reused for every new connection generation. */
+  /** Owned-client settings (`clientOptions`, proxy/TLS) reused for every new connection generation. `options` is
+    * validated once before the first attempt; invalid options return `InvalidConfiguration` without connecting or
+    * notifying `onNotice`. Each attempt opens through [[Fs2ObsClient.connect]] and follows its error contract.
+    */
   def run[A](
     config:        ObsConfig,
     policy:        ReconnectPolicy,

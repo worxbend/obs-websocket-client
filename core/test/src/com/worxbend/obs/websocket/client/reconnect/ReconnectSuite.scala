@@ -128,6 +128,12 @@ class ReconnectSuite extends FunSuite:
         invalid(message    = "Reconnect jitter sample must be finite and between zero and one"),
       )
 
+  test("reconnect policy equality and hash code are structural"):
+    val created = ReconnectPolicy.create()
+    assertEquals(created, Right(ReconnectPolicy.default))
+    assertEquals(created.map(_.hashCode), Right(ReconnectPolicy.default.hashCode))
+    assertNotEquals(ReconnectPolicy.create(maxRetries = 6), Right(ReconnectPolicy.default))
+
   test("transient opening failures retry with bounded delays before first connected notice"):
     val connector = new Connector(failures = List(transient, ObsError.Timeout(operation = "connection")))
     var delays    = Vector.empty[FiniteDuration]
@@ -217,7 +223,7 @@ class ReconnectSuite extends FunSuite:
       assertEquals(result, Left(error))
       assertEquals(connector.calls, 1)
     List(1001, 1006, 1011, 1012, 1013).foreach(code =>
-      assert(ReconnectPolicy.retryable(error = ObsError.Transport(message = "transient", closeCode = Some(code))))
+      assert(ReconnectPolicy.isRetryable(error = ObsError.Transport(message = "transient", closeCode = Some(code))))
     )
     List(1000, 4009, 4010, 4011).foreach(code =>
       assert(!ReconnectPolicy.isRetryable(error = ObsError.Transport(message = "terminal", closeCode = Some(code))))

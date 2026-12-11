@@ -1,13 +1,13 @@
 package com.worxbend.obs.websocket.client.protocol
 
 import com.worxbend.obs.websocket.client.protocol.models.*
+import com.worxbend.obs.websocket.client.protocol.TestFixtures.orFail
 import munit.FunSuite
 
 class ObjectModelSuite extends FunSuite:
   private val sceneId: String = "scene-id"
 
-  private val fixtures = TestFixtures.obj(name = "/model-fixtures.json")
-  private val catalog  = TestFixtures.objects(name = "/catalog-fixtures.json")
+  private val fixtures                                               = TestFixtures.obj(name = "/model-fixtures.json")
   private val codecs: Vector[(String, ValueCodec[? <: ObjectModel])] = Vector(
     "Scene"              -> Scene.codec,
     "Input"              -> Input.codec,
@@ -25,52 +25,67 @@ class ObjectModelSuite extends FunSuite:
 
   codecs.foreach: (name, existentialCodec) =>
     val codec   = existentialCodec.asInstanceOf[ValueCodec[ObjectModel]]
-    val fixture = fixtures.obj(name = name).toOption.get
-    val valid   = fixture.obj(name = "valid").toOption.get
-    val fields  = fixture.array(name = "fields").toOption.get.map(_.asInstanceOf[JsonObject])
+    val fixture = fixtures.obj(name = name).orFail
+    val valid   = fixture.obj(name = "valid").orFail
+    val fields  = TestFixtures.fieldDescriptors(fixture = fixture)
     test(s"$name view validates fields and preserves the complete future payload"):
       val extended = valid.copy(fields = valid.fields.updated("futureSetting", JsonValue.Str(value = "preserved")))
-      val model    = codec.decode(value = extended, path = "payload").toOption.get
+      val model    = codec.decode(value = extended, path = "payload").orFail
       assertEquals(model.raw, extended)
       assertEquals(model.toJson, extended)
       assertEquals(codec.encode(value = model), extended)
       fields.foreach: field =>
-        val getter = model.getClass.getMethod(field.string(name = "name").toOption.get)
+        val getter = model.getClass.getMethod(field.string(name = "name").orFail)
         assert(getter.invoke(model) != null)
       assertEquals(
         codec.decode(value = JsonValue.Bool(value = false), path = "payload"),
         Left(ProtocolError(path = "payload", message = "Expected object")),
       )
     fields.foreach: field =>
-      val key      = field.string(name = "name").toOption.get
-      val optional = field.boolean(name = "optional").toOption.get
+      val key      = field.string(name = "name").orFail
+      val optional = field.boolean(name = "optional").orFail
       test(s"$name.$key missing field compatibility"):
         val decoded = codec.decode(value = valid.copy(fields = valid.fields - key), path = "payload")
         assertEquals(decoded.isRight, optional)
         if optional then
-          assertEquals(decoded.toOption.get.getClass.getMethod(key).invoke(decoded.toOption.get), Field.Missing)
+          assertEquals(decoded.orFail.getClass.getMethod(key).invoke(decoded.orFail), Field.Missing)
         else assertEquals(decoded.swap.toOption.get.path, s"payload.$key")
       test(s"$name.$key explicit null"):
         val decoded =
           codec.decode(value = valid.copy(fields = valid.fields.updated(key, JsonValue.Null)), path = "payload")
-        assertEquals(decoded.isRight, optional || field.boolean(name = "any").toOption.get)
+        assertEquals(decoded.isRight, optional || field.boolean(name = "any").orFail)
         if optional then
-          assertEquals(decoded.toOption.get.getClass.getMethod(key).invoke(decoded.toOption.get), Field.Null)
-      if !field.boolean(name = "any").toOption.get then
+          assertEquals(decoded.orFail.getClass.getMethod(key).invoke(decoded.orFail), Field.Null)
+      if !field.boolean(name = "any").orFail then
         test(s"$name.$key malformed value is never treated as absent"):
           val wrong = JsonValue.Arr(value = Vector(JsonValue.Str(value = "wrong")))
-          assert(codec.decode(value = valid.copy(fields = valid.fields.updated(key, wrong)), path = "payload").isLeft)
+          val error = codec
+            .decode(value = valid.copy(fields = valid.fields.updated(key, wrong)), path = "payload")
+            .swap
+            .getOrElse(fail(message = s"Malformed $key was accepted"))
+          assert(error.path == s"payload.$key" || error.path.startsWith(s"payload.$key["), error)
 
   test("every view has value equality and hashing based on raw"):
     codecs.foreach: (name, codec) =>
-      val valid  = fixtures.obj(name = name).toOption.get.obj(name = "valid").toOption.get
-      val first  = codec.decode(value = valid, path = "payload").toOption.get
-      val second = codec.decode(value = valid, path = "payload").toOption.get
+      val valid  = fixtures.obj(name = name).orFail.obj(name = "valid").orFail
+      val first  = codec.decode(value = valid, path = "payload").orFail
+      val second = codec.decode(value = valid, path = "payload").orFail
       assertEquals(first, second, name)
       assertEquals(first.hashCode, second.hashCode, name)
+      val extended = valid.copy(fields = valid.fields.updated("futureSetting", JsonValue.Str(value = "changed")))
+      assertNotEquals(first, codec.decode(value = extended, path = "payload").orFail, name)
+
+  test("views of different model types never compare equal"):
+    val scene    = fixtures.obj(name = "Scene").orFail.obj(name = "valid").orFail
+    val input    = fixtures.obj(name = "Input").orFail.obj(name = "valid").orFail
+    val combined = scene.copy(fields = scene.fields ++ input.fields)
+    assertNotEquals[ObjectModel, ObjectModel](
+      Scene.codec.decode(value = combined, path = "payload").orFail,
+      Input.codec.decode(value = combined, path = "payload").orFail,
+    )
 
   test("nested scene-item transform errors include the owning array index and field path"):
-    val item      = fixtures.obj(name = "SceneItem").toOption.get.obj(name = "valid").toOption.get
+    val item      = fixtures.obj(name = "SceneItem").orFail.obj(name = "valid").orFail
     val malformed = item.copy(fields = item.fields.updated("sceneItemTransform", JsonObject.empty))
     val decoded   = ValueCodec
       .array(element = SceneItem.codec)
@@ -82,8 +97,8 @@ class ObjectModelSuite extends FunSuite:
       Map("sceneName" -> JsonValue.Str(value = "Main"), "sceneIndex" -> JsonValue.Num(value = BigDecimal(0)))
     )
     val modern = old.copy(fields = old.fields.updated("sceneUuid", JsonValue.Str(value = "server-assigned-identifier")))
-    assertEquals(Scene.decode(data = old).toOption.get.sceneUuid, Field.Missing)
-    assertEquals(Scene.decode(data = modern).toOption.get.sceneUuid, Field.Value(value = "server-assigned-identifier"))
+    assertEquals(Scene.decode(data = old).orFail.sceneUuid, Field.Missing)
+    assertEquals(Scene.decode(data = modern).orFail.sceneUuid, Field.Value(value = "server-assigned-identifier"))
 
   test("typed payload extensions cover every modeled response and event while retaining the raw API"):
     val views = Vector(
@@ -105,62 +120,67 @@ class ObjectModelSuite extends FunSuite:
     views.foreach: (owner, field, model, array) =>
       val response = owner.endsWith("Response")
       val name     = owner.stripSuffix("Response")
-      val fixture  = catalog
-        .find(f =>
-          f.string(name = "kind")
-            .contains(if response then "response" else "event") && f.string(name = "name").contains(name)
-        )
-        .get
-      val raw     = fixtures.obj(name = model).toOption.get.obj(name = "valid").toOption.get
-      val value   = if array then JsonValue.Arr(value = Vector(raw)) else raw
-      val data    = fixture.obj(name = "valid").toOption.get
-      val payload = data.copy(fields = data.fields.updated(field, value))
-      val decoded = if response then
-        val requestFixture =
-          catalog.find(f => f.string(name = "kind").contains("request") && f.string(name = "name").contains(name)).get
+      val fixture  = TestFixtures.catalogFixture(kind = if response then "response" else "event", name = name)
+      val raw      = fixtures.obj(name = model).orFail.obj(name = "valid").orFail
+      val value    = if array then JsonValue.Arr(value = Vector(raw)) else raw
+      val data     = fixture.obj(name = "valid").orFail
+      val payload  = data.copy(fields = data.fields.updated(field, value))
+      val decoded  = if response then
+        val requestFixture = TestFixtures.catalogFixture(kind = "request", name = name)
         Catalog
-          .decodeRequest(name = name, data = requestFixture.obj(name = "valid").toOption.get)
-          .toOption
-          .get
+          .decodeRequest(name = name, data = requestFixture.obj(name = "valid").orFail)
+          .orFail
           .decodeResponse(data = payload)
-          .toOption
-          .get
-      else Event.decode(eventType = name, data = payload).toOption.get
+          .orFail
+      else Event.decode(eventType = name, data = payload).orFail
       val method = TypedPayloads.getClass.getDeclaredMethods
         .find(m => m.getParameterCount == 1 && m.getParameterTypes.head.getSimpleName == owner)
         .get
       val result = method.invoke(TypedPayloads, decoded.asInstanceOf[Object]).asInstanceOf[Either[ProtocolError, Any]]
-      val projected = if array then result.toOption.get.asInstanceOf[Vector[ObjectModel]].head
-      else result.toOption.get.asInstanceOf[ObjectModel]
+      val projected = if array then result.orFail.asInstanceOf[Vector[ObjectModel]].head
+      else result.orFail.asInstanceOf[ObjectModel]
       assertEquals(projected.raw, raw)
 
   test("name and UUID references select exactly one field and retain names verbatim"):
-    assert(SceneRef.byName(value = "  ").isLeft)
-    assert(SceneRef.byUuid(value = "").isLeft)
-    assert(InputRef.byName(value = "").isLeft)
-    assert(InputRef.byUuid(value = " \t ").isLeft)
-    val scene = SceneRef.byName(value = " Main ").toOption.get
+    assertEquals(
+      SceneRef.byName(value = "  "),
+      Left(ProtocolError(path = "sceneName", message = "Name must not be blank")),
+    )
+    assertEquals(
+      SceneRef.byUuid(value = ""),
+      Left(ProtocolError(path = "sceneUuid", message = "UUID must not be blank")),
+    )
+    assertEquals(
+      InputRef.byName(value = ""),
+      Left(ProtocolError(path = "inputName", message = "Name must not be blank")),
+    )
+    assertEquals(
+      InputRef.byUuid(value = " \t "),
+      Left(ProtocolError(path = "inputUuid", message = "UUID must not be blank")),
+    )
+    val scene = SceneRef.byName(value = " Main ").orFail
     assertEquals(scene.name, Field.Value(value = " Main "))
     assertEquals(scene.uuid, Field.Missing)
-    val sceneUuid = SceneRef.byUuid(value = sceneId).toOption.get
+    val sceneUuid = SceneRef.byUuid(value = sceneId).orFail
     assertEquals(sceneUuid.name, Field.Missing)
     assertEquals(sceneUuid.uuid, Field.Value(value = sceneId))
-    val input = InputRef.byName(value = "Microphone").toOption.get
+    val input = InputRef.byName(value = "Microphone").orFail
     assertEquals(input.name, Field.Value(value = "Microphone"))
     assertEquals(input.uuid, Field.Missing)
-    val inputUuid = InputRef.byUuid(value = "input-id").toOption.get
+    val inputUuid = InputRef.byUuid(value = "input-id").orFail
     assertEquals(inputUuid.name, Field.Missing)
     assertEquals(inputUuid.uuid, Field.Value(value = "input-id"))
 
   test("scene-item identifiers reject fractional and negative numbers without narrowing"):
-    assert(SceneItemId.from(value = BigDecimal(-1)).isLeft)
-    assert(SceneItemId.from(value = BigDecimal("1.5")).isLeft)
-    assertEquals(SceneItemId.from(value = BigDecimal(0)).toOption.get.value, BigDecimal(0))
+    val notNonnegativeInteger = Left(ProtocolError(path = "sceneItemId", message = "Expected a nonnegative integer"))
+    assertEquals(SceneItemId.from(value = BigDecimal(-1)), notNonnegativeInteger)
+    assertEquals(SceneItemId.from(value = BigDecimal("1.5")), notNonnegativeInteger)
+    assertEquals(SceneItemId.from(value = BigDecimal(0)).orFail.value, BigDecimal(0))
     val large = BigDecimal("100000000000000000000")
-    assertEquals(SceneItemId.from(value = large).toOption.get.value, large)
+    assertEquals(SceneItemId.from(value = large).orFail.value, large)
 
   test("validated references build requests without conflicting name and UUID selectors"):
-    val scene         = SceneRef.byUuid(value = sceneId).toOption.get
+    val scene         = SceneRef.byUuid(value = sceneId).orFail
     val sceneRequests = Vector(
       scene.setProgram(),
       scene.setPreview(),
@@ -171,11 +191,11 @@ class ObjectModelSuite extends FunSuite:
     sceneRequests.foreach: request =>
       assertEquals(request.requestData.fields.get("sceneUuid"), Some(JsonValue.Str(value = sceneId)))
       assert(!request.requestData.fields.contains("sceneName"))
-    val id = SceneItemId.from(value = BigDecimal(7)).toOption.get
+    val id = SceneItemId.from(value = BigDecimal(7)).orFail
     assertEquals(scene.show(item = id).sceneItemEnabled, true)
     assertEquals(scene.hide(item = id).sceneItemEnabled, false)
     assertEquals(scene.show(item = id).sceneItemId, BigDecimal(7))
-    val input = InputRef.byName(value = "Camera").toOption.get
+    val input = InputRef.byName(value = "Camera").orFail
     Vector(input.settings, input.mute, input.unmute).foreach: request =>
       assertEquals(request.requestData.fields.get("inputName"), Some(JsonValue.Str(value = "Camera")))
       assert(!request.requestData.fields.contains("inputUuid"))

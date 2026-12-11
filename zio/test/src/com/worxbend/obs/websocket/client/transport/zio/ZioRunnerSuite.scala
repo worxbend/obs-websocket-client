@@ -2,6 +2,8 @@ package com.worxbend.obs.websocket.client.transport.zio
 
 import _root_.zio.ZIO
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.atomic.AtomicBoolean
 import munit.FunSuite
 import scala.concurrent.duration.*
@@ -39,21 +41,35 @@ class ZioRunnerSuite extends FunSuite:
     assertEquals(thrown, Some(interrupted))
 
   test("interruption cancels the fiber and propagates promptly"):
+    val started     = new CountDownLatch(1)
     val cancelled   = new AtomicBoolean(false)
     val interrupted = new AtomicBoolean(false)
-    val effect      = ZIO.never.onInterrupt(_ => ZIO.succeed(cancelled.set(true)))
+    val effect      = ZIO.succeed(started.countDown()) *> ZIO.never.onInterrupt(_ => ZIO.succeed(cancelled.set(true)))
     val waiting     = new Thread(() =>
       try
         ZioRunner.await(effect = effect)
         ()
       catch case _: InterruptedException => interrupted.set(true)
     )
+    waiting.setDaemon(true)
     waiting.start()
-    Thread.sleep(200.millis.toMillis)
-    waiting.interrupt()
-    waiting.join(5000)
-    assert(!waiting.isAlive, "Interrupted wait must finish promptly")
-    assert(interrupted.get())
-    val deadline = 2.seconds.fromNow
-    while !cancelled.get() && deadline.hasTimeLeft() do Thread.sleep(5)
-    assert(cancelled.get(), "Interruption must cancel the underlying ZIO fiber")
+    try
+      assert(started.await(5, SECONDS), "Effect must start")
+      // countDown runs inside the fiber before the caller parks; wait until the caller is actually parked.
+      val parked = 5.seconds.fromNow
+      while !isParked(thread = waiting) && parked.hasTimeLeft() do Thread.sleep(5)
+      waiting.interrupt()
+      waiting.join(5000)
+      assert(!waiting.isAlive, "Interrupted wait must finish promptly")
+      assert(interrupted.get())
+      val deadline = 2.seconds.fromNow
+      while !cancelled.get() && deadline.hasTimeLeft() do Thread.sleep(5)
+      assert(cancelled.get(), "Interruption must cancel the underlying ZIO fiber")
+    finally
+      if waiting.isAlive then
+        waiting.interrupt()
+        waiting.join(5000)
+
+  private def isParked(thread: Thread): Boolean =
+    val state = thread.getState
+    state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING

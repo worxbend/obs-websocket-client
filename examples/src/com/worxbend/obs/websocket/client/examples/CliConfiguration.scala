@@ -12,3 +12,6 @@ private[examples] object CliConfiguration:
       // A blank password (e.g. an empty OBS_WS_PASSWORD) means no authentication, matching ObsSettings.
       passwordProvider = PasswordProvider.fixed(value = environment.get("OBS_WS_PASSWORD").filter(_.trim.nonEmpty)),
     )
+
+  /** Exits only on failure, so embedders and tests keep the JVM on success. */
+  def exitOnFailure(status: Int): Unit = if status != 0 then sys.exit(status)

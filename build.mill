@@ -24,6 +24,8 @@ object Versions:
   val pureconfig = "0.17.10"
   val logback    = "1.6.5"
   val jmh        = "1.37"
+  // Java feature release; must match the mill-jvm-version header on line 3.
+  val javaFeature = "25"
 
   // Direct-import pins that mirror sttp 4.0.27's transitive resolution: recheck all three on sttp bumps.
   val okhttp     = "5.5.0"
@@ -63,16 +65,18 @@ trait Java25Module extends ScalaModule:
     val home    = os.Path(sys.props("java.home"))
     val feature = sys.props("java.specification.version")
     require(
-      feature == "25",
-      s"Mill is running on Java $feature ($home) but this build requires Java 25. " +
+      feature == Versions.javaFeature,
+      s"Mill is running on Java $feature ($home) but this build requires Java ${Versions.javaFeature}. " +
         "Launch Mill through the ./mill wrapper, which provisions temurin:25.0.3 from the mill-jvm-version header.",
     )
     Some(PathRef(home))
-  def scalacOptions = Seq("-release:25", "-Wunused:all", "-Wvalue-discard", "-Wnonunit-statement", "-Werror")
+  def scalacOptions =
+    Seq(s"-release:${Versions.javaFeature}", "-Wunused:all", "-Wvalue-discard", "-Wnonunit-statement", "-Werror")
 
 trait ProjectModule extends Java25Module with ScoverageModule with ScalafmtModule with ScalafixModule:
   def scoverageVersion = Versions.scoverage
-  // Exact 100% coverage enforcement lives in tools/check_coverage.py per PLAN §23, not Mill percentage minimums.
+  // Exact 100% coverage enforcement lives in tools/check_coverage.py per docs/contributing.md#coverage,
+  // not Mill percentage minimums.
   trait Tests extends ScoverageTests with TestModule.Munit with ScalafmtModule with ScalafixModule:
     def mvnDeps = Seq(mvn"org.scalameta::munit:${Versions.munit}")
 
@@ -108,6 +112,11 @@ trait PinnedPython extends mill.pythonlib.PythonModule:
       "import os,sys; print('.'.join(map(str,sys.version_info[:3]))); print(os.path.realpath(sys.executable))",
     )
       .call().out.text().trim.linesIterator.toSeq
+    require(
+      probe.size == 2,
+      s"'$command' did not report a Python version and executable (got: ${probe.mkString(" | ")}); " +
+        "set OBS_CODEGEN_PYTHON to a Python interpreter",
+    )
     (probe.head, PathRef(os.Path(probe(1))))
   def hostPythonCommand = Task:
     val (actual, executable) = hostInterpreter()
@@ -122,16 +131,18 @@ trait PinnedPython extends mill.pythonlib.PythonModule:
     val _         = hostInterpreter()
     val directory = Task.dest / "venv"
     os.proc(hostPythonCommand(), "-m", "venv", directory).call(stdout = os.Inherit)
-    val python    = if scala.util.Properties.isWin then directory / "Scripts" / "python.exe"
-    else directory / "bin" / "python3"
-    os.proc(Seq(python.toString, "-m", "pip", "--isolated", "install", "--require-hashes", "--only-binary=:all:") ++
-      pipInstallArgs().args)
+    val pip       = Seq(venvPython(directory).toString, "-m", "pip", "--isolated", "install")
+    os.proc(pip ++ Seq("--require-hashes", "--only-binary=:all:") ++ pipInstallArgs().args)
       .call(stdout = os.Inherit)
     PathRef(directory)
   override def venvBin = Task:
-    PathRef(venv().path / (if scala.util.Properties.isWin then "Scripts" else "bin"))
+    PathRef(venvBinDirectory(venv().path))
   override def pythonExe = Task:
-    PathRef(venvBin().path / (if scala.util.Properties.isWin then "python.exe" else "python3"))
+    PathRef(venvPython(venv().path))
+  private def venvBinDirectory(venv: os.Path): os.Path =
+    venv / (if scala.util.Properties.isWin then "Scripts" else "bin")
+  private def venvPython(venv: os.Path): os.Path =
+    venvBinDirectory(venv) / (if scala.util.Properties.isWin then "python.exe" else "python3")
   // The native runner exposes only pythonExe: a package change may leave that PathRef unchanged.
   // Explicitly propagate the complete environment to generation AND cached tests/tool tasks.
   override def runner = Task.Anon:
@@ -167,11 +178,11 @@ object codegen extends PinnedPython:
     def toolSources = Task { codegen.sources() ++ sources() }
     // Gate scripts (tools/*.py): Ruff lint + format too.
     def gateScripts = Task.Source(mill.api.BuildCtx.workspaceRoot / "tools")
-    def lint        = Task:
-      runner().run(Seq("-m", "ruff", "check", "--no-cache", "--config", codegen.config().path.toString) ++
-        (toolSources() :+ gateScripts()).map(_.path.toString))
-    def formatCheck = Task:
-      runner().run(Seq("-m", "ruff", "format", "--check", "--no-cache", "--config", codegen.config().path.toString) ++
+    def lint        = Task(ruff(Seq("check"))())
+    def formatCheck = Task(ruff(Seq("format", "--check"))())
+
+    private def ruff(subcommand: Seq[String]) = Task.Anon:
+      runner().run(Seq("-m", "ruff") ++ subcommand ++ Seq("--no-cache", "--config", codegen.config().path.toString) ++
         (toolSources() :+ gateScripts()).map(_.path.toString))
     override def typeCheck = Task:
       runner().run(Seq(
@@ -335,7 +346,7 @@ object server extends ProjectModule:
          |  val version: String = "${releaseVersion.value()}"
          |""".stripMargin,
     )
-    Seq(PathRef(Task.dest))
+    super.generatedSources() ++ Seq(PathRef(Task.dest))
   object test extends Tests:
     def moduleDeps = super.moduleDeps ++ Seq(build.sttp.test)
     def mvnDeps    = super.mvnDeps() ++ Seq(
@@ -361,7 +372,7 @@ object integration extends ProjectModule:
       val _ = documentation()
       os.proc(codegen.hostPythonCommand(), snippetGenerator().path.toString, Task.dest.toString)
         .call(cwd = mill.api.BuildCtx.workspaceRoot, stdout = os.Inherit)
-      Seq(PathRef(Task.dest))
+      super.generatedSources() ++ Seq(PathRef(Task.dest))
 
 /** One copy of the module lists the aggregate tasks below share. */
 object Modules:
@@ -423,7 +434,7 @@ object sourceStyle extends Module:
 
 object coverage extends Module:
   /** Modules measured by the exact gate in tools/check_coverage.py. Integration coverage is collected separately
-    * per PLAN §23, so `integration` is deliberately absent here.
+    * per docs/contributing.md#coverage, so `integration` is deliberately absent here.
     */
   val measured: Seq[ProjectModule] = Modules.production
 

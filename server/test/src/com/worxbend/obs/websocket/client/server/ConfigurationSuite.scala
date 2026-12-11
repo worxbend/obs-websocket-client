@@ -129,6 +129,3 @@ class ConfigurationSuite extends munit.FunSuite:
       ObsSettings(url = "ws://localhost:4455", password = Some(Sensitive(value = "  "))).toString,
       "ObsSettings(url=ws://localhost:4455, password=<unset>)",
     )
-
-  test("parameterless configuration loader reads the default source"):
-    assertEquals(Configuration.read, Configuration.read(source = ConfigSource.default))

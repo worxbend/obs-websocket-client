@@ -50,3 +50,10 @@ class OkHttpClientOptionsSuite extends FunSuite:
     assertEquals(client.writeTimeoutMillis, 3000)
     assertEquals(client.callTimeoutMillis, 4000)
     assertEquals(client.proxy, proxy)
+
+  test("build clamps deadlines into OkHttp's millisecond range instead of disabling or rejecting them"):
+    val client = OkHttpClientOptions(readTimeout = Some(30.days), callTimeout = Some(500.micros))
+      .build(connectionTimeout = 500.micros)
+    assertEquals(client.connectTimeoutMillis, 1)
+    assertEquals(client.callTimeoutMillis, 1)
+    assertEquals(client.readTimeoutMillis, Int.MaxValue)

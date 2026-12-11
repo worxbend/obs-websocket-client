@@ -19,6 +19,19 @@ class StudioObservationSuite extends FunSuite:
     if !latch.await(5, TimeUnit.SECONDS) then throw new IllegalStateException("test barrier timed out")
   private def stream(index: Int): StreamStateChanged = StreamStateChanged(true, s"state-$index")
 
+  /** A fake whose `withEvents` counts subscriptions and hands `use` a fresh reader for that generation. */
+  private def fakeSource(
+    reader:        Int => () => Next[Event],
+    snapshot:      StudioObservation.SnapshotKind => Either[ObsError, Vector[String]],
+    subscriptions: AtomicInteger = new AtomicInteger(0),
+  ): StudioObservation.Source =
+    val takeSnapshot = snapshot
+    new StudioObservation.Source:
+      def withEvents[A](use: (() => Next[Event]) => A): Either[ObsError, A] =
+        val generation = subscriptions.getAndIncrement()
+        Right(use(reader(generation)))
+      def snapshot(kind: StudioObservation.SnapshotKind): Either[ObsError, Vector[String]] = takeSnapshot(kind)
+
   test("a slow reporter cannot block control drain; pending lines and snapshot triggers coalesce"):
     timeout(5.seconds):
       supervised:
@@ -27,10 +40,10 @@ class StudioObservationSuite extends FunSuite:
         val release   = Channel.rendezvous[Unit]
         val snapshots = new AtomicInteger(0)
         val lines     = mutable.Buffer.empty[String]
-        val source    = new StudioObservation.Source:
-          def withEvents[A](use: (() => Next[Event]) => A): Either[ObsError, A] =
+        val source    = fakeSource(
+          reader = _ =>
             var index = 0
-            Right(use(() =>
+            () =>
               await(reporting)
               if index < 100 then
                 val event =
@@ -40,10 +53,11 @@ class StudioObservationSuite extends FunSuite:
               else
                 drained.countDown()
                 exit
-            ))
-          def snapshot(kind: StudioObservation.SnapshotKind): Either[ObsError, Vector[String]] =
+          ,
+          snapshot = kind =>
             snapshots.incrementAndGet().discard
-            Right(Vector(s"snapshot: $kind"))
+            Right(Vector(s"snapshot: $kind")),
+        )
         val monitor = fork:
           StudioObservation.run(
             source,
@@ -78,20 +92,21 @@ class StudioObservationSuite extends FunSuite:
         val drained = new CountDownLatch(1)
         val release = Channel.rendezvous[Unit]
         val lines   = mutable.Buffer.empty[String]
-        val source  = new StudioObservation.Source:
-          def withEvents[A](use: (() => Next[Event]) => A): Either[ObsError, A] =
+        val source  = fakeSource(
+          reader = _ =>
             val events = Vector(stream(1), stream(2), RecordStateChanged(false, "stopped", None)).iterator
-            Right(use(() =>
+            () =>
               await(started)
               if events.hasNext then Next.Item(events.next())
               else
                 drained.countDown()
                 exit
-            ))
-          def snapshot(kind: StudioObservation.SnapshotKind): Either[ObsError, Vector[String]] =
+          ,
+          snapshot = _ =>
             started.countDown()
             release.receive()
-            Right(Vector.empty)
+            Right(Vector.empty),
+        )
         val monitor = fork:
           StudioObservation.run(source, line => lines += line, StudioMonitor.MonitorOptions(pendingCapacity = 2))
         await(drained)
@@ -114,10 +129,10 @@ class StudioObservationSuite extends FunSuite:
         val drained = new CountDownLatch(1)
         val release = Channel.rendezvous[Unit]
         val calls   = new AtomicInteger(0)
-        val source  = new StudioObservation.Source:
-          def withEvents[A](use: (() => Next[Event]) => A): Either[ObsError, A] =
+        val source  = fakeSource(
+          reader = _ =>
             var index = 0
-            Right(use(() =>
+            () =>
               await(started)
               if index < 100 then
                 index += 1
@@ -125,13 +140,14 @@ class StudioObservationSuite extends FunSuite:
               else
                 drained.countDown()
                 exit
-            ))
-          def snapshot(kind: StudioObservation.SnapshotKind): Either[ObsError, Vector[String]] =
+          ,
+          snapshot = kind =>
             calls.incrementAndGet().discard
             if kind == StudioObservation.SnapshotKind.Baseline then
               started.countDown()
               release.receive()
-            Right(Vector.empty)
+            Right(Vector.empty),
+        )
         val monitor = fork:
           StudioObservation.run(
             source,
@@ -148,16 +164,17 @@ class StudioObservationSuite extends FunSuite:
     timeout(5.seconds):
       val started = new CountDownLatch(1)
       val blocked = Channel.rendezvous[Unit]
-      val source  = new StudioObservation.Source:
-        def withEvents[A](use: (() => Next[Event]) => A): Either[ObsError, A] =
-          Right(use(() =>
+      val source  = fakeSource(
+        reader = _ =>
+          () =>
             await(started)
             exit
-          ))
-        def snapshot(kind: StudioObservation.SnapshotKind): Either[ObsError, Vector[String]] =
+        ,
+        snapshot = _ =>
           started.countDown()
           blocked.receive()
-          Right(Vector.empty)
+          Right(Vector.empty),
+      )
       assertEquals(
         StudioObservation.run(source, _ => (), StudioMonitor.MonitorOptions(shutdownTimeout = 100.millis)),
         Left(ObsError.Timeout(operation = "studio monitor shutdown")),
@@ -235,11 +252,10 @@ class StudioObservationSuite extends FunSuite:
       val freshReported   = new CountDownLatch(1)
       val blocked         = Channel.rendezvous[Unit]
       val lines           = mutable.Buffer.empty[String]
-      val source          = new StudioObservation.Source:
-        def withEvents[A](use: (() => Next[Event]) => A): Either[ObsError, A] =
-          val generation = subscriptions.getAndIncrement()
-          var index      = 0
-          Right(use(() =>
+      val source          = fakeSource(
+        reader = generation =>
+          var index = 0
+          () =>
             if generation == 0 then
               await(baselineStarted)
               Next.Failed(overflow)
@@ -252,8 +268,8 @@ class StudioObservationSuite extends FunSuite:
               eventDrained.countDown()
               await(freshReported)
               exit
-          ))
-        def snapshot(kind: StudioObservation.SnapshotKind): Either[ObsError, Vector[String]] =
+        ,
+        snapshot = kind =>
           if kind == StudioObservation.SnapshotKind.Baseline then
             baselineStarted.countDown()
             blocked.receive()
@@ -262,7 +278,9 @@ class StudioObservationSuite extends FunSuite:
             streamRead.countDown()
             await(eventDrained)
             Right(Vector("older stream snapshot; recording read finished"))
-          else Right(Vector("fresh authoritative stream and recording"))
+          else Right(Vector("fresh authoritative stream and recording")),
+        subscriptions = subscriptions,
+      )
       val result = StudioObservation.run(
         source,
         line =>
@@ -287,17 +305,19 @@ class StudioObservationSuite extends FunSuite:
   private def persistentOverload(subscriptions: AtomicInteger): StudioObservation.Source =
     val ready   = Channel.rendezvous[Unit]
     val blocked = Channel.rendezvous[Unit]
-    new StudioObservation.Source:
-      def withEvents[A](use: (() => Next[Event]) => A): Either[ObsError, A] =
-        subscriptions.incrementAndGet().discard
-        Right(use(() =>
+    fakeSource(
+      reader = _ =>
+        () =>
           ready.receive()
           Next.Failed(overflow)
-        ))
-      def snapshot(kind: StudioObservation.SnapshotKind): Either[ObsError, Vector[String]] =
+      ,
+      snapshot = _ =>
         ready.send(())
         blocked.receive()
         Right(Vector.empty)
+      ,
+      subscriptions = subscriptions,
+    )
 
   test("persistent subscription overload exhausts a cumulative recovery budget"):
     timeout(5.seconds):
@@ -331,23 +351,24 @@ class StudioObservationSuite extends FunSuite:
       val started       = Channel.rendezvous[Unit]
       val blocked       = Channel.rendezvous[Unit]
       val failure       = ObsError.UnsupportedRequest(requestType = "GetRecordStatus")
-      val source        = new StudioObservation.Source:
-        def withEvents[A](use: (() => Next[Event]) => A): Either[ObsError, A] =
-          val generation = subscriptions.getAndIncrement()
-          Right(use(() =>
+      val source        = fakeSource(
+        reader = generation =>
+          () =>
             if generation == 0 then
               started.receive()
               Next.Failed(overflow)
             else
               blocked.receive()
               Next.Ended
-          ))
-        def snapshot(kind: StudioObservation.SnapshotKind): Either[ObsError, Vector[String]] =
+        ,
+        snapshot = kind =>
           if kind == StudioObservation.SnapshotKind.Baseline then
             started.send(())
             blocked.receive()
             Right(Vector.empty)
-          else Left(failure)
+          else Left(failure),
+        subscriptions = subscriptions,
+      )
       assertEquals(StudioObservation.run(source, _ => (), StudioMonitor.MonitorOptions()), Left(failure))
       assertEquals(subscriptions.get(), 2)
 
@@ -359,11 +380,10 @@ class StudioObservationSuite extends FunSuite:
       val recoveryReported = new CountDownLatch(1)
       val blocked          = Channel.rendezvous[Unit]
       val failure          = ObsError.UnsupportedRequest(requestType = "GetRecordStatus")
-      val source           = new StudioObservation.Source:
-        def withEvents[A](use: (() => Next[Event]) => A): Either[ObsError, A] =
-          val generation = subscriptions.getAndIncrement()
-          var first      = true
-          Right(use(() =>
+      val source           = fakeSource(
+        reader = generation =>
+          var first = true
+          () =>
             if generation == 0 then
               await(baselineStarted)
               Next.Failed(overflow)
@@ -374,14 +394,16 @@ class StudioObservationSuite extends FunSuite:
             else
               blocked.receive()
               Next.Ended
-          ))
-        def snapshot(kind: StudioObservation.SnapshotKind): Either[ObsError, Vector[String]] =
+        ,
+        snapshot = kind =>
           if kind == StudioObservation.SnapshotKind.Baseline then
             baselineStarted.countDown()
             blocked.receive()
             Right(Vector.empty)
           else if snapshots.getAndIncrement() == 0 then Right(Vector("initial recovery"))
-          else Left(failure)
+          else Left(failure),
+        subscriptions = subscriptions,
+      )
       val result = StudioObservation.run(
         source,
         line =>
@@ -398,29 +420,33 @@ class StudioObservationSuite extends FunSuite:
       val started       = Channel.rendezvous[Unit]
       val blocked       = Channel.rendezvous[Unit]
       val failure       = ObsError.Transport(message = "peer closed", closeCode = Some(1000))
-      val source        = new StudioObservation.Source:
-        def withEvents[A](use: (() => Next[Event]) => A): Either[ObsError, A] =
-          subscriptions.incrementAndGet().discard
-          Right(use(() =>
+      val source        = fakeSource(
+        reader = _ =>
+          () =>
             started.receive()
             Next.Failed(failure)
-          ))
-        def snapshot(kind: StudioObservation.SnapshotKind): Either[ObsError, Vector[String]] =
+        ,
+        snapshot = _ =>
           started.send(())
           blocked.receive()
           Right(Vector.empty)
+        ,
+        subscriptions = subscriptions,
+      )
       assertEquals(StudioObservation.run(source, _ => (), StudioMonitor.MonitorOptions()), Left(failure))
       assertEquals(subscriptions.get(), 1)
 
   test("report defects cancel the control reader and surface as an internal failure"):
     timeout(5.seconds):
       val blocked = Channel.rendezvous[Unit]
-      val source  = new StudioObservation.Source:
-        def withEvents[A](use: (() => Next[Event]) => A): Either[ObsError, A] = Right(use(() =>
-          blocked.receive()
-          Next.Ended
-        ))
-        def snapshot(kind: StudioObservation.SnapshotKind): Either[ObsError, Vector[String]] = Right(Vector("baseline"))
+      val source  = fakeSource(
+        reader = _ =>
+          () =>
+            blocked.receive()
+            Next.Ended
+        ,
+        snapshot = _ => Right(Vector("baseline")),
+      )
       val result = StudioObservation.run(
         source,
         _ => throw new IllegalStateException("report defect"),

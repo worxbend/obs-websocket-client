@@ -45,4 +45,9 @@ class ReconnectingObsClientSuite extends FunSuite:
                 ReconnectDecision.Retry(cause = ObsError.Closed, desiredSubscriptions = config.eventSubscriptions)
               case Left(error) =>
                 ReconnectDecision.Retry(cause = error, desiredSubscriptions = config.eventSubscriptions)
-    assert(nextSceneChange(config = ObsConfig(uri = "http://invalid")).isLeft)
+    assertEquals(
+      nextSceneChange(config = ObsConfig(uri = "http://invalid")),
+      Left(
+        ObsError.InvalidConfiguration(message = "Expected ws/wss URI with host, without credentials, query or fragment")
+      ),
+    )

@@ -134,5 +134,4 @@ object StudioMonitor:
         1
 
   def main(args: Array[String]): Unit =
-    val status = execute(args = args, environment = sys.env)
-    if status != 0 then sys.exit(status)
+    CliConfiguration.exitOnFailure(status = execute(args = args, environment = sys.env))

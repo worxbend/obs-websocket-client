@@ -4,6 +4,7 @@ import com.worxbend.obs.websocket.client.{protocol, ObsConfig, ObsError}
 import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
 import _root_.sttp.client4.*
 import _root_.sttp.model.StatusCode
+import _root_.sttp.tapir.PublicEndpoint
 import _root_.sttp.tapir.client.sttp4.SttpClientInterpreter
 import _root_.sttp.tapir.server.stub4.TapirSyncStubInterpreter
 import ch.qos.logback.classic.spi.ILoggingEvent
@@ -24,12 +25,16 @@ class EndpointsSuite extends munit.FunSuite:
     try use(_root_.sttp.client4.httpclient.HttpClientSyncBackend.usingClient(jdk))
     finally jdk.close()
 
+  private def call[E, O](
+    endpoint: PublicEndpoint[Unit, E, O, Any],
+    base:     _root_.sttp.model.Uri,
+    client:   SyncBackend,
+  ): Response[Either[E, O]] =
+    SttpClientInterpreter().toRequestThrowDecodeFailures(endpoint, Some(base)).apply(()).send(client)
+
   private def assertHealth(port: Int): Unit =
     withOwnedClient: client =>
-      val response = SttpClientInterpreter()
-        .toRequestThrowDecodeFailures(Endpoints.health, Some(uri"http://127.0.0.1:$port"))
-        .apply(())
-        .send(client)
+      val response = call(endpoint = Endpoints.health, base = uri"http://127.0.0.1:$port", client = client)
       assertEquals(response.body, Right(Health(status = "ok")))
 
   private def portReleased(port: Int): Boolean = scala.util
@@ -70,10 +75,7 @@ class EndpointsSuite extends munit.FunSuite:
 
   private def assertRedactedUnavailable(service: ObsReadService, expectedLog: String): Unit =
     val (response, messages) = withCapturedLogs(loggerClass = Endpoints.getClass):
-      SttpClientInterpreter()
-        .toRequestThrowDecodeFailures(Endpoints.version, Some(httpEndpoint))
-        .apply(())
-        .send(backend(service = service))
+      call(endpoint = Endpoints.version, base = httpEndpoint, client = backend(service = service))
     assertEquals(
       (response.code, response.body),
       (StatusCode.ServiceUnavailable, Left(ApiFailure(message = "OBS is unavailable"))),
@@ -90,18 +92,13 @@ class EndpointsSuite extends munit.FunSuite:
     LocalWebSocketPeer.send(socket = socket, text = """{"op":2,"d":{"negotiatedRpcVersion":1}}""")
 
   test("health endpoint returns a JSON liveness response without OBS"):
-    val response = SttpClientInterpreter()
-      .toRequestThrowDecodeFailures(Endpoints.health, Some(httpEndpoint))
-      .apply(())
-      .send(backend(result = Left(ObsError.Closed)))
+    val response =
+      call(endpoint = Endpoints.health, base = httpEndpoint, client = backend(result = Left(ObsError.Closed)))
     assertEquals(response.body, Right(Health(status = "ok")))
 
   test("read-only version endpoint returns OBS versions"):
     val expected = VersionInformation(obs = "32.0.0", websocket = "5.6.3")
-    val response = SttpClientInterpreter()
-      .toRequestThrowDecodeFailures(Endpoints.version, Some(httpEndpoint))
-      .apply(())
-      .send(backend(result = Right(expected)))
+    val response = call(endpoint = Endpoints.version, base = httpEndpoint, client = backend(result = Right(expected)))
     assertEquals(response.body, Right(expected))
 
   test("OBS failures produce a redacted 503 JSON error and a redacted log line"):
@@ -120,17 +117,10 @@ class EndpointsSuite extends munit.FunSuite:
     ox.supervised:
       val service = new ObsReadService:
         def version(): Either[ObsError, VersionInformation] = Right(VersionInformation(obs = "32", websocket = "5"))
-      val binding = ox.useInScope(
-        _root_.sttp.tapir.server.netty.sync
-          .NettySyncServer()
-          .host("127.0.0.1")
-          .port(0)
-          .addEndpoints(Endpoints.all(service = service))
-          .start()
-      )(_.stop())
-      val jdk    = ox.useInScope(java.net.http.HttpClient.newHttpClient())(_.close())
-      val client = _root_.sttp.client4.httpclient.HttpClientSyncBackend.usingClient(jdk)
-      val base   = s"http://127.0.0.1:${binding.port}"
+      val binding = Main.start(http = HttpConfig(host = "127.0.0.1", port = 0), service = service)
+      val jdk     = ox.useInScope(java.net.http.HttpClient.newHttpClient())(_.close())
+      val client  = _root_.sttp.client4.httpclient.HttpClientSyncBackend.usingClient(jdk)
+      val base    = s"http://127.0.0.1:${binding.port}"
       def get(path: String): Response[Either[String, String]] =
         basicRequest.get(_root_.sttp.model.Uri.unsafeParse(base + path)).send(client)
       def assertAsset(path: String, contentType: String): String =

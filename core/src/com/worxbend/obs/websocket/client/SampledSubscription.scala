@@ -56,7 +56,7 @@ private[client] object SampledSubscription:
             nanoTime = nanoTime,
           )(key = key)
         )
-        consume(new SampledSubscription(channel, dropped, source)))
+        consume(new SampledSubscription(channel = channel, drops = dropped, source = source)))
 
   private def run[K](
     source:   ObsSubscription,
@@ -66,18 +66,17 @@ private[client] object SampledSubscription:
     maxKeys:  Int,
     nanoTime: () => Long,
   )(key: Event => K): Unit =
-    var running = true
-    while running do
+    @tailrec
+    def loop(): Unit =
       checkInterrupt()
       val deadline = nanoTime() + interval.toNanos
       collectWindow(source = source, deadline = deadline, maxKeys = maxKeys, nanoTime = nanoTime)(key = key) match
-        case Next.Item(window)  => publishWindow(window = window, output = output, dropped = dropped)
-        case Next.Failed(error) =>
-          output.errorOrClosed(new SessionTerminated(error = error)).discard
-          running = false
-        case Next.Ended =>
-          output.doneOrClosed().discard
-          running = false
+        case Next.Item(window) =>
+          publishWindow(window = window, output = output, dropped = dropped)
+          loop()
+        case Next.Failed(error) => output.errorOrClosed(new SessionTerminated(error = error)).discard
+        case Next.Ended         => output.doneOrClosed().discard
+    loop()
 
   /** A terminal source result discards the partial window, preserving immediate stream termination. */
   private def collectWindow[K](source: ObsSubscription, deadline: Long, maxKeys: Int, nanoTime: () => Long)(
@@ -117,18 +116,14 @@ private[client] object SampledSubscription:
       if lost > 0L then dropped.addAndGet(lost).discard
 
   /** Counts a window only when it is not left queued. A real removal frees the slot, so `commit` publishes into it. */
-  private[client] def offerLatest(offer: () => Boolean, remove: () => Option[Any], commit: () => Unit): Long =
-    def commitRemoved(): Long =
-      commit()
-      1L
-
-    if offer() then 0L
-    else
-      remove() match
-        case Some(_) => commitRemoved()
-        case None    =>
-          if offer() then 0L
-          else
-            remove() match
-              case Some(_) => commitRemoved()
-              case None    => 1L
+  private[client] def offerLatest(offer: () => Boolean, remove: () => Option[?], commit: () => Unit): Long =
+    @tailrec
+    def attempt(remaining: Int): Long =
+      if offer() then 0L
+      else
+        remove() match
+          case Some(_) =>
+            commit()
+            1L
+          case None => if remaining > 1 then attempt(remaining = remaining - 1) else 1L
+    attempt(remaining = 2)

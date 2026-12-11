@@ -25,9 +25,16 @@ import sttp.ws.WebSocket
   * sttp's async HTTP-client backend recovers a failed upgrade handshake into a delivered response, so an HTTP upgrade
   * rejection always surfaces as "WebSocket upgrade rejected" through the response-body path; a thrown backend exception
   * means the connection itself failed and maps to "WebSocket connection failed".
+  *
+  * An acquisition that outlasts `ObsConfig.connectionTimeout` surfaces as `Timeout("connection")`, and an invalid
+  * config, invalid options or an unparseable URI surfaces as `InvalidConfiguration` before any socket opens.
   */
 object Fs2ObsClient:
-  /** Create and close a private JDK client, dispatcher, and fs2 backend together with the OBS connection. */
+  /** Create and close a private JDK client, dispatcher, and fs2 backend together with the OBS connection. Errors follow
+    * the object contract above. If the calling thread is interrupted while the owned dispatcher starts or while the
+    * scope tears down, `InterruptedException` is rethrown with the interrupt flag set rather than mapped to an
+    * `ObsError`.
+    */
   def connect[A](
     config:        ObsConfig,
     options:       Fs2Options = Fs2Options(),
@@ -63,7 +70,7 @@ object Fs2ObsClient:
     * a late upgrade future alive. `abortConnection` must promptly and idempotently force-close this connection,
     * without closing a shared backend, and unblock any pending read/write. It runs on write timeout/interruption and
     * after the bounded Close attempt, including late acquisition and callback failure. Repeated invocations must be
-    * harmless.
+    * harmless. Errors follow the object contract above.
     */
   def withBackend[A](
     backend:         WebSocketStreamBackend[IO, Fs2Streams[IO]],

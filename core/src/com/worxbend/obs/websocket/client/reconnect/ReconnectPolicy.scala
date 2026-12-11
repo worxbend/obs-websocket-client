@@ -28,6 +28,22 @@ final class ReconnectPolicy private (
     s"ReconnectPolicy(maxRetries=$maxRetries, initialDelay=$initialDelay, maxDelay=$maxDelay, " +
       s"jitterFraction=$jitterFraction, resetAfter=$resetAfter)"
 
+  /** Structural equality over all five parameters, consistent with [[toString]]. */
+  override def equals(that: Any): Boolean = that match
+    case other: ReconnectPolicy =>
+      maxRetries == other.maxRetries && initialDelay == other.initialDelay && maxDelay == other.maxDelay &&
+      java.lang.Double.compare(jitterFraction, other.jitterFraction) == 0 && resetAfter == other.resetAfter
+    case _ => false
+
+  override def hashCode: Int =
+    java.util.Objects.hash(
+      Int.box(maxRetries),
+      initialDelay,
+      maxDelay,
+      Double.box(jitterFraction),
+      resetAfter,
+    )
+
 object ReconnectPolicy:
   private val DefaultMaxRetries: Int              = 5
   private val DefaultInitialDelay: FiniteDuration = 250.millis
@@ -93,5 +109,5 @@ object ReconnectPolicy:
     case ObsError.Timeout(_)               => true
     case _                                 => false
 
-  /** Internal alias of [[isRetryable]], kept for existing internal callers. */
+  /** Binary-compatibility shim for 0.3.0; use [[isRetryable]]. */
   private[client] def retryable(error: ObsError): Boolean = isRetryable(error = error)

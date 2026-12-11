@@ -62,6 +62,7 @@ final private[client] class SessionLogic(
       state.subscribers.values.foreach(_.channel.errorOrClosed(SessionTerminated(error)).discard)
       identified.trySendOrClosed(Left(error)).discard
       outgoing.errorOrClosed(SessionTerminated(error)).discard
+      // Terminal phases are entered directly from any phase; the transition table is deliberately not consulted.
       state = state.copy(
         phase       = terminal,
         failure     = Some(error),
@@ -123,13 +124,13 @@ final private[client] class SessionLogic(
     channel: Channel[SessionDiagnostic],
     dropped: AtomicLong = new AtomicLong(0L),
   ): Either[ObsError, Unit] =
-    if state.phase != ConnectionState.Ready then Left(state.failure.getOrElse(ObsError.Closed))
-    else if state.diagnostics.contains(id = id) then
-      Left(ObsError.InternalError(message = "Duplicate diagnostic subscription ID"))
-    else
-      state = state.copy(diagnostics = state.diagnostics.added(id = id, channel = channel, dropped = dropped))
-      greetPlaintextCredentials(channel = channel)
-      Right(())
+    requireReady.flatMap: _ =>
+      if state.diagnostics.contains(id = id) then
+        Left(ObsError.InternalError(message = "Duplicate diagnostic subscription ID"))
+      else
+        state = state.copy(diagnostics = state.diagnostics.added(id = id, channel = channel, dropped = dropped))
+        greetPlaintextCredentials(channel = channel)
+        Right(())
 
   /** Diagnostics observe future records only, and plaintext-credentials exposure is constant for the session's
     * lifetime, so the notice greets each new subscriber directly instead of being published into the stream. The fresh
@@ -146,11 +147,18 @@ final private[client] class SessionLogic(
       owner.doneOrClosed().discard
       state = state.copy(diagnostics = next)
 
+  /** The error a non-ready session reports; read at call time. */
+  private def terminalError: ObsError = state.failure.getOrElse(ObsError.Closed)
+
+  /** Admission guard shared by every operation that needs an identified session. */
+  private def requireReady: Either[ObsError, Unit] =
+    if state.phase == ConnectionState.Ready then Right(()) else Left(terminalError)
+
   private def queue(message: WireMessage): Either[ObsError, Unit] =
     outgoing.trySendOrClosed(message) match
       case true             => Right(())
       case false            => Left(ObsError.Overflow(resource = "outgoing queue"))
-      case _: ChannelClosed => Left(state.failure.getOrElse(ObsError.Closed))
+      case _: ChannelClosed => Left(terminalError)
 
   def register(
     id:          String,
@@ -159,19 +167,22 @@ final private[client] class SessionLogic(
     message:     WireMessage,
     reply:       Channel[Either[ObsError, JsonObject]],
   ): Either[ObsError, Unit] =
-    if state.phase != ConnectionState.Ready then Left(state.failure.getOrElse(ObsError.Closed))
-    else if state.pending.contains(id) then
-      Left(ObsError.InternalError(message = "Request ID generator produced a duplicate ID"))
-    else if state.pending.size >= config.maxInFlight then Left(ObsError.Overflow(resource = "in-flight requests"))
-    else
-      state = state.copy(pending =
-        state.pending.updated(id, Pending(requestType = requestType, opcode = opcode, message = message, reply = reply))
-      )
-      queue(message = message) match
-        case left @ Left(_) =>
-          cancel(id = id, owner = reply)
-          left
-        case right => right
+    requireReady.flatMap: _ =>
+      if state.pending.contains(id) then
+        Left(ObsError.InternalError(message = "Request ID generator produced a duplicate ID"))
+      else if state.pending.size >= config.maxInFlight then Left(ObsError.Overflow(resource = "in-flight requests"))
+      else
+        state = state.copy(pending =
+          state.pending.updated(
+            id,
+            Pending(requestType = requestType, opcode = opcode, message = message, reply = reply),
+          )
+        )
+        queue(message = message) match
+          case left @ Left(_) =>
+            cancel(id = id, owner = reply)
+            left
+          case right => right
 
   def cancel(id: String, owner: Channel[Either[ObsError, JsonObject]]): Unit =
     if state.pending.get(id).exists(_.reply eq owner) then state = state.copy(pending = state.pending - id)
@@ -180,7 +191,9 @@ final private[client] class SessionLogic(
   def canSend(message: WireMessage): Boolean =
     if state.failure.nonEmpty then false
     else if isCorrelated(message = message) then
-      message.data.string(name = "requestId").exists(id => state.pending.get(id).exists(_.message eq message))
+      message.data.string(name = SessionWire.RequestIdField).exists(id =>
+        state.pending.get(id).exists(_.message eq message)
+      )
     else true
 
   /** A deterministic local send rejection completes only the affected request; the session stays alive. A message
@@ -191,7 +204,7 @@ final private[client] class SessionLogic(
     if !isCorrelated(message = message) then fail(error = error)
     else
       message.data
-        .string(name = "requestId")
+        .string(name = SessionWire.RequestIdField)
         .toOption
         .flatMap(id => state.pending.get(id).filter(_.message eq message).map(id -> _))
         .foreach: (id, pending) =>
@@ -203,17 +216,12 @@ final private[client] class SessionLogic(
     message.op == SessionWire.Op.Request || message.op == SessionWire.Op.RequestBatch
 
   def reidentify(mask: EventSubscriptions): Either[ObsError, Unit] =
-    if state.phase != ConnectionState.Ready then Left(state.failure.getOrElse(ObsError.Closed))
-    else if state.reidentifyAcks >= SessionLogic.maxReidentifyAcks then
-      Left(ObsError.Overflow(resource = "reidentify acknowledgements"))
-    else
-      queue(
-        message = WireMessage(
-          op   = SessionWire.Op.Reidentify,
-          data = JsonObject(fields = Map("eventSubscriptions" -> JsonValue.Num(value = BigDecimal(mask.value)))),
-        )
-      ).map: _ =>
-        state = state.copy(reidentifyAcks = state.reidentifyAcks + 1)
+    requireReady.flatMap: _ =>
+      if state.reidentifyAcks >= SessionLogic.maxReidentifyAcks then
+        Left(ObsError.Overflow(resource = "reidentify acknowledgements"))
+      else
+        queue(message = SessionWire.reidentify(mask = mask)).map: _ =>
+          state = state.copy(reidentifyAcks = state.reidentifyAcks + 1)
 
   def subscribe(
     id:             String,
@@ -223,22 +231,22 @@ final private[client] class SessionLogic(
     representation: EventRepresentation = EventRepresentation.Typed,
     dropped:        AtomicLong = new AtomicLong(0L),
   ): Either[ObsError, Unit] =
-    if state.phase != ConnectionState.Ready then Left(state.failure.getOrElse(ObsError.Closed))
-    else if state.subscribers.contains(id) then Left(ObsError.InternalError(message = "Duplicate subscription ID"))
-    else
-      state = state.copy(subscribers =
-        state.subscribers.updated(
-          id,
-          Subscriber(
-            channel        = channel,
-            types          = types,
-            policy         = policy,
-            dropped        = dropped,
-            representation = representation,
-          ),
+    requireReady.flatMap: _ =>
+      if state.subscribers.contains(id) then Left(ObsError.InternalError(message = "Duplicate subscription ID"))
+      else
+        state = state.copy(subscribers =
+          state.subscribers.updated(
+            id,
+            Subscriber(
+              channel        = channel,
+              types          = types,
+              policy         = policy,
+              dropped        = dropped,
+              representation = representation,
+            ),
+          )
         )
-      )
-      Right(())
+        Right(())
 
   def unsubscribe(id: String, owner: Channel[Event]): Unit =
     if state.subscribers.get(id).exists(_.channel eq owner) then
@@ -293,7 +301,7 @@ final private[client] class SessionLogic(
 
   private def response(message: WireMessage): Either[ObsError, Unit] =
     message.data
-      .string(name = "requestId")
+      .string(name = SessionWire.RequestIdField)
       .left
       .map(malformed)
       .flatMap: id =>

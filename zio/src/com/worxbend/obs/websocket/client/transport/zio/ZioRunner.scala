@@ -8,8 +8,10 @@ import scala.util.control.NonFatal
 
 /** Runs backend effects on the shared default ZIO runtime while presenting the blocking `ObsTransport` seam. Each
   * effect runs to a `CancelableFuture`; the calling (virtual) thread parks on a one-shot queue fed by the completion
-  * callback, so a blocked wait is fully interruptible: interruption cancels the underlying ZIO fiber and the
-  * `InterruptedException` propagates with no status loss. Ox `fork`/`timeoutOption` supervision therefore composes with
+  * callback, so a blocked wait is fully interruptible: interruption requests cancellation of the underlying ZIO fiber
+  * asynchronously and rethrows the `InterruptedException` immediately, with no status loss and without awaiting the
+  * fiber's exit. An effect that ignores interruption keeps running until the transport's `abortConnection` unblocks
+  * it. Ox `fork`/`timeoutOption` supervision therefore composes with
   * every transport operation exactly as it does for the sync backends. `scala.concurrent.Promise` boxes fatal
   * throwables — including `InterruptedException` — into `ExecutionException`, so only those fatal causes are unboxed;
   * an effect's own `ExecutionException` failure keeps its identity.
@@ -26,7 +28,7 @@ private[zio] object ZioRunner:
         try completion.take()
         catch
           case interrupted: InterruptedException =>
-            val _ = future.cancel()
+            val _ = future.cancel() // async request; Exit deliberately not awaited
             throw interrupted
       completed(outcome)
 

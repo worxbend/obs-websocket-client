@@ -1,9 +1,10 @@
 package com.worxbend.obs.websocket.client.protocol
 
+import com.worxbend.obs.websocket.client.protocol.TestFixtures.orFail
 import munit.FunSuite
 
 class CatalogSuite extends FunSuite:
-  private val fixtures = TestFixtures.objects(name = "/catalog-fixtures.json")
+  private val fixtures = TestFixtures.catalog
 
   private def decode(kind: String, name: String, data: JsonObject): Either[ProtocolError, JsonObject] = kind match
     case "request" =>
@@ -30,27 +31,40 @@ class CatalogSuite extends FunSuite:
       data.copy(fields =
         data.fields.updated(
           parts(0),
-          replaceField(data = data.obj(name = parts(0)).toOption.get, path = parts(1), value = value),
+          replaceField(data = data.obj(name = parts(0)).orFail, path = parts(1), value = value),
         )
       )
 
+  /** Fixture objects decode in the `valid` context, so field errors are reported under that prefix. */
+  private def fieldPath(fieldName: String): String = s"valid.$fieldName"
+
+  private def namesField(path: String, fieldName: String): Boolean =
+    val expected = fieldPath(fieldName = fieldName)
+    path == expected || path.startsWith(s"$expected[") || path.startsWith(s"$expected.")
+
   fixtures.foreach: fixture =>
-    val kind   = fixture.string(name = "kind").toOption.get
-    val name   = fixture.string(name = "name").toOption.get
-    val valid  = fixture.obj(name = "valid").toOption.get
-    val fields = fixture.array(name = "fields").toOption.get.map(_.asInstanceOf[JsonObject])
+    val kind   = fixture.string(name = "kind").orFail
+    val name   = fixture.string(name = "name").orFail
+    val valid  = fixture.obj(name = "valid").orFail
+    val fields = TestFixtures.fieldDescriptors(fixture = fixture)
     test(s"$kind $name valid fixture and unknown-field compatibility"):
       assertEquals(decode(kind = kind, name = name, data = valid), Right(valid))
       val extended = valid.copy(fields = valid.fields.updated("futureField", JsonValue.Bool(value = true)))
       assertEquals(decode(kind = kind, name = name, data = extended), Right(valid))
     fields.foreach: field =>
-      val fieldName = field.string(name = "name").toOption.get
-      val optional  = field.boolean(name = "optional").toOption.get
-      val nullable  = field.boolean(name = "nullable").toOption.get
-      val any       = field.string(name = "type").toOption.get == "Any"
+      val fieldName = field.string(name = "name").orFail
+      val optional  = field.boolean(name = "optional").orFail
+      val nullable  = field.boolean(name = "nullable").orFail
+      val any       = field.string(name = "type").orFail == "Any"
       test(s"$kind $name.$fieldName omission"):
         val missing = replaceField(data = valid, path = fieldName, value = None)
-        assertEquals(decode(kind = kind, name = name, data = missing).isRight, optional)
+        val decoded = decode(kind = kind, name = name, data = missing)
+        if optional then assert(decoded.isRight, decoded)
+        else
+          assertEquals(
+            decoded,
+            Left(ProtocolError(path = fieldPath(fieldName = fieldName), message = "Required field is missing")),
+          )
       test(s"$kind $name.$fieldName nullability"):
         val nulled = replaceField(data = valid, path = fieldName, value = Some(JsonValue.Null))
         assertEquals(decode(kind = kind, name = name, data = nulled).isRight, nullable || any)
@@ -62,20 +76,18 @@ class CatalogSuite extends FunSuite:
               path  = fieldName,
               value = Some(JsonValue.Arr(value = Vector(JsonValue.Bool(value = false)))),
             )
-          assert(decode(kind = kind, name = name, data = invalid).isLeft)
+          val error = decode(kind = kind, name = name, data = invalid).swap
+            .getOrElse(fail(message = s"Malformed $fieldName was accepted"))
+          assert(namesField(path = error.path, fieldName = fieldName), error)
 
   test("all request response instance decoders match registry"):
     fixtures
       .filter(_.string(name = "kind").toOption.contains("request"))
       .foreach: fixture =>
-        val name     = fixture.string(name = "name").toOption.get
-        val request  = Catalog.decodeRequest(name = name, data = fixture.obj(name = "valid").toOption.get).toOption.get
-        val response = fixtures
-          .find(f =>
-            f.string(name = "kind").toOption.contains("response") && f.string(name = "name").toOption.contains(name)
-          )
-          .get
-        assert(request.decodeResponse(data = response.obj(name = "valid").toOption.get).isRight)
+        val name     = fixture.string(name = "name").orFail
+        val request  = Catalog.decodeRequest(name = name, data = fixture.obj(name = "valid").orFail).orFail
+        val response = TestFixtures.catalogFixture(kind = "response", name = name)
+        assert(request.decodeResponse(data = response.obj(name = "valid").orFail).isRight)
 
   test("catalog counts match the pinned schema provenance"):
     // Counts recorded in protocol-spec/provenance.json for the pinned schema revision.
@@ -85,8 +97,8 @@ class CatalogSuite extends FunSuite:
     assertEquals(events.size, 60)
     assertEquals(Catalog.requestNames.size, requests.size)
     events.foreach: fixture =>
-      val name    = fixture.string(name = "name").toOption.get
-      val decoded = Event.decode(eventType = name, data = fixture.obj(name = "valid").toOption.get).toOption.get
+      val name    = fixture.string(name = "name").orFail
+      val decoded = Event.decode(eventType = name, data = fixture.obj(name = "valid").orFail).orFail
       assert(!decoded.isInstanceOf[UnknownEvent], s"$name must decode to a generated event type")
     val pinnedEnums =
       List(
@@ -105,7 +117,7 @@ class CatalogSuite extends FunSuite:
 
   test("raw request and unknown response preserve data"):
     val data    = JsonObject(fields = Map("future" -> JsonValue.Num(value = BigDecimal(1))))
-    val request = Catalog.decodeRequest(name = "Future", data = data).toOption.get
+    val request = Catalog.decodeRequest(name = "Future", data = data).orFail
     assertEquals(request.requestType, "Future")
     assertEquals(request.requestData, data)
     assert(request.decodeResponse(data = data) == Right(data))
@@ -116,15 +128,7 @@ class CatalogSuite extends FunSuite:
     val optionalByName = fixtures
       .filter(_.string(name = "kind").toOption.contains("request"))
       .map: fixture =>
-        fixture.string(name = "name").toOption.get ->
-          fixture
-            .array(name = "fields")
-            .toOption
-            .get
-            .map(_.asInstanceOf[JsonObject])
-            .filter(_.boolean(name = "optional").toOption.get)
-            .map(_.string(name = "name").toOption.get)
-            .toSet
+        fixture.string(name = "name").orFail -> TestFixtures.optionalFieldNames(fixture = fixture)
       .toMap
     assertEquals(Catalog.minimalRequests.size, optionalByName.size)
     Catalog.minimalRequests.foreach: request =>
@@ -139,18 +143,11 @@ class CatalogSuite extends FunSuite:
     fixtures
       .filter(_.string(name = "kind").toOption.contains("request"))
       .foreach: fixture =>
-        val name         = fixture.string(name = "name").toOption.get
-        val valid        = fixture.obj(name = "valid").toOption.get
-        val optionalKeys = fixture
-          .array(name = "fields")
-          .toOption
-          .get
-          .map(_.asInstanceOf[JsonObject])
-          .filter(_.boolean(name = "optional").toOption.get)
-          .map(_.string(name = "name").toOption.get)
-          .toSet
-        val stripped = valid.copy(fields = valid.fields -- optionalKeys)
-        val request  = Catalog.decodeRequest(name = name, data = stripped).toOption.get
+        val name         = fixture.string(name = "name").orFail
+        val valid        = fixture.obj(name = "valid").orFail
+        val optionalKeys = TestFixtures.optionalFieldNames(fixture = fixture)
+        val stripped     = valid.copy(fields = valid.fields -- optionalKeys)
+        val request      = Catalog.decodeRequest(name = name, data = stripped).orFail
         assert(
           request.requestData.fields.keySet.intersect(optionalKeys).isEmpty,
           s"$name re-encodes omitted optional fields",

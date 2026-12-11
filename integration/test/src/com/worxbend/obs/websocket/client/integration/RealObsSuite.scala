@@ -71,10 +71,10 @@ class RealObsSuite extends FunSuite:
         _             <- session.request(request = GetVersion())
         firstBacklog  <- session.pendingReidentifyAcks
         _             <- session.reidentify(subscriptions = EventSubscriptions.normal)
-        version       <- session.request(request = GetVersion())
+        _             <- session.request(request = GetVersion())
         secondBacklog <- session.pendingReidentifyAcks
-      yield (firstBacklog, secondBacklog, version.obsWebSocketVersion)
-    val (firstBacklog, secondBacklog, _) =
+      yield (firstBacklog, secondBacklog)
+    val (firstBacklog, secondBacklog) =
       result.flatten.orFail(step = "Reidentify verification")
     assertEquals(firstBacklog, 0, "Server never acknowledged the first Reidentify")
     assertEquals(secondBacklog, 0, "Server never acknowledged the second Reidentify")
@@ -102,12 +102,13 @@ class RealObsSuite extends FunSuite:
         .orFail(step = "Scene creation")
       // Using.resource always runs this cleanup; when the scene checks already failed, a cleanup failure is attached
       // as suppressed instead of masking the primary failure.
-      given Using.Releasable[String] = scene =>
+      final case class TemporaryScene(name: String)
+      given Using.Releasable[TemporaryScene] = scene =>
         val restored = session.request(request = SetCurrentProgramScene(sceneName = Field.Value(value = original)))
-        val removed  = session.request(request = RemoveScene(sceneName = Field.Value(value = scene)))
+        val removed  = session.request(request = RemoveScene(sceneName = Field.Value(value = scene.name)))
         assert(restored.isRight, s"Disposable scene restoration failed: $restored")
         assert(removed.isRight, s"Disposable scene removal failed: $removed")
-      Using.resource(temporary): _ =>
+      Using.resource(TemporaryScene(name = temporary)): _ =>
         val observed = session.withEvents(eventTypes = Set("CurrentProgramSceneChanged")): events =>
           val _ = session
             .request(request = SetCurrentProgramScene(sceneName = Field.Value(value = temporary)))

@@ -328,7 +328,7 @@ class PekkoTransportSuite extends FunSuite:
     assertEquals(result, Left(ObsError.Timeout(operation = "read")))
     result.left.foreach(error =>
       assert(
-        com.worxbend.obs.websocket.client.reconnect.ReconnectPolicy.retryable(error = error)
+        com.worxbend.obs.websocket.client.reconnect.ReconnectPolicy.isRetryable(error = error)
       )
     )
     assert(peer.aborted)

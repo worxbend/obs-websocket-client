@@ -6,7 +6,7 @@ import _root_.sttp.client4.ws.SyncWebSocket
 import _root_.sttp.model.Headers
 import _root_.sttp.monad.{IdentityMonad, MonadError}
 import _root_.sttp.shared.Identity
-import _root_.sttp.ws.{WebSocket, WebSocketClosed, WebSocketFrame}
+import _root_.sttp.ws.{WebSocket, WebSocketClosed, WebSocketException, WebSocketFrame}
 import java.io.IOException
 import java.util.concurrent.ExecutionException
 import munit.FunSuite
@@ -122,6 +122,13 @@ class SttpTransportSuite extends FunSuite:
       )
         .receive(),
       Left(ObsError.Transport(message = "WebSocket operation failed")),
+    )
+
+  test("backend send rejection is a redacted transport failure, not a thrown exception"):
+    val rejected = new WebSocketException("secret") {}
+    assertEquals(
+      transport(peer = new Peer(frames = Nil, failure = Some(rejected))).send(text = "{}"),
+      Left(ObsError.Transport(message = "WebSocket operation failed", closeCode = None)),
     )
 
   test("outgoing byte limit rejects before sending"):
@@ -329,7 +336,7 @@ class SttpTransportSuite extends FunSuite:
     val peer   = new SilentPeer
     val result = ox.timeout(2.seconds)(idleTransport(peer = peer, deadline = 40.millis).receive())
     assertEquals(result, Left(ObsError.Timeout(operation = "read")))
-    result.left.foreach(error => assert(ReconnectPolicy.retryable(error = error)))
+    result.left.foreach(error => assert(ReconnectPolicy.isRetryable(error = error)))
     assert(peer.aborted)
 
   test("traffic within the idle deadline receives normally"):

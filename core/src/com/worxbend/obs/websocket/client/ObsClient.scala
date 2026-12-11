@@ -5,7 +5,6 @@ import com.worxbend.obs.websocket.client.util.{Defect, TimedTake, Utf8}
 import ox.*
 import com.worxbend.obs.websocket.client.SessionActor.closeUninterruptibly
 import ox.channels.{Actor, ActorRef, BufferCapacity, Channel, ChannelClosed}
-import com.github.plokhotnyuk.jsoniter_scala.core.JsonWriterException
 import scala.util.control.NonFatal
 
 /** Scoped single-connection entry point: [[withTransport]] owns one OBS connection for exactly the callback's
@@ -69,7 +68,7 @@ object ObsClient:
             new ObsSession(metadata = initial, config = config, dependencies = dependencies, logic = logic, ids = ids)
           provisional.discoverVersion
             .flatMap: version =>
-              parseAvailableRequests(version = version).map: available =>
+              SessionWire.availableRequests(version = version).map: available =>
                 use(
                   new ObsSession(
                     metadata     = initial.copy(availableRequests = available),
@@ -114,10 +113,7 @@ object ObsClient:
 
   /** The only encode failure is an unpaired UTF-16 surrogate. The fixed message never echoes payload text. */
   private def encode(message: WireMessage): Either[ObsError, String] =
-    try Right(Protocol.encode(message = message))
-    catch
-      case _: JsonWriterException =>
-        Left(ObsError.InvalidRequest(path = "$", message = "String contains an unpaired UTF-16 surrogate"))
+    Protocol.encodeChecked(message = message).left.map(SessionWire.invalid)
 
   /** Feeds inbound frames to the session actor until the transport fails or the actor stops reading. */
   private def readerLoop(transport: ObsTransport, config: ObsConfig, logic: ActorRef[SessionLogic]): Unit =
@@ -147,17 +143,6 @@ object ObsClient:
             ObsError.InternalError(message = s"Transport $stage defect: ${Defect.describe(cause = cause)}")
           )
         )
-
-  private def parseAvailableRequests(version: JsonObject): Either[ObsError, Set[String]] =
-    version
-      .array(name = "availableRequests")
-      .left
-      .map(SessionWire.malformed)
-      .flatMap: values =>
-        values.foldLeft[Either[ObsError, Set[String]]](Right(Set.empty)):
-          case (acc, JsonValue.Str(value)) => acc.map(_ + value)
-          case (_, _)                      =>
-            Left(ObsError.MalformedPayload(path = "availableRequests", message = "Expected request names"))
 
   // An interrupted blocked receive leaves Identified buffered, and a receive that completed but lost the deadline race
   // is recovered by TimedTake. This last poll catches a value queued after the receive was interrupted.

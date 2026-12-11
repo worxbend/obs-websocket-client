@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = ("protocol", "core", "sttp", "okhttp", "zio", "fs2", "pekko", "examples", "server")
-# Integration coverage is collected separately per PLAN §23; any other directory with scoverage
+# Integration coverage is collected separately per docs/contributing.md#coverage; any other directory with scoverage
 # data under out/ means a production module escapes this gate.
 SEPARATE = ("integration",)
 

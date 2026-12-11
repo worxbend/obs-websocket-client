@@ -103,11 +103,11 @@ private[examples] object StudioObservation:
     options:    StudioMonitor.MonitorOptions,
     recoveries: Int,
   ): Either[ObsError, Unit] = supervised:
-    val recovering = recoveries > 0
-    val mailbox    = new Mailbox(options.pendingCapacity, recovery = recovering)
+    val mailbox    = new Mailbox(capacity = options.pendingCapacity, recovery = recoveries > 0)
+    val generation = new Generation(source = source, report = report, mailbox = mailbox, recoveries = recoveries)
     val terminal   = Channel.buffered[Next[Event]](2)
     val worker     = fork:
-      val result = work(source, report, mailbox, recoveries)
+      val result = generation.work()
       result.left.foreach(error => terminal.send(Next.Failed(error)))
       result
     forkDiscard:
@@ -131,49 +131,44 @@ private[examples] object StudioObservation:
         drain(read, mailbox)
       case end => end
 
-  private def work(source: Source, report: String => Unit, mailbox: Mailbox, recoveries: Int): Either[ObsError, Unit] =
-    val kind       = if recoveries > 0 then SnapshotKind.Recovery else SnapshotKind.Baseline
-    val recovering = kind == SnapshotKind.Recovery
-    if recovering then report(s"monitor event overflow: authoritative refresh (recovery $recoveries)")
-    source.snapshot(kind) match
-      case Left(error) if recovering => Left(error)
-      case initial                   =>
-        if recovering then mailbox.refreshed()
-        reportSnapshot(initial, report)
-        val result = reportUntilClosed(source, report, mailbox, authoritative = recovering)
-        if result.isRight then mailbox.goodbye.foreach(report)
-        result
+  /** One subscription generation: the scoped worker that reports its snapshots and drained batches. */
+  final private class Generation(source: Source, report: String => Unit, mailbox: Mailbox, recoveries: Int):
+    private val kind       = if recoveries > 0 then SnapshotKind.Recovery else SnapshotKind.Baseline
+    private val recovering = kind == SnapshotKind.Recovery
 
-  /** Report drained batches until the mailbox closes; the first failed authoritative read is terminal. */
-  @tailrec
-  private def reportUntilClosed(
-    source:        Source,
-    report:        String => Unit,
-    mailbox:       Mailbox,
-    authoritative: Boolean,
-  ): Either[ObsError, Unit] =
-    mailbox.take() match
-      case None        => Right(())
-      case Some(batch) =>
-        reportBatch(batch, source, report, authoritative) match
-          case Right(()) => reportUntilClosed(source, report, mailbox, authoritative)
-          case failed    => failed
+    def work(): Either[ObsError, Unit] =
+      if recovering then report(s"monitor event overflow: authoritative refresh (recovery $recoveries)")
+      source.snapshot(kind = kind) match
+        case Left(error) if recovering => Left(error)
+        case initial                   =>
+          if recovering then mailbox.refreshed()
+          reportSnapshot(snapshot = initial, report = report)
+          val result = reportUntilClosed()
+          if result.isRight then mailbox.goodbye.foreach(report)
+          result
 
-  private def reportBatch(
-    batch:         Pending,
-    source:        Source,
-    report:        String => Unit,
-    authoritative: Boolean,
-  ): Either[ObsError, Unit] =
-    if batch.coalesced > 0 then report(s"monitor coalesced ${batch.coalesced} pending state events")
-    if authoritative && (batch.events.nonEmpty || batch.healthRequested) then
-      // OBS has no event/snapshot revision boundary. After a gap, even an event still buffered in the new
-      // subscription may predate the refresh. Treat it only as invalidation, never fold/report it as current state.
-      source.snapshot(SnapshotKind.Recovery).map(_.foreach(report))
-    else
-      batch.events.foreach(event => StudioMonitor.describe(event).foreach(report))
-      if batch.healthRequested then reportSnapshot(source.snapshot(SnapshotKind.Transition), report)
-      Right(())
+    /** Report drained batches until the mailbox closes; the first failed authoritative read is terminal. */
+    @tailrec
+    private def reportUntilClosed(): Either[ObsError, Unit] =
+      mailbox.take() match
+        case None        => Right(())
+        case Some(batch) =>
+          reportBatch(batch = batch) match
+            case Right(()) => reportUntilClosed()
+            case failed    => failed
+
+    /** A recovering generation is authoritative: buffered events only invalidate, they never report as state. */
+    private def reportBatch(batch: Pending): Either[ObsError, Unit] =
+      if batch.coalesced > 0 then report(s"monitor coalesced ${batch.coalesced} pending state events")
+      if recovering && (batch.events.nonEmpty || batch.healthRequested) then
+        // OBS has no event/snapshot revision boundary. After a gap, even an event still buffered in the new
+        // subscription may predate the refresh. Treat it only as invalidation, never fold/report it as current state.
+        source.snapshot(kind = SnapshotKind.Recovery).map(_.foreach(report))
+      else
+        batch.events.foreach(event => StudioMonitor.describe(event).foreach(report))
+        if batch.healthRequested then
+          reportSnapshot(snapshot = source.snapshot(kind = SnapshotKind.Transition), report = report)
+        Right(())
 
   private def reportSnapshot(snapshot: Either[ObsError, Vector[String]], report: String => Unit): Unit = snapshot match
     case Right(lines) => lines.foreach(report)

@@ -85,7 +85,7 @@ object Reconnect:
     onNotice: ReconnectNotice => Unit,
     gap:      Option[ReconnectNotice.EventGap],
   ): Step[Nothing] =
-    if state.retries >= policy.maxRetries || !ReconnectPolicy.retryable(error = error) then
+    if state.retries >= policy.maxRetries || !ReconnectPolicy.isRetryable(error = error) then
       Step.Done(result = Left(error))
     else
       policy.delay(retry = state.retries, sample = timing.nextJitter()) match

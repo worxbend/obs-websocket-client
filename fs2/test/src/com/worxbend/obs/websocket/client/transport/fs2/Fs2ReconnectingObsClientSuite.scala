@@ -92,11 +92,20 @@ class Fs2ReconnectingObsClientSuite extends FunSuite:
     assert(System.nanoTime() - started < 6.seconds.toNanos)
 
   test("invalid config and invalid backend options are rejected before connecting"):
-    val invalid       = ObsConfig(uri = "http://invalid")
-    val clientOptions = JdkClientOptions()
-    assert(Fs2ReconnectingObsClient.run(config = invalid, policy = policy): (_, _) =>
+    val invalid             = ObsConfig(uri = "http://invalid")
+    val clientOptions       = JdkClientOptions()
+    val invalidConfigResult = Fs2ReconnectingObsClient.run(
+      config   = invalid,
+      policy   = policy,
+      onNotice = _ => fail("Invalid config must not connect"),
+    ): (_, _) =>
       ReconnectDecision.Complete(value = ())
-    .isLeft)
+    assertEquals(
+      invalidConfigResult,
+      Left(
+        ObsError.InvalidConfiguration(message = "Expected ws/wss URI with host, without credentials, query or fragment")
+      ),
+    )
     val invalidOptions = Fs2Options(writeTimeout = Duration.Zero)
     val result         = Fs2ReconnectingObsClient.run(
       config        = ObsConfig(),

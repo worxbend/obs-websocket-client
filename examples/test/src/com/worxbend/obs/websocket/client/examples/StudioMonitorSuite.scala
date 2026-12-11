@@ -1,6 +1,7 @@
 package com.worxbend.obs.websocket.client.examples
 
 import com.worxbend.obs.websocket.client.protocol.Protocol
+import com.worxbend.obs.websocket.client.protocol.enums.ObsOutputState
 import com.worxbend.obs.websocket.client.protocol.events.InputVolumeMeters
 import com.worxbend.obs.websocket.client.protocol.requests.GetStreamStatusResponse
 import com.worxbend.obs.websocket.client.transport.sttp.{LocalWebSocketPeer, SttpObsClient, SttpOptions}
@@ -32,6 +33,16 @@ class StudioMonitorSuite extends FunSuite:
       text   = s"""{"op":5,"d":{"eventType":"$eventType","eventIntent":$intent,"eventData":$data}}""",
     )
 
+  private val OutputsIntent = 64 // EventSubscription.Outputs
+
+  private def streamState(socket: Socket, active: Boolean, state: String): Unit =
+    sendEvent(
+      socket    = socket,
+      eventType = "StreamStateChanged",
+      intent    = OutputsIntent,
+      data      = s"""{"outputActive":$active,"outputState":"$state"}""",
+    )
+
   /** Answer one GetStreamStatus. The client's baseline snapshot arrives right after the subscription goes live, so
     * answering it first also proves to this peer that subsequent events will be delivered, not dropped.
     */
@@ -60,33 +71,18 @@ class StudioMonitorSuite extends FunSuite:
     val lines                       = mutable.Buffer.empty[String]
     def serve(socket: Socket): Unit =
       greet(socket                = socket)
-      streamStatus(socket, result = true, skipped = 0, total = 0) // baseline
-      sendEvent(
-        socket,
-        "StreamStateChanged",
-        64,
-        """{"outputActive":true,"outputState":"OBS_WEBSOCKET_OUTPUT_STARTED"}""",
-      )
-      sendEvent(
-        socket,
-        "StreamStateChanged",
-        64,
-        """{"outputActive":true,"outputState":"OBS_WEBSOCKET_OUTPUT_RECONNECTING"}""",
-      )
+      streamStatus(socket, result = true, skipped  = 0, total    = 0) // baseline
+      streamState(socket          = socket, active = true, state = ObsOutputState.OBS_WEBSOCKET_OUTPUT_STARTED.value)
+      streamState(socket = socket, active = true, state = ObsOutputState.OBS_WEBSOCKET_OUTPUT_RECONNECTING.value)
       streamStatus(socket, result = true, skipped = 30, total = 6000)
       sendEvent(
         socket,
         "RecordStateChanged",
-        64,
+        OutputsIntent,
         """{"outputActive":false,"outputState":"OBS_WEBSOCKET_OUTPUT_STOPPED","outputPath":"/videos/show.mkv"}""",
       )
-      sendEvent(
-        socket,
-        "StreamStateChanged",
-        64,
-        """{"outputActive":false,"outputState":"OBS_WEBSOCKET_OUTPUT_STOPPED"}""",
-      )
-      streamStatus(socket, result = true, skipped = 40, total = 1000)
+      streamState(socket          = socket, active = false, state = ObsOutputState.OBS_WEBSOCKET_OUTPUT_STOPPED.value)
+      streamStatus(socket, result = true, skipped  = 40, total    = 1000)
       sendEvent(socket, "ExitStarted", 1, """{}""")
       expectClose(socket = socket)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
@@ -111,12 +107,7 @@ class StudioMonitorSuite extends FunSuite:
     def serve(socket: Socket): Unit =
       greet(socket                = socket)
       streamStatus(socket, result = true, skipped = 0, total = 0) // baseline
-      sendEvent(
-        socket,
-        "StreamStateChanged",
-        64,
-        """{"outputActive":true,"outputState":"OBS_WEBSOCKET_OUTPUT_RECONNECTING"}""",
-      )
+      streamState(socket = socket, active = true, state = ObsOutputState.OBS_WEBSOCKET_OUTPUT_RECONNECTING.value)
       streamStatus(socket, result = false, skipped = 0, total = 0)
       sendEvent(socket, "ExitStarted", 1, """{}""")
       expectClose(socket = socket)
@@ -137,19 +128,9 @@ class StudioMonitorSuite extends FunSuite:
       // peer cannot observe when the subscription is live. Spaced repeats absorb that registration window:
       // early copies may be dropped, later ones are delivered, and each delivered event yields exactly one
       // event line plus one degraded-snapshot line.
-      sendEvent(
-        socket,
-        "StreamStateChanged",
-        64,
-        s"""{"outputActive":true,"outputState":"${StudioMonitor.StreamReconnectingState}"}""",
-      )
+      streamState(socket = socket, active = true, state = StudioMonitor.StreamReconnectingState)
       Thread.sleep(200)
-      sendEvent(
-        socket,
-        "StreamStateChanged",
-        64,
-        s"""{"outputActive":true,"outputState":"${StudioMonitor.StreamReconnectingState}"}""",
-      )
+      streamState(socket = socket, active = true, state = StudioMonitor.StreamReconnectingState)
       Thread.sleep(200)
       // A single ExitStarted suffices: the RECONNECTING repeats above already absorbed the registration
       // window, and the first delivered ExitStarted ends the monitor and tears down the connection.
@@ -196,13 +177,8 @@ class StudioMonitorSuite extends FunSuite:
     val lines                       = mutable.Buffer.empty[String]
     def serve(socket: Socket): Unit =
       greet(socket                = socket)
-      streamStatus(socket, result = true, skipped = 0, total = 0) // baseline
-      sendEvent(
-        socket,
-        "StreamStateChanged",
-        64,
-        """{"outputActive":true,"outputState":"OBS_WEBSOCKET_OUTPUT_STARTED"}""",
-      )
+      streamStatus(socket, result = true, skipped  = 0, total    = 0) // baseline
+      streamState(socket          = socket, active = true, state = ObsOutputState.OBS_WEBSOCKET_OUTPUT_STARTED.value)
       // Hold the socket open but silent past the read-idle deadline: only liveness detection can end the
       // monitor. Closing here would let TCP EOF (Transport 1006) win the race every time and mask a
       // readIdleTimeout regression behind an always-green either-error assertion.

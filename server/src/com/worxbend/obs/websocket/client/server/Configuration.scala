@@ -22,8 +22,6 @@ private[server] object Configuration:
     else normalized.obs.clientConfig.validate.left.map(_ => ConfigurationError.InvalidObsSettings).map(_ => normalized)
 
   /** Invalid startup configuration is terminal; diagnostics never render the source or secret values. */
-  def read: Configuration = read(source = ConfigSource.default)
-
   def read(source: ConfigSource): Configuration = load(source = source).fold(
     error => throw new IllegalArgumentException(s"Invalid server configuration: $error"),
     identity,

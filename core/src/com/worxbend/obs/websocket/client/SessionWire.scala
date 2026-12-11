@@ -16,6 +16,60 @@ private[client] object SessionWire:
     val RequestBatch: Int         = WebSocketOpCode.RequestBatch.value.toInt
     val RequestBatchResponse: Int = WebSocketOpCode.RequestBatchResponse.value.toInt
 
+  /** Correlation key of requests, batches and their responses. */
+  val RequestIdField: String = "requestId"
+
+  /** Request (op 6) envelope. */
+  def request(requestType: String, id: String, data: JsonObject): WireMessage =
+    WireMessage(
+      op   = Op.Request,
+      data = JsonObject(
+        fields = Map(
+          "requestType"  -> JsonValue.Str(value = requestType),
+          RequestIdField -> JsonValue.Str(value = id),
+          "requestData"  -> data,
+        )
+      ),
+    )
+
+  /** RequestBatch (op 8) envelope over already prepared batch entries. */
+  def requestBatch(
+    id:            String,
+    failurePolicy: BatchFailurePolicy,
+    execution:     BatchExecution,
+    entries:       Vector[JsonObject],
+  ): WireMessage =
+    WireMessage(
+      op   = Op.RequestBatch,
+      data = JsonObject(
+        fields = Map(
+          RequestIdField  -> JsonValue.Str(value = id),
+          "haltOnFailure" -> JsonValue.Bool(value = failurePolicy == BatchFailurePolicy.Halt),
+          "executionType" -> JsonValue.Num(value = BigDecimal(execution.wireValue)),
+          "requests"      -> JsonValue.Arr(value = entries),
+        )
+      ),
+    )
+
+  /** Reidentify (op 3) envelope carrying the new subscription mask. */
+  def reidentify(mask: EventSubscriptions): WireMessage =
+    WireMessage(
+      op   = Op.Reidentify,
+      data = JsonObject(fields = Map("eventSubscriptions" -> JsonValue.Num(value = BigDecimal(mask.value)))),
+    )
+
+  /** GetVersion `availableRequests`: every element must be a request name. */
+  def availableRequests(version: JsonObject): Either[ObsError, Set[String]] =
+    version
+      .array(name = "availableRequests")
+      .left
+      .map(malformed)
+      .flatMap: values =>
+        values.foldLeft[Either[ObsError, Set[String]]](Right(Set.empty)):
+          case (acc, JsonValue.Str(value)) => acc.map(_ + value)
+          case (_, _)                      =>
+            Left(ObsError.MalformedPayload(path = "availableRequests", message = "Expected request names"))
+
   /** A byte-limit rejection means the frame never reached the parser; keep it distinct from malformed input. */
   def malformed(error: ProtocolError): ObsError = error match
     case ProtocolError.SizeLimit => ObsError.MessageTooLarge(message = "Incoming message exceeds configured byte limit")

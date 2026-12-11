@@ -23,9 +23,9 @@ import sttp.client4.{GenericRequest, SttpClientException}
 class Fs2ObsClientSuite extends FunSuite:
   test("injected backend entrypoint rejects malformed URI as configuration"):
     val result = Fs2ObsClient.withBackend(
-      backend = HttpClientFs2Backend.stub[IO],
-      config  = ObsConfig(uri = "ws://localhost:invalid"),
-      () => fail("No connection acquired"),
+      backend         = HttpClientFs2Backend.stub[IO],
+      config          = ObsConfig(uri = "ws://localhost:invalid"),
+      abortConnection = () => fail("No connection acquired"),
     )(_ => ())
     assertEquals(
       result,
@@ -37,10 +37,10 @@ class Fs2ObsClientSuite extends FunSuite:
   test("injected backend entrypoint validates transport options"):
     assertEquals(
       Fs2ObsClient.withBackend(
-        backend = HttpClientFs2Backend.stub[IO],
-        config  = ObsConfig(),
-        () => fail("No connection acquired"),
-        options = Fs2Options(writeTimeout = Duration.Zero),
+        backend         = HttpClientFs2Backend.stub[IO],
+        config          = ObsConfig(),
+        abortConnection = () => fail("No connection acquired"),
+        options         = Fs2Options(writeTimeout = Duration.Zero),
       )(_ => ()),
       Left(ObsError.InvalidConfiguration(message = "Write deadline must be positive")),
     )
@@ -77,9 +77,9 @@ class Fs2ObsClientSuite extends FunSuite:
       for _ <- 1 to 2 do
         val result = LocalWebSocketPeer.run(server = reject): uri =>
           Fs2ObsClient.withBackend(
-            backend = backend,
-            config  = ObsConfig(uri = uri),
-            () => fail("No connection acquired"),
+            backend         = backend,
+            config          = ObsConfig(uri = uri),
+            abortConnection = () => fail("No connection acquired"),
           )(_ => ())
         assertEquals(result, Left(ObsError.Transport(message = "WebSocket upgrade rejected")))
 
@@ -209,7 +209,7 @@ class Fs2ObsClientSuite extends FunSuite:
     connectionTimeout: FiniteDuration,
   ): Either[ObsError, Unit] =
     Fs2ObsClient.withBackend(
-      backend = backend,
-      config  = ObsConfig(connectionTimeout = connectionTimeout),
-      () => fail("No connection acquired"),
+      backend         = backend,
+      config          = ObsConfig(connectionTimeout = connectionTimeout),
+      abortConnection = () => fail("No connection acquired"),
     )(_ => ())

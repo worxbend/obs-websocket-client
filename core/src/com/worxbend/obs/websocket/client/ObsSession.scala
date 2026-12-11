@@ -5,6 +5,7 @@ import com.worxbend.obs.websocket.client.SessionActor.{askOrClosed, closeUninter
 import ox.channels.{ActorRef, Channel}
 import ox.{sleep, timeoutOption, uninterruptible}
 import java.util.concurrent.atomic.AtomicLong
+import scala.concurrent.duration.FiniteDuration
 
 /** A live, identified connection to one OBS server. The session belongs to the `ObsClient.withTransport` callback and
   * is closed when that scope exits; do not leak it. All methods are thread-safe — calls serialize through the session
@@ -53,8 +54,11 @@ final class ObsSession private[client] (
     request: Request[A],
     options: RequestOptions = RequestOptions(),
   ): Either[ObsError, ResponseEnvelope[A]] =
-    PreparedRequest.from(request = request, available = metadata.availableRequests)
+    prepare(request = request)
       .flatMap(prepared => executePrepared(request = request, prepared = prepared, options = options))
+
+  private def prepare(request: Request[?]): Either[ObsError, PreparedRequest] =
+    PreparedRequest.from(request = request, available = metadata.availableRequests)
 
   private def executePrepared[A](
     request:  Request[A],
@@ -74,29 +78,30 @@ final class ObsSession private[client] (
       case _: RawRequest => Left(ReadinessPolicy.unsupportedRequest)
       case _             =>
         for
-          prepared <- PreparedRequest.from(request = request, available = metadata.availableRequests)
+          prepared <- prepare(request = request)
           _        <-
             if ReadinessPolicy.supportedRequests.contains(prepared.requestType) then Right(())
             else Left(ReadinessPolicy.unsupportedRequest)
           _      <- policy.validate
           budget <- options.deadline(default = config.requestTimeout)
-          result <- timeoutOption(budget)(
-                      retryReady(policy = policy)(run =
-                        executePrepared(
-                          request  = request,
-                          prepared = prepared,
-                          options  = options,
-                        ).flatMap(_.decoded)
-                      )
+          result <- retryReadyWithin(budget = budget, policy = policy, operation = prepared.requestType)(run =
+                      executePrepared(request = request, prepared = prepared, options = options).flatMap(_.decoded)
                     )
-                      .getOrElse(Left(ObsError.Timeout(operation = prepared.requestType)))
         yield result
 
   private[client] def discoverVersion: Either[ObsError, JsonObject] = config.readiness match
     case None         => rawRequest(requestType = "GetVersion")
     case Some(policy) =>
-      timeoutOption(config.requestTimeout)(retryReady(policy = policy)(run = rawRequest(requestType = "GetVersion")))
-        .getOrElse(Left(ObsError.Timeout(operation = "GetVersion")))
+      retryReadyWithin(budget = config.requestTimeout, policy = policy, operation = "GetVersion")(run =
+        rawRequest(requestType = "GetVersion")
+      )
+
+  /** Readiness retries under one total budget; exhausting the budget is a timeout of `operation`. */
+  private def retryReadyWithin[A](budget: FiniteDuration, policy: ReadinessPolicy, operation: String)(
+    run: => Either[ObsError, A]
+  ): Either[ObsError, A] =
+    val outcome = timeoutOption(budget)(retryReady(policy = policy)(run = run))
+    outcome.getOrElse(Left(ObsError.Timeout(operation = operation)))
 
   private def retryReady[A](policy: ReadinessPolicy)(run: => Either[ObsError, A]): Either[ObsError, A] =
     var result   = run
@@ -116,16 +121,7 @@ final class ObsSession private[client] (
     options:     RequestOptions = RequestOptions(),
   ): Either[ObsError, JsonObject] =
     exchanges.run(requestType = requestType, responseOpcode = SessionWire.Op.RequestResponse, options = options): id =>
-      WireMessage(
-        op   = SessionWire.Op.Request,
-        data = JsonObject(
-          fields = Map(
-            "requestType" -> JsonValue.Str(value = requestType),
-            "requestId"   -> JsonValue.Str(value = id),
-            "requestData" -> data,
-          )
-        ),
-      )
+      SessionWire.request(requestType = requestType, id = id, data = data)
 
   /** Queue a server subscription change. Success means queued; the uncorrelated Identified acknowledgement is validated
     * asynchronously while the session remains ready.
@@ -209,9 +205,7 @@ final class ObsSession private[client] (
       )
     else
       val prepared = requests.foldLeft[Either[ObsError, Vector[PreparedRequest]]](Right(Vector.empty))((acc, request) =>
-        acc.flatMap(values =>
-          PreparedRequest.from(request = request, available = metadata.availableRequests).map(values :+ _)
-        )
+        acc.flatMap(values => prepare(request = request).map(values :+ _))
       )
       prepared.flatMap: snapshots =>
         // Known admission rejection is unambiguous. Canceled admission acknowledgements can race queued work,
@@ -223,19 +217,11 @@ final class ObsSession private[client] (
             options          = options,
             postRegistration = ObsError.AmbiguousBatchOutcome(_),
           ): id =>
-            WireMessage(
-              op   = SessionWire.Op.RequestBatch,
-              data = JsonObject(
-                fields =
-                  Map(
-                    "requestId"     -> JsonValue.Str(value = id),
-                    "haltOnFailure" -> JsonValue.Bool(value = failurePolicy == BatchFailurePolicy.Halt),
-                    "executionType" -> JsonValue.Num(value = BigDecimal(execution.wireValue)),
-                    "requests"      -> JsonValue.Arr(
-                      value = snapshots.map(_.batchEntry)
-                    ),
-                  )
-              ),
+            SessionWire.requestBatch(
+              id            = id,
+              failurePolicy = failurePolicy,
+              execution     = execution,
+              entries       = snapshots.map(_.batchEntry),
             )
         response.flatMap(BatchWire.decode(_, requests = snapshots, policy = failurePolicy))
 

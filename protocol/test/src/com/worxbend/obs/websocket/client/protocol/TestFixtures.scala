@@ -26,3 +26,30 @@ private[protocol] object TestFixtures:
         case value: JsonObject => value
         case _                 => throw new IllegalStateException(s"Test resource $name holds a non-object element")
     case _ => throw new IllegalStateException(s"Test resource $name is not a JSON array")
+
+  /** The generated catalog fixtures: one object per request, response and event. */
+  lazy val catalog: Vector[JsonObject] = objects(name = "/catalog-fixtures.json")
+
+  /** Returns the catalog fixture of `kind` named `name`, failing the test when it is absent. */
+  def catalogFixture(kind: String, name: String)(using munit.Location): JsonObject =
+    catalog
+      .find(fixture => fixture.string(name = "kind").contains(kind) && fixture.string(name = "name").contains(name))
+      .getOrElse(munit.Assertions.fail(message = s"Missing catalog fixture $kind $name"))
+
+  /** Returns the field descriptors listed under a fixture's `fields` key. */
+  def fieldDescriptors(fixture: JsonObject)(using munit.Location): Vector[JsonObject] =
+    fixture.array(name = "fields").orFail.map:
+      case descriptor: JsonObject => descriptor
+      case other                  => munit.Assertions.fail(message = s"Field descriptor is not an object: $other")
+
+  /** Returns the names of the fixture fields marked optional. */
+  def optionalFieldNames(fixture: JsonObject)(using munit.Location): Set[String] =
+    fieldDescriptors(fixture = fixture)
+      .filter(_.boolean(name = "optional").orFail)
+      .map(_.string(name = "name").orFail)
+      .toSet
+
+  extension [A](result: Either[ProtocolError, A])
+    /** Returns the decoded value, or fails the test with the error path and message. */
+    def orFail(using munit.Location): A =
+      result.fold(error => munit.Assertions.fail(message = s"${error.path}: ${error.message}"), identity)
