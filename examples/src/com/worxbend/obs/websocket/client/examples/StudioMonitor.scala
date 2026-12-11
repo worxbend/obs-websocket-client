@@ -127,10 +127,13 @@ object StudioMonitor:
 
   /** Execute the CLI without terminating its process, so embedders and tests can inspect the status. */
   private[examples] def execute(args: Array[String], environment: Map[String, String]): Int =
-    run(config = configuration(args = args, environment = environment), report = println) match
+    run(
+      config = configuration(args = args, environment = environment),
+      report = line => println(CliConfiguration.printable(text = line)),
+    ) match
       case Right(())   => 0
       case Left(error) =>
-        Console.err.println(s"OBS monitor failed: $error")
+        Console.err.println(CliConfiguration.printable(text = s"OBS monitor failed: $error"))
         1
 
   def main(args: Array[String]): Unit =

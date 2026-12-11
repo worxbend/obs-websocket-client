@@ -70,17 +70,20 @@ class Fs2ReconnectingObsClientSuite extends FunSuite:
       val headers = LocalWebSocketPeer.rejectUpgrade(socket = socket, status = "503 Service Unavailable")
       assert(headers.toLowerCase.contains("upgrade: websocket"))
       val _ = attempts.incrementAndGet()
-    val started = System.nanoTime()
-    val result  = LocalWebSocketPeer.runAll(scripts = List(reject, reject)): uri =>
+    val connectionTimeout = 1.second
+    val started           = System.nanoTime()
+    val result            = LocalWebSocketPeer.runAll(scripts = List(reject, reject)): uri =>
       Fs2ReconnectingObsClient.run(
-        config        = ObsConfig(uri = uri, connectionTimeout = 1.second),
+        config        = ObsConfig(uri = uri, connectionTimeout = connectionTimeout),
         policy        = oneRetry,
         clientOptions = JdkClientOptions(),
       ): (_, _) =>
         fail("Rejected upgrades must not reach the session callback")
     assertEquals(result, Left(ObsError.Transport(message = "WebSocket upgrade rejected")))
     assertEquals(attempts.get(), 2)
-    assert(System.nanoTime() - started < 6.seconds.toNanos)
+    val budget  = connectionTimeout * 2 + 4.seconds // two attempts plus CI slack
+    val elapsed = (System.nanoTime() - started).nanos
+    assert(elapsed < budget, s"two rejected attempts took $elapsed, expected < $budget")
 
   test("invalid config and invalid backend options are rejected before connecting"):
     val invalid             = ObsConfig(uri = "http://invalid")

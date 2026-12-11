@@ -12,11 +12,14 @@ import scala.util.control.NonFatal
   * allocation that an interrupt raced.
   */
 private[fs2] object Fs2Dispatcher:
-  /** `unsafeRunSync` is `unsafeRunTimed(...).get`. On `InterruptedException` that path cancels without waiting, returns
-    * `None`, and the `.get` becomes `NoSuchElementException` with the interrupt flag cleared. A tuple already queued
-    * is not dequeued, and cancelling the completed fiber does not run `Resource.allocated`'s release.
+  /** Allocates a parallel dispatcher whose release is registered in the enclosing scope. If the wait is interrupted, a
+    * dispatcher published by the racing allocation is released, cancellation is awaited, and the
+    * `InterruptedException` is rethrown with the interrupt flag restored (release failures are suppressed onto it).
     */
   def allocate()(using ResourceScope): Dispatcher[IO] =
+    // Not unsafeRunSync: it is `unsafeRunTimed(...).get`. On InterruptedException that path cancels without waiting,
+    // returns None, and the .get becomes NoSuchElementException with the interrupt flag cleared. A tuple already
+    // queued is not dequeued, and cancelling the completed fiber does not run Resource.allocated's release.
     val (future, cancel) = Dispatcher.parallel[IO].allocated.unsafeToFutureCancelable()
     val taken            =
       try Fs2Runner.park(future = future)
@@ -28,7 +31,7 @@ private[fs2] object Fs2Dispatcher:
           throw interrupted
     val (dispatcher, releaseDispatcher) = Fs2Runner.unwrap(outcome = taken)
     // Register only a release that was actually taken, before backend construction can fail. unsafeRunSync is safe
-    // here: Ox runs scope finalizers uninterruptibly, so the interrupt hazard described above cannot occur.
+    // here: Ox runs scope finalizers uninterruptibly, so the interrupt hazard described in allocate cannot occur.
     useInScope(dispatcher)(_ => releaseDispatcher.unsafeRunSync())
 
   /** Cancel does not release a tuple that was already published. Run a taken release; otherwise wait until

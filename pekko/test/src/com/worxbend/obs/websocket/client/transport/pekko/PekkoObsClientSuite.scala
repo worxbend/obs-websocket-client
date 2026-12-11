@@ -7,6 +7,7 @@ import munit.FunSuite
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 import sttp.client4.pekkohttp.PekkoHttpBackend
+import sttp.model.Uri.UriContext
 
 /** Pekko-specific client cases; the cross-backend wire contract lives in [[PekkoContractSuite]]. */
 class PekkoObsClientSuite extends FunSuite:
@@ -67,7 +68,7 @@ class PekkoObsClientSuite extends FunSuite:
       PekkoObsClient.websocketUri(config = ObsConfig(uri = "ws://localhost:invalid")),
       Left(ObsError.InvalidConfiguration(message = "Invalid WebSocket URI")),
     )
-    assert(PekkoObsClient.websocketUri(config = ObsConfig()).isRight)
+    assertEquals(PekkoObsClient.websocketUri(config = ObsConfig()), Right(uri"ws://localhost:4455"))
 
   test("invalid options build no actor system"):
     val before = OwnedActorSystem.newName()

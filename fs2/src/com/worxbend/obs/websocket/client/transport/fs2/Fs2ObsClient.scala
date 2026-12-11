@@ -83,15 +83,15 @@ object Fs2ObsClient:
     use: ObsSession => A
   ): Either[ObsError, A] =
     for
-      valid            <- config.validate
-      transportOptions <- options.validate
-      uri              <- websocketUri(config = valid)
-      result           <- connectValidated(
+      valid        <- config.validate
+      validOptions <- options.validate
+      uri          <- websocketUri(config = valid)
+      result       <- connectValidated(
                   backend         = backend,
                   config          = valid,
                   uri             = uri,
                   abortConnection = abortConnection,
-                  options         = transportOptions,
+                  options         = validOptions,
                 )(
                   use = use
                 )
@@ -132,12 +132,12 @@ object Fs2ObsClient:
     abortConnection: () => Unit,
     options:         Fs2Options,
   )(using ResourceScope): Either[ObsError, Fs2Transport] =
-    // The JDK client underneath the fs2 backend does not cancel buildAsync when its waiter is interrupted. Shield
-    // acquisition until the backend deadline, and register cleanup before unmasking.
+    // The JDK client under the fs2 backend does not cancel buildAsync when its waiter is interrupted. Shield
+    // acquisition until it finishes and register cleanup inside it, so a result published after connectionTimeout is
+    // still released by the outer scope.
     ShieldedAcquisition.within(timeout = config.connectionTimeout):
       upgrade(backend = backend, uri = uri, config = config, options = options).map: socket =>
-        // Registration happens inside acquisition, before the timeout can discard
-        // its result. The outer resource scope outlives both acquisition and use.
+        // The outer resource scope outlives both acquisition and use.
         useInScope(
           new Fs2Transport(
             socket          = socket,

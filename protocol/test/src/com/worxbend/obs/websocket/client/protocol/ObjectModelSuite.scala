@@ -1,7 +1,7 @@
 package com.worxbend.obs.websocket.client.protocol
 
 import com.worxbend.obs.websocket.client.protocol.models.*
-import com.worxbend.obs.websocket.client.protocol.TestFixtures.orFail
+import com.worxbend.obs.websocket.client.protocol.TestFixtures.{failure, orFail}
 import munit.FunSuite
 
 class ObjectModelSuite extends FunSuite:
@@ -26,52 +26,7 @@ class ObjectModelSuite extends FunSuite:
   test("every model fixture has a codec under test"):
     assertEquals(codecs.map(_._1).toSet, fixtures.fields.keySet)
 
-  codecs.foreach: (name, existentialCodec) =>
-    val codec   = existentialCodec.asInstanceOf[ValueCodec[ObjectModel]]
-    val fixture = fixtures.obj(name = name).orFail
-    val valid   = fixture.obj(name = "valid").orFail
-    val fields  = TestFixtures.fieldDescriptors(fixture = fixture)
-    test(s"$name view validates fields and preserves the complete future payload"):
-      val extended = valid.copy(fields = valid.fields.updated("futureSetting", JsonValue.Str(value = "preserved")))
-      val model    = codec.decode(value = extended, path = "payload").orFail
-      assertEquals(model.raw, extended)
-      assertEquals(model.toJson, extended)
-      assertEquals(codec.encode(value = model), extended)
-      fields.foreach: field =>
-        val getter = model.getClass.getMethod(field.string(name = "name").orFail)
-        assert(getter.invoke(model) != null)
-      assertEquals(
-        codec.decode(value = JsonValue.Bool(value = false), path = "payload"),
-        Left(ProtocolError(path = "payload", message = "Expected object")),
-      )
-    fields.foreach: field =>
-      val key      = field.string(name = "name").orFail
-      val optional = field.boolean(name = "optional").orFail
-      test(s"$name.$key missing field compatibility"):
-        val decoded = codec.decode(value = valid.copy(fields = valid.fields - key), path = "payload")
-        assertEquals(decoded.isRight, optional)
-        if optional then
-          assertEquals(decoded.orFail.getClass.getMethod(key).invoke(decoded.orFail), Field.Missing)
-        else assertEquals(decoded.swap.toOption.get.path, s"payload.$key")
-      test(s"$name.$key explicit null"):
-        val decoded =
-          codec.decode(value = valid.copy(fields = valid.fields.updated(key, JsonValue.Null)), path = "payload")
-        assertEquals(decoded.isRight, optional || field.boolean(name = "any").orFail)
-        decoded match
-          case Right(model) =>
-            assertEquals(model.raw.fields(key), JsonValue.Null)
-            if optional then assertEquals(model.getClass.getMethod(key).invoke(model), Field.Null)
-          case Left(error) =>
-            val path = s"payload.$key"
-            assert(error.path == path || error.path.startsWith(s"$path.") || error.path.startsWith(s"$path["), error)
-      if !field.boolean(name = "any").orFail then
-        test(s"$name.$key malformed value is never treated as absent"):
-          val wrong = JsonValue.Arr(value = Vector(JsonValue.Str(value = "wrong")))
-          val error = codec
-            .decode(value = valid.copy(fields = valid.fields.updated(key, wrong)), path = "payload")
-            .swap
-            .getOrElse(fail(message = s"Malformed $key was accepted"))
-          assert(error.path == s"payload.$key" || error.path.startsWith(s"payload.$key["), error)
+  codecs.foreach((name, codec) => modelTests(name = name, codec = codec))
 
   test("every view has value equality and hashing based on raw"):
     codecs.foreach: (name, codec) =>
@@ -98,7 +53,7 @@ class ObjectModelSuite extends FunSuite:
     val decoded   = ValueCodec
       .array(element = SceneItem.codec)
       .decode(value = JsonValue.Arr(value = Vector(item, malformed)), path = "sceneItems")
-    assertEquals(decoded.swap.toOption.get.path, "sceneItems[1].sceneItemTransform.alignment")
+    assertEquals(decoded.failure.path, "sceneItems[1].sceneItemTransform.alignment")
 
   test("synthetic pre-UUID and current scene payloads decode without claiming live compatibility"):
     val old = JsonObject(fields =
@@ -248,3 +203,50 @@ class ObjectModelSuite extends FunSuite:
       assert(!request.requestData.fields.contains("inputUuid"))
     assertEquals(input.mute.inputMuted, true)
     assertEquals(input.unmute.inputMuted, false)
+
+  /** Registers the decode, missing, null and malformed-field tests for one model codec. */
+  private def modelTests[A <: ObjectModel](name: String, codec: ValueCodec[A]): Unit =
+    val fixture = fixtures.obj(name = name).orFail
+    val valid   = fixture.obj(name = "valid").orFail
+    val fields  = TestFixtures.fieldDescriptors(fixture = fixture)
+    test(s"$name view validates fields and preserves the complete future payload"):
+      val extended = valid.copy(fields = valid.fields.updated("futureSetting", JsonValue.Str(value = "preserved")))
+      val model    = codec.decode(value = extended, path = "payload").orFail
+      assertEquals(model.raw, extended)
+      assertEquals(model.toJson, extended)
+      assertEquals(codec.encode(value = model), extended)
+      fields.foreach: field =>
+        val getter = model.getClass.getMethod(field.string(name = "name").orFail)
+        assert(getter.invoke(model) != null)
+      assertEquals(
+        codec.decode(value = JsonValue.Bool(value = false), path = "payload"),
+        Left(ProtocolError(path = "payload", message = "Expected object")),
+      )
+    fields.foreach: field =>
+      val key      = field.string(name = "name").orFail
+      val optional = field.boolean(name = "optional").orFail
+      test(s"$name.$key missing field compatibility"):
+        val decoded = codec.decode(value = valid.copy(fields = valid.fields - key), path = "payload")
+        assertEquals(decoded.isRight, optional)
+        if optional then
+          assertEquals(decoded.orFail.getClass.getMethod(key).invoke(decoded.orFail), Field.Missing)
+        else assertEquals(decoded.failure.path, s"payload.$key")
+      test(s"$name.$key explicit null"):
+        val decoded =
+          codec.decode(value = valid.copy(fields = valid.fields.updated(key, JsonValue.Null)), path = "payload")
+        assertEquals(decoded.isRight, optional || field.boolean(name = "any").orFail)
+        decoded match
+          case Right(model) =>
+            assertEquals(model.raw.fields(key), JsonValue.Null)
+            if optional then assertEquals(model.getClass.getMethod(key).invoke(model), Field.Null)
+          case Left(error) =>
+            val path = s"payload.$key"
+            assert(error.path == path || error.path.startsWith(s"$path.") || error.path.startsWith(s"$path["), error)
+      if !field.boolean(name = "any").orFail then
+        test(s"$name.$key malformed value is never treated as absent"):
+          val wrong = JsonValue.Arr(value = Vector(JsonValue.Str(value = "wrong")))
+          val error = codec
+            .decode(value = valid.copy(fields = valid.fields.updated(key, wrong)), path = "payload")
+            .swap
+            .getOrElse(fail(message = s"Malformed $key was accepted"))
+          assert(error.path == s"payload.$key" || error.path.startsWith(s"payload.$key["), error)

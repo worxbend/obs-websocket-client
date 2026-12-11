@@ -17,6 +17,9 @@ import sttp.ws.{WebSocket, WebSocketClosed, WebSocketFrame}
 class PekkoTransportSuite extends FunSuite:
   private val incomingSizeLimitMessage: String = "Incoming message exceeds configured byte limit"
   private val closedWebSocketMessage: String   = "WebSocket closed"
+  private val ioFailedMessage: String          = "WebSocket I/O failed"
+  private val outgoingSizeLimitMessage: String = "Outgoing message exceeds configured byte limit"
+  private val tooLarge                         = Left(ObsError.MessageTooLarge(message = incomingSizeLimitMessage))
 
   /** Shared always-open socket plumbing for the hand-written backend doubles below. */
   abstract private class StubSocket extends WebSocket[Future]:
@@ -43,6 +46,10 @@ class PekkoTransportSuite extends FunSuite:
   private def transport(peer: Peer, limit: Int = 1024, abort: () => Unit = () => ()): PekkoTransport =
     new PekkoTransport(socket = peer, maxMessageBytes = limit, shutdownTimeout = 1.second, abortConnection = abort)
 
+  /** Receives one whole text frame through a transport bounded by `limit` bytes. */
+  private def receiveWhole(text: String, limit: Int): Either[ObsError, String] =
+    transport(peer = new Peer(frames = List(WebSocketFrame.text(text))), limit = limit).receive()
+
   test("fragmented text is reassembled across ping and pong control frames"):
     val ping = Array[Byte](1, 2, 3)
     val peer = new Peer(
@@ -56,28 +63,24 @@ class PekkoTransportSuite extends FunSuite:
     assertEquals(transport(peer = peer).receive(), Right("{}"))
     assertEquals(peer.sent, List(WebSocketFrame.Pong(ping)))
 
-  test("incoming limit counts UTF-8 bytes across fragments"):
-    val peer = new Peer(frames = List(WebSocketFrame.Text("é", false, None), WebSocketFrame.text("é")))
-    assertEquals(
-      transport(peer = peer, limit = 3).receive(),
-      Left(ObsError.MessageTooLarge(message = incomingSizeLimitMessage)),
-    )
-
-  test("incoming limit breach aborts the connection"):
+  test("incoming limit counts UTF-8 bytes across fragments and aborts on breach"):
     val aborted = new AtomicBoolean(false)
     val peer    = new Peer(frames = List(WebSocketFrame.Text("é", false, None), WebSocketFrame.text("é")))
     val socket  = transport(peer = peer, limit = 3, abort = () => aborted.set(true))
-    assertEquals(socket.receive(), Left(ObsError.MessageTooLarge(message = incomingSizeLimitMessage)))
+    assertEquals(socket.receive(), tooLarge)
     assert(aborted.get())
 
   test("exact byte limit is accepted"):
-    assertEquals(transport(peer = new Peer(frames = List(WebSocketFrame.text("é"))), limit = 2).receive(), Right("é"))
+    assertEquals(receiveWhole(text = "é", limit = 2), Right("é"))
 
   test("binary frames fail explicitly"):
+    val aborted = new AtomicBoolean(false)
+    val peer    = new Peer(frames = List(WebSocketFrame.binary(Array[Byte](1))))
     assertEquals(
-      transport(peer = new Peer(frames = List(WebSocketFrame.binary(Array[Byte](1))))).receive(),
+      transport(peer = peer, abort = () => aborted.set(true)).receive(),
       Left(ObsError.UnsupportedMessage(message = "Binary messages are unsupported; use OBS JSON encoding")),
     )
+    assert(aborted.get(), "a binary frame must destroy the connection")
 
   test("close frame preserves status without reflecting peer-controlled text"):
     assertEquals(
@@ -115,6 +118,20 @@ class PekkoTransportSuite extends FunSuite:
       Left(ObsError.Transport(message = closedWebSocketMessage, closeCode = None)),
     )
 
+  test("send after the outbound queue closed preserves the wrapped close status"):
+    val closed = WebSocketClosed(Some(WebSocketFrame.Close(4011, "secret")))
+    val peer   = new Peer(frames = Nil, failure = Some(new IllegalStateException(closed)))
+    assertEquals(
+      transport(peer = peer).send(text = "{}"),
+      Left(ObsError.Transport(message = closedWebSocketMessage, closeCode = Some(4011))),
+    )
+
+  test("an IllegalStateException without a WebSocketClosed cause propagates instead of mapping to closed"):
+    val bug    = new IllegalStateException("bug")
+    val thrown =
+      intercept[IllegalStateException](transport(peer = new Peer(frames = Nil, failure = Some(bug))).send(text = "{}"))
+    assert(thrown eq bug, s"the unmatched failure must propagate unchanged, got $thrown")
+
   test("send racing outbound queue teardown maps to the closed transport error"):
     val peer = new Peer(frames = Nil, failure = Some(new StreamDetachedException()))
     assertEquals(
@@ -125,21 +142,21 @@ class PekkoTransportSuite extends FunSuite:
   test("I/O exception diagnostics are redacted"):
     assertEquals(
       transport(peer = new Peer(frames = Nil, failure = Some(new IOException("secret")))).receive(),
-      Left(ObsError.Transport(message = "WebSocket I/O failed")),
+      Left(ObsError.Transport(message = ioFailedMessage)),
     )
 
   test("a Pekko TCP stream failure maps to the retryable I/O error"):
     val reset = new StreamTcpException("The connection closed with error: Connection reset by peer")
     assertEquals(
       transport(peer = new Peer(frames = Nil, failure = Some(reset))).receive(),
-      Left(ObsError.Transport(message = "WebSocket I/O failed")),
+      Left(ObsError.Transport(message = ioFailedMessage)),
     )
 
   test("outgoing byte limit rejects before sending"):
     val peer = new Peer(frames = Nil)
     assertEquals(
       transport(peer = peer, limit = 1).send(text = "é"),
-      Left(ObsError.MessageTooLarge(message = "Outgoing message exceeds configured byte limit")),
+      Left(ObsError.MessageTooLarge(message = outgoingSizeLimitMessage)),
     )
     assertEquals(peer.sent, Nil)
 
@@ -213,31 +230,16 @@ class PekkoTransportSuite extends FunSuite:
 
   test("unpaired surrogates count three bytes like the U+FFFD an encoder emits"):
     val lone = "a\uD800"
-    assertEquals(transport(peer = new Peer(frames = List(WebSocketFrame.text(lone))), limit = 4).receive(), Right(lone))
-    assertEquals(
-      transport(peer = new Peer(frames = List(WebSocketFrame.text(lone))), limit = 3).receive(),
-      Left(ObsError.MessageTooLarge(message = incomingSizeLimitMessage)),
-    )
+    assertEquals(receiveWhole(text = lone, limit = 4), Right(lone))
+    assertEquals(receiveWhole(text = lone, limit = 3), tooLarge)
 
   test("multi-byte characters at the exact limit pass while one byte over fails"):
     val threeBytes = "€"            // U+20AC
     val fourBytes  = "\uD83D\uDE00" // U+1F600, a surrogate pair
-    assertEquals(
-      transport(peer = new Peer(frames = List(WebSocketFrame.text(threeBytes))), limit = 3).receive(),
-      Right(threeBytes),
-    )
-    assertEquals(
-      transport(peer = new Peer(frames = List(WebSocketFrame.text(threeBytes))), limit = 2).receive(),
-      Left(ObsError.MessageTooLarge(message = incomingSizeLimitMessage)),
-    )
-    assertEquals(
-      transport(peer = new Peer(frames = List(WebSocketFrame.text(fourBytes))), limit = 4).receive(),
-      Right(fourBytes),
-    )
-    assertEquals(
-      transport(peer = new Peer(frames = List(WebSocketFrame.text(fourBytes))), limit = 3).receive(),
-      Left(ObsError.MessageTooLarge(message = incomingSizeLimitMessage)),
-    )
+    assertEquals(receiveWhole(text = threeBytes, limit = 3), Right(threeBytes))
+    assertEquals(receiveWhole(text = threeBytes, limit = 2), tooLarge)
+    assertEquals(receiveWhole(text = fourBytes, limit = 4), Right(fourBytes))
+    assertEquals(receiveWhole(text = fourBytes, limit = 3), tooLarge)
 
   test("outgoing byte limit accepts multi-byte text exactly at the limit"):
     val peer = new Peer(frames = Nil)
@@ -245,7 +247,7 @@ class PekkoTransportSuite extends FunSuite:
     assertEquals(peer.sent, List(WebSocketFrame.text("é")))
     assertEquals(
       transport(peer = new Peer(frames = Nil), limit = 2).send(text = "€"),
-      Left(ObsError.MessageTooLarge(message = "Outgoing message exceeds configured byte limit")),
+      Left(ObsError.MessageTooLarge(message = outgoingSizeLimitMessage)),
     )
 
   /** Models a foreign backend whose write ignores interruption but unblocks when its socket is aborted. The foreign
@@ -304,7 +306,8 @@ class PekkoTransportSuite extends FunSuite:
       ox.supervised:
         val sending = ox.forkCancellable(blockedTransport(peer = peer).send(text = "{}"))
         peer.awaitWrite()
-        val _ = sending.cancel()
+        val outcome = sending.cancel()
+        assert(outcome.left.exists(_.isInstanceOf[InterruptedException]), s"interruption must propagate, got $outcome")
         assert(peer.finished.await(10, TimeUnit.SECONDS))
 
   /** Models a foreign backend whose read blocks indefinitely until its socket is aborted. */
@@ -376,7 +379,7 @@ class PekkoTransportSuite extends FunSuite:
         val receiving = ox.fork(transport.receive())
         peer.awaitRead()
         transport.close()
-        assertEquals(receiving.join(), Left(ObsError.Transport(message = "WebSocket I/O failed")))
+        assertEquals(receiving.join(), Left(ObsError.Transport(message = ioFailedMessage)))
     assert(peer.aborted)
 
   test("caller interruption aborts a receive waiting inside the idle deadline"):
@@ -386,7 +389,8 @@ class PekkoTransportSuite extends FunSuite:
       ox.supervised:
         val receiving = ox.forkCancellable(transport.receive())
         peer.awaitRead()
-        val _ = receiving.cancel()
+        val outcome = receiving.cancel()
+        assert(outcome.left.exists(_.isInstanceOf[InterruptedException]), s"interruption must propagate, got $outcome")
     assert(peer.aborted)
 
   /** Models a backend operation that fails with an unmapped exception type once the abort lands. */
@@ -422,4 +426,4 @@ class PekkoTransportSuite extends FunSuite:
     assert(!sending.isAlive, "The guarded send must finish promptly")
     val sent = result.poll(5, TimeUnit.SECONDS)
     assert(sent != null, "The send must produce a result instead of dying with the foreign exception")
-    assertEquals(sent, Left(ObsError.Transport(message = "WebSocket closed", closeCode = None)))
+    assertEquals(sent, Left(ObsError.Transport(message = closedWebSocketMessage, closeCode = None)))

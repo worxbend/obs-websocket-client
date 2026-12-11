@@ -1,6 +1,9 @@
 package com.worxbend.obs.websocket.client.protocol
 
 import com.github.plokhotnyuk.jsoniter_scala.core.*
+import java.math.MathContext
+import java.nio.charset.StandardCharsets.UTF_8
+import scala.collection.mutable
 
 /** Lossless JSON values. Numbers deliberately retain decimal precision. */
 sealed trait JsonValue
@@ -52,7 +55,7 @@ object JsonValue:
         case _   =>
           in.rollbackToken()
           // UNLIMITED keeps every digit (no rounding); the limits reject oversized numbers.
-          Num(value = in.readBigDecimal(null, java.math.MathContext.UNLIMITED, ScaleLimit, DigitsLimit))
+          Num(value = in.readBigDecimal(null, MathContext.UNLIMITED, ScaleLimit, DigitsLimit))
 
     /** Reads fields after the opening token, rejecting duplicates before decoding their values. */
     private def readObject(in: JsonReader, depth: Int): JsonObject =
@@ -61,7 +64,7 @@ object JsonValue:
         in.rollbackToken()
         // Duplicate detection shares one mutable set: HashSet.add hashes once per key and
         // allocates nothing per key, unlike rebuilding an immutable Set per entry.
-        val keys = scala.collection.mutable.HashSet.empty[String]
+        val keys = mutable.HashSet.empty[String]
         var more = true
         while more do
           val key = in.readKeyAsString()
@@ -118,7 +121,7 @@ object JsonValue:
     // The UTF-8 byte count subsumes the char count: every char encodes to at least one byte.
     if maxBytes < 1 || text.length > maxBytes then Left(ProtocolError.SizeLimit)
     else
-      val bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+      val bytes = text.getBytes(UTF_8)
       if bytes.length > maxBytes then Left(ProtocolError.SizeLimit)
       else
         try Right(readFromArray[JsonValue](buf = bytes, config = readerConfig(maxBytes = maxBytes)))

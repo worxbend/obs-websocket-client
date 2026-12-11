@@ -15,6 +15,8 @@ import sttp.ws.{WebSocket, WebSocketClosed, WebSocketFrame}
 class Fs2TransportSuite extends FunSuite:
   private val incomingSizeLimitMessage: String   = "Incoming message exceeds configured byte limit"
   private val closedWebSocketMessage: String     = "WebSocket closed"
+  private val ioFailedMessage: String            = "WebSocket I/O failed"
+  private val outgoingSizeLimitMessage: String   = "Outgoing message exceeds configured byte limit"
   private val tooLarge: Either[ObsError, String] = Left(ObsError.MessageTooLarge(message = incomingSizeLimitMessage))
 
   /** Shared scaffolding for the scripted peers: an always-open socket that replays `frames` in order. */
@@ -117,7 +119,7 @@ class Fs2TransportSuite extends FunSuite:
   test("I/O exception diagnostics are redacted"):
     assertEquals(
       transport(peer = new Peer(frames = Nil, failure = Some(new IOException("secret")))).receive(),
-      Left(ObsError.Transport(message = "WebSocket I/O failed")),
+      Left(ObsError.Transport(message = ioFailedMessage)),
     )
 
   test("an unmapped backend failure before any abort propagates as the original defect"):
@@ -130,7 +132,7 @@ class Fs2TransportSuite extends FunSuite:
     val peer = new Peer(frames = Nil)
     assertEquals(
       transport(peer = peer, limit = 1).send(text = "é"),
-      Left(ObsError.MessageTooLarge(message = "Outgoing message exceeds configured byte limit")),
+      Left(ObsError.MessageTooLarge(message = outgoingSizeLimitMessage)),
     )
     assertEquals(peer.sent, Nil)
 
@@ -186,19 +188,21 @@ class Fs2TransportSuite extends FunSuite:
     assertEquals(peer.sent, List(WebSocketFrame.text("é")))
     assertEquals(
       transport(peer = new Peer(frames = Nil), limit = 2).send(text = "€"),
-      Left(ObsError.MessageTooLarge(message = "Outgoing message exceeds configured byte limit")),
+      Left(ObsError.MessageTooLarge(message = outgoingSizeLimitMessage)),
     )
 
   /** A backend operation that signals it has started, then blocks uninterruptibly until the socket is aborted. */
   final private class Gate:
-    private val started  = new CountDownLatch(1)
-    private val released = new Semaphore(0)
-    def enter(): Unit    =
+    /** open() releases this many blocked operations; Int.MaxValue would overflow on a second open(). */
+    private val MaxBlockedOperations = 10
+    private val started              = new CountDownLatch(1)
+    private val released             = new Semaphore(0)
+    def enter(): Unit                =
       started.countDown()
       released.acquireUninterruptibly()
     def awaitEntered(what: String): Unit =
       assert(started.await(5, TimeUnit.SECONDS), s"backend $what must start")
-    def open(): Unit = released.release(10)
+    def open(): Unit = released.release(MaxBlockedOperations)
 
   /** Models a foreign backend whose write ignores interruption but unblocks when its socket is aborted. The foreign
     * write runs on a cats-effect worker thread, which scope joins cannot await, so completion is signalled through a latch.
@@ -302,7 +306,7 @@ class Fs2TransportSuite extends FunSuite:
         val receiving = ox.fork(idle.receive())
         peer.awaitRead()
         idle.close()
-        assertEquals(receiving.join(), Left(ObsError.Transport(message = "WebSocket I/O failed")))
+        assertEquals(receiving.join(), Left(ObsError.Transport(message = ioFailedMessage)))
     assert(peer.aborted)
 
   test("caller interruption aborts a receive waiting inside the idle deadline"):
@@ -343,7 +347,7 @@ class Fs2TransportSuite extends FunSuite:
       assert(!sending.isAlive, "The guarded send must finish promptly")
       val sent = result.poll(5, TimeUnit.SECONDS)
       assert(sent != null, "The send must produce a result instead of dying with the foreign exception")
-      assertEquals(sent, Left(ObsError.Transport(message = "WebSocket closed", closeCode = None)))
+      assertEquals(sent, Left(ObsError.Transport(message = closedWebSocketMessage, closeCode = None)))
     finally
       peer.abort()
       sending.interrupt()

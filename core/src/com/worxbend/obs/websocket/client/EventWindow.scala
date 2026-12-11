@@ -4,7 +4,16 @@ import com.worxbend.obs.websocket.client.protocol.Event
 import ox.discard
 import scala.collection.mutable
 
-/** Latest value per key in a sampling interval. Eviction drops the least recently updated key. */
+/** Latest value per key in a sampling interval. Eviction drops the least recently updated key. The counters cover this
+  * window only; `SampledSubscription.droppedWindows` counts whole windows lost.
+  *
+  * @param values
+  *   the latest event per key, ordered from least to most recently updated
+  * @param coalesced
+  *   events in this window replaced by a newer event for the same key
+  * @param evicted
+  *   keys dropped from this window to stay within `maxKeys`, the least recently updated first
+  */
 final case class EventWindow[K](values: Vector[(K, Event)] = Vector.empty, coalesced: Long = 0L, evicted: Long = 0L)
 
 /** Accumulates one sampling window in constant time per event. Confined to one sampler thread; create one per window.

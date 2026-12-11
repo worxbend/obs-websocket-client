@@ -27,10 +27,10 @@ object Quickstart:
   private[examples] def execute(args: Array[String], environment: Map[String, String]): Int =
     run(config = configuration(args = args, environment = environment)) match
       case Right((version, scenes)) =>
-        println(s"OBS ${version.obsVersion}: ${scenes.scenes.size} scenes")
+        println(CliConfiguration.printable(text = s"OBS ${version.obsVersion}: ${scenes.scenes.size} scenes"))
         0
       case Left(error) =>
-        Console.err.println(s"OBS connection failed: $error")
+        Console.err.println(CliConfiguration.printable(text = s"OBS connection failed: $error"))
         1
 
   def main(args: Array[String]): Unit =

@@ -335,6 +335,12 @@ class StudioMonitorSuite extends FunSuite:
     assert(failure.startsWith("OBS monitor failed: "), failure)
     assert(failure.contains("InvalidConfiguration"), failure)
 
+  test("CLI output escapes terminal control and bidirectional override characters"):
+    val escaped = CliConfiguration.printable(text = "a\u001b[2Jb\u202e")
+    assertEquals(escaped, "a\\u001b[2Jb\\u202e")
+    assert(!escaped.exists(char => char == '\u001b' || char == '\u202e'))
+    assertEquals(CliConfiguration.printable(text = "OBS 32.0: 3 scenes"), "OBS 32.0: 3 scenes")
+
   test("configuration delegates to the shared CLI resolution"):
     val args        = Array("ws://example.test:4455")
     val environment = Map("OBS_WS_PASSWORD" -> "secret")

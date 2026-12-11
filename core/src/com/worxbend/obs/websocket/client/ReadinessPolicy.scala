@@ -4,7 +4,16 @@ import scala.concurrent.duration.*
 
 import com.worxbend.obs.websocket.client.protocol.enums.RequestStatus
 
-/** Explicit bounded retry of server NotReady rejections, never uncertain transport failures. */
+/** Explicit bounded retry of server NotReady rejections, never uncertain transport failures. Construction does not
+  * validate: an invalid policy is rejected with `ObsError.InvalidConfiguration` when it is used, by
+  * [[ObsConfig.validate]] or by the readiness request. All attempts share the request timeout as one budget; running out
+  * returns `ObsError.Timeout`.
+  *
+  * @param maxAttempts
+  *   total attempts including the first; 1 disables retry; must be positive
+  * @param delay
+  *   fixed pause before each retry, no backoff; must be nonnegative
+  */
 final case class ReadinessPolicy(maxAttempts: Int = 3, delay: FiniteDuration = 100.millis):
   private[client] def validate: Either[ObsError, Unit] =
     if maxAttempts <= 0 || delay < Duration.Zero then

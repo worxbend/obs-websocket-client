@@ -1,7 +1,7 @@
 package com.worxbend.obs.websocket.client
 
 /** Supported extension point for custom transports and deterministic test peers. The session owns one transport, runs
-  * one reader that calls [[receive]], serializes every [[send]], and calls [[close]] on shutdown.
+  * one reader that calls [[receive]], never overlaps two [[send]] calls, and calls [[close]] on shutdown.
   *
   * A transport aggregates text fragments and enforces its frame byte limit in both directions. An unchecked exception
   * thrown by [[receive]] or [[send]] is a transport defect: the session fails with a non-retryable
@@ -20,7 +20,8 @@ trait ObsTransport:
     */
   def send(text: String): Either[ObsError, Unit]
 
-  /** Bounded and idempotent: a second call is safe. Closing unblocks a pending [[receive]]. Interruption is never
+  /** Bounded and idempotent: a second call is safe. `close` may be called from another thread while one [[send]] and
+    * one [[receive]] are in flight; it must be safe in that case and must unblock both promptly. Interruption is never
     * swallowed. Nonfatal exceptions from `close` are suppressed to preserve the session result; custom transports must
     * still release their resources before throwing.
     */

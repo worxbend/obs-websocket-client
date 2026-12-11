@@ -4,7 +4,7 @@ import com.worxbend.obs.websocket.client.protocol.workflows.*
 import com.worxbend.obs.websocket.client.protocol.requests.GetSourceScreenshotResponse
 import java.nio.ByteBuffer
 import java.util.Base64
-import com.worxbend.obs.websocket.client.protocol.TestFixtures.orFail
+import com.worxbend.obs.websocket.client.protocol.TestFixtures.{failure, orFail}
 import munit.FunSuite
 
 class WorkflowSuite extends FunSuite:
@@ -49,7 +49,7 @@ class WorkflowSuite extends FunSuite:
   test("screenshot decoding rejects malformed headers without echoing data"):
     Vector("secret", ("x" * 129) + ",secret", "data:text/plain;base64,c2VjcmV0", "data:image/png,c2VjcmV0").foreach:
       value =>
-        val error = Screenshot.decode(dataUri = value).swap.toOption.get
+        val error = Screenshot.decode(dataUri = value).failure
         assertEquals(error.path, "imageData")
         assert(!error.message.contains("secret"))
 
@@ -104,9 +104,9 @@ class WorkflowSuite extends FunSuite:
     assertEquals(window(screenWidth = 0), screen)
     assertEquals(window(x = Int.MaxValue, width = 2), overflow)
     assertEquals(window(y = Int.MaxValue, height = 2), overflow)
-    assert(window(x = Int.MinValue, y = Int.MinValue).isRight)
-    assert(window(x = Int.MaxValue, width = 1).isRight)
-    assert(window(y = Int.MaxValue - 1, height = 2).isRight)
+    val _ = window(x = Int.MinValue, y = Int.MinValue).orFail
+    val _ = window(x = Int.MaxValue, width = 1).orFail
+    val _ = window(y = Int.MaxValue - 1, height = 2).orFail
 
   test("volume units convert amplitude with 20 log10 and choose exactly one wire unit"):
     val input = InputRef.byName(value = "Mic").orFail
@@ -156,8 +156,11 @@ class WorkflowSuite extends FunSuite:
     assert(justBelow > BigDecimal(25))
     val unity = VolumeMultiplier(value = BigDecimal(1)).orFail.decibels.orFail
     assertEquals(unity.value, BigDecimal(0))
-    assert(Decibels(value = BigDecimal(26)).isRight)
-    assert(Decibels(value = BigDecimal("26.01")).isLeft)
+    assertEquals(Decibels(value = BigDecimal(26)).orFail.value, BigDecimal(26))
+    assertEquals(
+      Decibels(value = BigDecimal("26.01")),
+      Left(ProtocolError(path = "inputVolumeDb", message = "Must be between -100 and 26")),
+    )
 
   test("browser patches use current OBS keys and overlay preserves unrelated settings"):
     val patch = BrowserInputSettings
@@ -211,7 +214,7 @@ class WorkflowSuite extends FunSuite:
     )
 
   test("validated workflow values compare structurally"):
-    def assertStructural(first: Any, second: Any): Unit =
+    def assertStructural[A](first: A, second: A): Unit =
       assertEquals(first, second)
       assertEquals(first.hashCode, second.hashCode)
     assertStructural(

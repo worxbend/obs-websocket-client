@@ -286,6 +286,7 @@ final class ObsSession private[client] (
   def state: Either[ObsError, ConnectionState] = ask(s => Right(s.phase))
 
   /** Completes all outstanding requests and subscriptions immediately. Uninterruptible so a close in flight cannot be
-    * silently lost when the caller is interrupted.
+    * silently lost when the caller is interrupted. Even on this clean close, event subscriptions end at once and drop
+    * events still buffered, while diagnostic subscriptions drain their buffer before ending.
     */
   def close(): Unit = logic.closeUninterruptibly()

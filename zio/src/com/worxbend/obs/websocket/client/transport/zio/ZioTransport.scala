@@ -14,7 +14,8 @@ import sttp.ws.{WebSocket, WebSocketClosed, WebSocketFrame}
   * The ZIO backend delivers decoded strings over the same JDK WebSocket as the sync backend, so original UTF-8 bytes
   * are unavailable here. The JDK client rejects malformed UTF-8 by failing the receive with `ProtocolException`, which
   * surfaces as the redacted I/O transport error. Size enforcement also matches the sttp sync transport: frames arrive
-  * individually, the byte limit is checked per fragment, and a breach aborts the connection.
+  * individually, the message's cumulative UTF-8 size is checked as each fragment arrives, and a breach aborts the
+  * connection.
   */
 final private[zio] class ZioTransport(
   socket:          WebSocket[Task],

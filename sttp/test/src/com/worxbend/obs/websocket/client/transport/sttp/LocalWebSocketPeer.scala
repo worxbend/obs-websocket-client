@@ -145,17 +145,25 @@ private[client] object LocalWebSocketPeer:
     val second = input.read()
     require(second >= 0, "Client closed before frame")
     val length = (second & 127) match
-      case 126 => (input.read() << 8) | input.read()
+      case 126 =>
+        val ext = readExactly(input = input, count = 2)
+        ((ext(0) & 255) << 8) | (ext(1) & 255)
       case 127 => throw new IllegalArgumentException("Test frame too large")
       case n   => n
-    val mask = if (second & 128) != 0 then input.readNBytes(4) else Array.emptyByteArray
-    val data = input.readNBytes(length)
+    val mask = if (second & 128) != 0 then readExactly(input = input, count = 4) else Array.emptyByteArray
+    val data = readExactly(input = input, count = length)
     if mask.nonEmpty then
       var index = 0
       while index < data.length do
         data(index) = (data(index) ^ mask(index % 4)).toByte
         index += 1
     (first & 15, data)
+
+  /** Reads exactly `count` bytes, failing clearly when the client closes mid-frame. */
+  private def readExactly(input: java.io.InputStream, count: Int): Array[Byte] =
+    val bytes = input.readNBytes(count)
+    require(bytes.length == count, "Client closed mid-frame")
+    bytes
 
   /** Reads the next frame and decodes it as an OBS wire message. */
   def receiveMessage(socket: Socket): WireMessage = Protocol.decode(text = receive(socket = socket)._2).rightValue

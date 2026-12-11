@@ -1,5 +1,6 @@
 package com.worxbend.obs.websocket.client.server
 
+import com.worxbend.obs.websocket.client.ObsConfig
 import java.net.{InetAddress, URI}
 import java.nio.file.Paths
 import ox.*
@@ -31,6 +32,11 @@ object Main extends OxApp:
   private[server] def serve(config: Configuration)(using Ox): Nothing =
     val binding = start(http = config.http, service = ObsReadService.live(config = config.obs.clientConfig))
     logger.info("Swagger UI: {}", swaggerUrl(host = config.http.host, port = binding.port))
+    if !ObsConfig.isLoopbackHost(host = config.http.host) then
+      logger.warn(
+        "HTTP endpoints are unauthenticated and bound to non-loopback host {}; /obs/version uses the configured OBS credentials",
+        config.http.host,
+      )
     never
 
   /** Binds Netty to `http` and stops it when the enclosing scope ends. */

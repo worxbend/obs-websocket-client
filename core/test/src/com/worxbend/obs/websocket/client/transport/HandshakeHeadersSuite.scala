@@ -12,6 +12,15 @@ class HandshakeHeadersSuite extends FunSuite:
     assertEquals(headers.toOption.get.toString, "HandshakeHeaders(<redacted>)")
     assertEquals(HandshakeHeaders.empty.entries, Vector.empty)
 
+  test("upgrade headers compare by entries and keep equal hash codes"):
+    val entries = Vector("Authorization" -> "Bearer secret", testHeaderName -> "value")
+    val first   = HandshakeHeaders.create(entries = entries)
+    val second  = HandshakeHeaders.create(entries = entries)
+    val other   = HandshakeHeaders.create(entries = Vector(testHeaderName -> "other"))
+    assertEquals(first, second)
+    assertEquals(first.map(_.hashCode), second.map(_.hashCode))
+    assertNotEquals(first, other)
+
   test("upgrade headers reject injection, invalid names, and reserved handshake fields"):
     val invalid = Vector(
       ""                       -> "value",

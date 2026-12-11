@@ -33,8 +33,9 @@ object Screenshot:
   /** Full-match `data:<image media type>;base64` header; the group captures the media type. */
   private val DataUriHeader: scala.util.matching.Regex = "data:(image/[A-Za-z0-9.+-]+);base64".r
 
-  private val OverLimit: String  = "Image exceeds configured byte limit"
-  private val NotDataUri: String = "Expected base64 image data URI"
+  private val OverLimit: String     = "Image exceeds configured byte limit"
+  private val NotDataUri: String    = "Expected base64 image data URI"
+  private val InvalidBase64: String = "Invalid base64 image data"
 
   /** Longest padded base64 text that can decode to at most `maxBytes` bytes. */
   private def maxEncodedLength(maxBytes: Int): Long = ((maxBytes.toLong + 2) / 3) * 4
@@ -56,7 +57,7 @@ object Screenshot:
             catching(classOf[IllegalArgumentException])
               .either(Base64.getDecoder.decode(dataUri.substring(separator + 1)))
               .left
-              .map(_ => ProtocolError(path = "imageData", message = "Invalid base64 image data"))
+              .flatMap(_ => invalid(message = InvalidBase64))
               .flatMap: decoded =>
                 if decoded.isEmpty then invalid(message = "Image data is empty")
                 else if decoded.length > maxBytes then invalid(message = OverLimit)

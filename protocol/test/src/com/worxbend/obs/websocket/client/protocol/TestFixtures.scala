@@ -56,3 +56,7 @@ private[protocol] object TestFixtures:
     /** Returns the decoded value, or fails the test with the error path and message. */
     def orFail(using munit.Location): A =
       result.fold(error => munit.Assertions.fail(message = s"${error.path}: ${error.message}"), identity)
+
+    /** Returns the error, or fails the test with the unexpected value. */
+    def failure(using munit.Location): ProtocolError =
+      result.fold(identity, value => munit.Assertions.fail(message = s"Expected a ProtocolError, got $value"))

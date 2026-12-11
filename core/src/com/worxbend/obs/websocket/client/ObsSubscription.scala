@@ -59,7 +59,8 @@ final class ObsSubscription private[client] (
 ):
   /** `Next.Ended` means clean end-of-stream: the subscription was unsubscribed, its `withEvents` scope exited, or the
     * session closed. Failures — overflow, transport loss, protocol errors — surface as `Next.Failed` with their
-    * concrete `ObsError`, never as a bare `Closed`.
+    * concrete `ObsError`, never as a bare `Closed`. Once the session ends, including a clean close, the next read ends
+    * the subscription at once and events still buffered are dropped.
     */
   def next(): Next[Event] = channel.receiveOrClosed() match
     case event: Event                                                                        => Next.Item(value = event)
@@ -77,6 +78,10 @@ final class ObsSubscription private[client] (
     * cardinality and queued windows are bounded; source overflow remains controlled by withEvents' policy. A terminal
     * source error discards the unfinished window and terminates this stream. A defect thrown by the key function
     * terminates the stream with `Next.Failed(ObsError.InternalError)` instead of escaping the scope.
+    *
+    * A non-positive `interval` or `maxKeys` returns `Left(ObsError.InvalidConfiguration)` without running `use`. A
+    * window is emitted only for an interval that saw at least one event, so a quiet source produces no windows.
+    * Sampling runs only while `use` runs, and `use`'s result is returned in `Right`.
     */
   def withLatestBy[K, A](interval: FiniteDuration, maxKeys: Int)(key: Event => K)(
     use: SampledSubscription[K] => A

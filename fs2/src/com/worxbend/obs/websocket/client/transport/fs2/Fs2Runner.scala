@@ -41,7 +41,10 @@ private[fs2] object Fs2Runner:
     * `ExecutionException`.
     */
   def unwrap[A](outcome: Try[A]): A = outcome match
-    case Success(value)                                                                                        => value
-    case Failure(execution: ExecutionException) if execution.getCause != null && !NonFatal(execution.getCause) =>
-      throw execution.getCause
-    case Failure(error) => throw error
+    case Success(value) => value
+    case Failure(error) => throw boxedFatal(error = error).getOrElse(error)
+
+  /** The fatal cause Promise wrapped in an `ExecutionException`, if any. */
+  private def boxedFatal(error: Throwable): Option[Throwable] = error match
+    case execution: ExecutionException => Option(execution.getCause).filterNot(NonFatal(_))
+    case _                             => None

@@ -4,8 +4,16 @@ import com.worxbend.obs.websocket.client.ObsError
 import java.util.Locale
 import java.util.regex.Pattern
 
-/** Additional upgrade headers. Values are never included in diagnostics or rendering. */
+/** Additional upgrade headers. Values are never included in diagnostics or rendering. Two instances are equal when
+  * they hold the same entries in the same order.
+  */
 final class HandshakeHeaders private (private[client] val entries: Vector[(String, String)]):
+  override def equals(that: Any): Boolean = that match
+    case other: HandshakeHeaders => entries == other.entries
+    case _                       => false
+
+  override def hashCode: Int = entries.hashCode
+
   override def toString: String = "HandshakeHeaders(<redacted>)"
 
 object HandshakeHeaders:

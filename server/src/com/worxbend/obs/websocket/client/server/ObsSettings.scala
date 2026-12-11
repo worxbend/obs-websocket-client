@@ -9,9 +9,9 @@ final private[server] case class ObsSettings(url: String, password: Option[Sensi
 
   /** Mirrors `ObsConfig.toString`: userinfo, query and fragment never render, nor does the password. */
   override def toString: String =
-    s"ObsSettings(url=$safeUrl, password=${if effectivePassword.isDefined then "<set>" else "<unset>"})"
+    s"ObsSettings(url=$safeUrl, password=${if passwordSet then "<set>" else "<unset>"})"
 
-  /** Renders `<set>` only when `PasswordProvider.fixedNonBlank` would authenticate: a blank password means none. */
-  private def effectivePassword: Option[String] = password.map(_.value).filter(_.trim.nonEmpty)
+  /** Renders `<set>` only when the client would authenticate; asks the pure fixed provider, so blank means unset. */
+  private def passwordSet: Boolean = clientConfig.passwordProvider.password().exists(_.isDefined)
 
   private def safeUrl: String = ObsConfig.redactedUri(uri = url)

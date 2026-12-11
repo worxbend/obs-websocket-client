@@ -123,12 +123,12 @@ object ZioObsClient:
     abortConnection: () => Unit,
     options:         ZioOptions,
   )(using ResourceScope): Either[ObsError, ZioTransport] =
-    // The JDK client underneath the ZIO backend does not cancel buildAsync when its waiter is interrupted. Shield
-    // acquisition until the backend deadline, and register cleanup before unmasking.
+    // The JDK client under the ZIO backend does not cancel buildAsync when its waiter is interrupted. Shield
+    // acquisition until it finishes and register cleanup inside it, so a result published after connectionTimeout is
+    // still released by the outer scope.
     ShieldedAcquisition.within(timeout = config.connectionTimeout):
       upgrade(backend = backend, uri = uri, config = config, options = options).map: socket =>
-        // Registration happens inside acquisition, before the timeout can discard
-        // its result. The outer resource scope outlives both acquisition and use.
+        // The outer resource scope outlives both acquisition and use.
         useInScope(
           new ZioTransport(
             socket          = socket,
