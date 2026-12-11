@@ -2,10 +2,16 @@ package com.worxbend.obs.websocket.client.protocol.models
 
 import com.worxbend.obs.websocket.client.protocol.*
 import com.worxbend.obs.websocket.client.protocol.requests.*
+import com.worxbend.obs.websocket.client.protocol.enums.ObsOutputState
 import com.worxbend.obs.websocket.client.protocol.events.{
   InputVolumeMeters,
+  RecordStateChanged,
+  ReplayBufferStateChanged,
   SceneItemTransformChanged,
   SceneListChanged,
+  SourceFilterListReindexed,
+  StreamStateChanged,
+  VirtualcamStateChanged,
 }
 
 /** Opt-in typed nested views. Import `TypedPayloads.*`; existing raw catalog payloads remain source-compatible. */
@@ -79,6 +85,27 @@ object TypedPayloads:
     /** Typed `scenes` as [[Scene]]; Left names the first failing element, `scenes[i]...`. */
     def typedScenes: Either[ProtocolError, Vector[Scene]] =
       decodeAll(codec = Scene.codec, values = payload.scenes, path = "scenes")
+
+  extension (payload: SourceFilterListReindexed)
+    /** Typed `filters` as [[Filter]]; Left names the first failing element, `filters[i]...`. */
+    def typedFilters: Either[ProtocolError, Vector[Filter]] =
+      decodeAll(codec = Filter.codec, values = payload.filters, path = "filters")
+
+  extension (payload: StreamStateChanged)
+    /** Typed `outputState`; total, because unknown states are kept as an open [[ObsOutputState]] value. */
+    def typedOutputState: ObsOutputState = ObsOutputState(value = payload.outputState)
+
+  extension (payload: RecordStateChanged)
+    /** Typed `outputState`; total, because unknown states are kept as an open [[ObsOutputState]] value. */
+    def typedOutputState: ObsOutputState = ObsOutputState(value = payload.outputState)
+
+  extension (payload: ReplayBufferStateChanged)
+    /** Typed `outputState`; total, because unknown states are kept as an open [[ObsOutputState]] value. */
+    def typedOutputState: ObsOutputState = ObsOutputState(value = payload.outputState)
+
+  extension (payload: VirtualcamStateChanged)
+    /** Typed `outputState`; total, because unknown states are kept as an open [[ObsOutputState]] value. */
+    def typedOutputState: ObsOutputState = ObsOutputState(value = payload.outputState)
 
   private def decodeAll[A](
     codec:  ValueCodec[A],

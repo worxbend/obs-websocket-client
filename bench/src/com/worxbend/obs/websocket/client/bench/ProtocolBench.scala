@@ -25,7 +25,7 @@ class ProtocolBench:
       case "response" => Frames.response
       case "meters"   => Frames.meters
       case other      => throw IllegalArgumentException(s"unknown frame: $other")
-    require(Protocol.decode(text = text).isRight, s"$frame frame must decode")
+    val _ = required(result = Protocol.decode(text = text), what = s"$frame frame must decode")
 
   @Benchmark
   def protocolDecode(bh: Blackhole): Unit = bh.consume(Protocol.decode(text = text))
@@ -43,10 +43,11 @@ class EventDecodeBench:
   @Setup(Level.Trial)
   def setup(): Unit =
     val envelope = decoded(text = Frames.meters).data
-    eventData = envelope
-      .obj(name = "eventData")
-      .fold(error => throw new IllegalStateException(s"meters fixture must carry eventData: $error"), identity)
-    require(Event.decode(eventType = "InputVolumeMeters", data = eventData).isRight, "meters event must decode")
+    eventData = required(result = envelope.obj(name = "eventData"), what = "meters fixture must carry eventData")
+    val _ = required(
+      result = Event.decode(eventType = "InputVolumeMeters", data = eventData),
+      what   = "meters event must decode",
+    )
 
   @Benchmark
   def metersEventDecode(bh: Blackhole): Unit =

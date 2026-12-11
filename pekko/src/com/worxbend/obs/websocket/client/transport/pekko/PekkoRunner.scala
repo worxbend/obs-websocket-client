@@ -8,9 +8,10 @@ import scala.util.{Failure, Success}
   * a one-shot queue fed by the completion callback, so a blocked wait is fully interruptible and the
   * `InterruptedException` propagates with no status loss. Pekko futures carry no cancel handle: an abandoned wait is
   * resolved when `abortConnection` fails the per-connection byte transport, which every timeout/interruption path in
-  * [[PekkoTransport]] performs before joining. `scala.concurrent.Promise` boxes fatal throwables — including
-  * `InterruptedException` — into `ExecutionException`, so completions are unboxed to keep interruption semantics
-  * intact.
+  * [[PekkoTransport]] performs before joining. `scala.concurrent.Promise` boxes fatal throwables, including
+  * `InterruptedException`, into `ExecutionException`. To keep interruption semantics, any `ExecutionException` with a
+  * non-null cause is unwrapped to that cause, so a backend future that fails with its own `ExecutionException`
+  * surfaces as its cause.
   */
 private[pekko] object PekkoRunner:
   def await[A](future: => Future[A]): A =

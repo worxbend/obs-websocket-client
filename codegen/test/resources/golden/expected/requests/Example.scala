@@ -22,6 +22,7 @@ final case class Example(`payloadRequestType`: String, `parent.child`: Field[Boo
 object Example:
   // Baseline request with every optional field omitted; exercises the constructor defaults.
   private[protocol] def minimal: Example = Example(`payloadRequestType` = "", `slot` = None)
+  /** Decodes the known fields; unknown fields are ignored. Left names the first missing or mistyped field. */
   def decode(data: JsonObject): Either[ProtocolError, Example] = 
     for
       `payloadRequestType` <- data.required("requestType", ValueCodec.string)
@@ -35,6 +36,7 @@ object Example:
   * @param `result` 
   */
 final case class ExampleResponse(`result`: BigDecimal):
+  /** Encodes the payload; `Field.Missing` values are omitted. */
   def toJson: JsonObject = JsonObject(Map("result" -> ValueCodec.number.encode(`result`)))
 
 /** JSON decoder for [[ExampleResponse]].
@@ -42,6 +44,7 @@ final case class ExampleResponse(`result`: BigDecimal):
   * Upstream: [[https://example.com/obs/blob/fixture/docs/generated/protocol.md#example ExampleResponse]]
   */
 object ExampleResponse:
+  /** Decodes the known fields; unknown fields are ignored. Left names the first missing or mistyped field. */
   def decode(data: JsonObject): Either[ProtocolError, ExampleResponse] = 
     for
       `result` <- data.required("result", ValueCodec.number)

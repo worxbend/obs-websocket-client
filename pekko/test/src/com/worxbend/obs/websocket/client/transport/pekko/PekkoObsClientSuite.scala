@@ -1,6 +1,5 @@
 package com.worxbend.obs.websocket.client.transport.pekko
 
-import com.worxbend.obs.websocket.client.protocol.Protocol
 import com.worxbend.obs.websocket.client.reconnect.{ReconnectDecision, ReconnectPolicy}
 import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
@@ -11,13 +10,13 @@ import sttp.client4.pekkohttp.PekkoHttpBackend
 
 /** Pekko-specific client cases; the cross-backend wire contract lives in [[PekkoContractSuite]]. */
 class PekkoObsClientSuite extends FunSuite:
-  private val OwnedSystemName = (java.util.regex.Pattern.quote(PekkoObsClient.SystemNamePrefix) + "(\\d+)").r
+  private val OwnedSystemName = (java.util.regex.Pattern.quote(OwnedActorSystem.SystemNamePrefix) + "(\\d+)").r
 
   /** Names of the owned actor systems that still have live threads. */
   private def ownedSystemNames(): Set[String] =
     Thread.getAllStackTraces.keySet.asScala.toSet.flatMap(thread => OwnedSystemName.findFirstIn(thread.getName))
 
-  private def systemId(name: String): Long = name.stripPrefix(PekkoObsClient.SystemNamePrefix).toLong
+  private def systemId(name: String): Long = name.stripPrefix(OwnedActorSystem.SystemNamePrefix).toLong
 
   private def eventually(within: FiniteDuration)(condition: => Boolean): Boolean =
     val deadline = within.fromNow
@@ -27,7 +26,7 @@ class PekkoObsClientSuite extends FunSuite:
   private def identifyDiscoverAndClose(socket: java.net.Socket): Unit =
     LocalWebSocketPeer.identify(socket        = socket)
     LocalWebSocketPeer.answerDiscovery(socket = socket)
-    assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
+    LocalWebSocketPeer.expectClose(socket     = socket)
 
   test("injected backend entrypoint rejects malformed URI as configuration"):
     val backend = PekkoHttpBackend()
@@ -71,17 +70,17 @@ class PekkoObsClientSuite extends FunSuite:
     assert(PekkoObsClient.websocketUri(config = ObsConfig()).isRight)
 
   test("invalid options build no actor system"):
-    val before = PekkoObsClient.newSystemName()
+    val before = OwnedActorSystem.newName()
     val result = PekkoObsClient.connect(
       config  = ObsConfig(),
       options = PekkoOptions(writeTimeout = Duration.Zero),
     )(_ => ())
     assertEquals(result, Left(ObsError.InvalidConfiguration(message = "Write deadline must be positive")))
-    val after = PekkoObsClient.newSystemName()
+    val after = OwnedActorSystem.newName()
     assertEquals(systemId(name = after), systemId(name = before) + 1, "Validation must precede actor system allocation")
 
   test("reconnect with invalid config builds no actor system"):
-    val before = PekkoObsClient.newSystemName()
+    val before = OwnedActorSystem.newName()
     val result = PekkoReconnectingObsClient.run(
       config = ObsConfig(uri = "ws://localhost:invalid"),
       policy = ReconnectPolicy.create(maxRetries = 0).toOption.get,
@@ -94,25 +93,25 @@ class PekkoObsClientSuite extends FunSuite:
         )
       ),
     )
-    val after = PekkoObsClient.newSystemName()
+    val after = OwnedActorSystem.newName()
     assertEquals(systemId(name = after), systemId(name = before) + 1)
 
   test("reconnect with invalid options builds no actor system"):
-    val before = PekkoObsClient.newSystemName()
+    val before = OwnedActorSystem.newName()
     val result = PekkoReconnectingObsClient.run(
       config  = ObsConfig(),
       policy  = ReconnectPolicy.create(maxRetries = 0).toOption.get,
       options = PekkoOptions(writeTimeout = Duration.Zero),
     )((_, _) => ReconnectDecision.Complete(value = ()))
     assertEquals(result, Left(ObsError.InvalidConfiguration(message = "Write deadline must be positive")))
-    val after = PekkoObsClient.newSystemName()
+    val after = OwnedActorSystem.newName()
     assertEquals(systemId(name = after), systemId(name = before) + 1)
 
   test("owned actor system names are unique"):
-    val first  = PekkoObsClient.newSystemName()
-    val second = PekkoObsClient.newSystemName()
+    val first  = OwnedActorSystem.newName()
+    val second = OwnedActorSystem.newName()
     assert(first != second)
-    assert(first.startsWith(PekkoObsClient.SystemNamePrefix))
+    assert(first.startsWith(OwnedActorSystem.SystemNamePrefix))
 
   test("a wedged actor system does not pin the closing scope past the termination timeout"):
     val system = org.apache.pekko.actor.ActorSystem(name = "pekko-wedged")
@@ -124,7 +123,7 @@ class PekkoObsClientSuite extends FunSuite:
     )
     try
       val start = System.nanoTime()
-      PekkoObsClient.shutdownSystem(system = system, timeout = 100.millis)
+      OwnedActorSystem.shutdown(system = system, timeout = 100.millis)
       assert(System.nanoTime() - start < 2.seconds.toNanos, "An expired termination wait must proceed")
     finally
       gate.release(10)
@@ -167,8 +166,8 @@ class PekkoObsClientSuite extends FunSuite:
   test("a peer normal close completes with the synthetic code 1000"):
     def serve(socket: java.net.Socket): Unit =
       LocalWebSocketPeer.identify(socket = socket)
-      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get.op, 6)
-      LocalWebSocketPeer.send(socket = socket, text = "", opcode = 8)
+      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, LocalWebSocketPeer.ObsOp.Request)
+      LocalWebSocketPeer.send(socket = socket, text = "", opcode = LocalWebSocketPeer.Opcode.Close)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
       PekkoObsClient.connect(config = ObsConfig(uri = uri))(use = _.rawRequest(requestType = "GetVersion"))
     assertEquals(result, Left(ObsError.Transport(message = "WebSocket closed", closeCode = Some(1000))))

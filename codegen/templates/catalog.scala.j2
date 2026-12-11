@@ -24,6 +24,9 @@
 {% set decoder_type = "Map[String, JsonObject => Either[ProtocolError, " ~ result ~ "]]" %}
   private val {{ method }}Decoders: {{ decoder_type }} = {% for chunk in chunks %}{{ method }}{{ loop.index0 }}{{ ' ++ ' if not loop.last else '' }}{% else %}Map.empty{% endfor %}
 
+{% if not response %}
+  /** Decodes a known request; unknown names fall back to [[RawRequest]]. */
+{% endif %}
   {{ 'private[protocol] ' if response else '' }}def {{ method }}(name: String, data: JsonObject): Either[ProtocolError, {{ result }}] =
     {{ method }}Decoders.get(name).fold[Either[ProtocolError, {{ result }}]]({{ fallback }})(_(data))
 {% for chunk in chunks %}
@@ -43,6 +46,7 @@
 {% endmacro %}
 {{ source.header(base, provenance) }}/** Generated catalog of the pinned request types with typed decoders and raw fallbacks. */
 object Catalog:
+  /** Wire request names in schema order. */
   val requestNames: Vector[String] = Vector({{ schema.requests | map(attribute='name') | map('quote') | join(', ') }})
   private[protocol] val minimalRequests: Vector[Request[?]] = Vector({% for request in schema.requests %}requests.{{ request.name }}.minimal{{ ', ' if not loop.last else '' }}{% endfor %})
 {{ dispatch('decodeRequest', 'Request[?]', 'Right(RawRequest(name, data))') }}{{ dispatch('roundTripResponse', 'JsonObject', 'Right(data)', true) -}}

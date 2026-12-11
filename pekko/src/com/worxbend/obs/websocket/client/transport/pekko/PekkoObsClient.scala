@@ -42,40 +42,37 @@ object PekkoObsClient:
     config:  ObsConfig,
     options: PekkoOptions = PekkoOptions(),
   )(use: ObsSession => A): Either[ObsError, A] =
-    for
-      valid        <- config.validate
-      validOptions <- options.validate
-      _            <- websocketUri(config = valid)
-      result       <- resourceScope:
-                  val system = useInScope(ActorSystem(name = newSystemName()))(shutdownSystem(_))
-                  withNativeSystem(system = system, config = valid, options = validOptions)(use = use)
-    yield result
+    validated(config = config, options = options).flatMap: (valid, validOptions, uri) =>
+      resourceScope:
+        nativeSession(system = OwnedActorSystem.acquire(), config = valid, options = validOptions, uri = uri)(use = use)
 
   /** Native factory seam also works with a caller-owned system: only the per-connection transport is aborted. */
   private[pekko] def withNativeSystem[A](system: ActorSystem, config: ObsConfig, options: PekkoOptions)(
     use: ObsSession => A
   ): Either[ObsError, A] =
+    validated(config = config, options = options).flatMap: (valid, validOptions, uri) =>
+      nativeSession(system = system, config = valid, options = validOptions, uri = uri)(use = use)
+
+  /** Native session over already validated inputs; only the per-connection transport is aborted. */
+  private def nativeSession[A](system: ActorSystem, config: ObsConfig, options: PekkoOptions, uri: Uri)(
+    use: ObsSession => A
+  ): Either[ObsError, A] =
     resourceScope:
-      for
-        valid            <- config.validate
-        transportOptions <- options.validate
-        uri              <- websocketUri(config = valid)
-        connection        = useInScope(PekkoConnectionFactory.create(
-                       system            = system,
-                       connectionTimeout = valid.connectionTimeout,
-                     ))(_.abort())
-        result <- runSession(
-                    backend         = connection.backend,
-                    uri             = uri,
-                    config          = valid,
-                    abortConnection = connection.abort,
-                    options         = transportOptions,
-                    ownership       = AcquisitionOwnership.NativeConnection,
-                    awaitClosed     = connection.awaitClosed,
-                  )(
-                    use = use
-                  )
-      yield result
+      val connection = useInScope(PekkoConnectionFactory.create(
+        system            = system,
+        connectionTimeout = config.connectionTimeout,
+      ))(_.abort())
+      runSession(
+        backend         = connection.backend,
+        uri             = uri,
+        config          = config,
+        abortConnection = connection.abort,
+        options         = options,
+        ownership       = AcquisitionOwnership.NativeConnection,
+        awaitClosed     = connection.awaitClosed,
+      )(
+        use = use
+      )
 
   /** The caller retains ownership of the injected backend and its actor system, including on failure; the library
     * never terminates them. Requests use an infinite read timeout so acquisition does not impose live TCP idle policy.
@@ -99,23 +96,30 @@ object PekkoObsClient:
     use: ObsSession => A
   ): Either[ObsError, A] =
     resourceScope:
-      for
-        valid            <- config.validate
-        transportOptions <- options.validate
-        uri              <- websocketUri(config = valid)
-        result           <- runSession(
-                    backend         = backend,
-                    uri             = uri,
-                    config          = valid,
-                    abortConnection = abortConnection,
-                    options         = transportOptions,
-                    ownership       = AcquisitionOwnership.CallerBackend,
-                    // A caller backend exposes no native termination hook, so Close cannot await stream completion.
-                    awaitClosed = () => (),
-                  )(
-                    use = use
-                  )
-      yield result
+      validated(config = config, options = options).flatMap: (valid, validOptions, uri) =>
+        runSession(
+          backend         = backend,
+          uri             = uri,
+          config          = valid,
+          abortConnection = abortConnection,
+          options         = validOptions,
+          ownership       = AcquisitionOwnership.CallerBackend,
+          // A caller backend exposes no native termination hook, so Close cannot await stream completion.
+          awaitClosed = () => (),
+        )(
+          use = use
+        )
+
+  /** Validates config, then options, then the sttp URI, stopping at the first failure. */
+  private def validated(
+    config:  ObsConfig,
+    options: PekkoOptions,
+  ): Either[ObsError, (ObsConfig, PekkoOptions, Uri)] =
+    for
+      valid        <- config.validate
+      validOptions <- options.validate
+      uri          <- websocketUri(config = valid)
+    yield (valid, validOptions, uri)
 
   /** Shared tail of both entrypoints once config, options and URI are valid: acquire the transport in the caller's
     * resource scope and run the session over it.
@@ -227,23 +231,11 @@ object PekkoObsClient:
   private enum AcquisitionOwnership:
     case NativeConnection, CallerBackend
 
-  /** Termination normally completes in milliseconds; the bounded await exists so a wedged actor system cannot pin the
-    * closing scope forever. After expiry the scope proceeds and termination continues in the background.
-    */
+  // Binary-compatibility forwarders: 0.3.0 published these package-private members as public bytecode. The owned
+  // actor system lifecycle now lives in [[OwnedActorSystem]].
+  private[pekko] def newSystemName(): String = OwnedActorSystem.newName()
+
   private[pekko] def shutdownSystem(
     system:  ActorSystem,
-    timeout: FiniteDuration = PekkoObsClient.TerminationTimeout,
-  ): Unit =
-    val _ = system.terminate()
-    val _ = timeoutOption(timeout)(PekkoRunner.await(future = system.whenTerminated))
-
-  /** Name prefix of every actor system this client owns; tests match live threads against it. */
-  private[pekko] val SystemNamePrefix: String = "obs-websocket-client-pekko-"
-
-  private[pekko] def newSystemName(): String =
-    s"$SystemNamePrefix${SystemIds.incrementAndGet()}"
-
-  private val SystemIds = new java.util.concurrent.atomic.AtomicLong(0)
-
-  /** Bounds the termination wait at scope exit; see [[shutdownSystem]]. */
-  private val TerminationTimeout: FiniteDuration = 5.seconds
+    timeout: FiniteDuration = OwnedActorSystem.TerminationTimeout,
+  ): Unit = OwnedActorSystem.shutdown(system = system, timeout = timeout)

@@ -1,22 +1,18 @@
 package com.worxbend.obs.websocket.client.server
 
-import com.worxbend.obs.websocket.client.{protocol, ObsConfig, ObsError}
-import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
+import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
+import com.worxbend.obs.websocket.client.transport.sttp.{rightValue, LocalWebSocketPeer}
 import _root_.sttp.client4.*
 import _root_.sttp.model.StatusCode
 import _root_.sttp.tapir.PublicEndpoint
 import _root_.sttp.tapir.client.sttp4.SttpClientInterpreter
 import _root_.sttp.tapir.server.stub4.TapirSyncStubInterpreter
 import ch.qos.logback.classic.spi.ILoggingEvent
-import TestResults.orFail
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
 class EndpointsSuite extends munit.FunSuite:
   private val httpEndpoint: _root_.sttp.model.Uri = uri"http://localhost"
-
-  // RFC 6455 close frame opcode: a scoped connection must shut its WebSocket down.
-  private val CloseOpcode: Int = 8
 
   // sttp's close only shuts down the client executor and leaves JDK keep-alive
   // connections open, which would block the server's graceful stop for its full
@@ -84,13 +80,13 @@ class EndpointsSuite extends munit.FunSuite:
     assertEquals(messages, Vector(expectedLog))
     assert(!messages.exists(_.contains("sensitive upstream detail")), messages)
 
-  /** Hello, Identify and Identified; `identifiedDelay` stalls the peer before it confirms identification. */
-  private def handshake(socket: java.net.Socket, identifiedDelay: FiniteDuration = Duration.Zero): Unit =
+  /** Hello, Identify and Identified, stalling `identifiedDelay` before the peer confirms identification. */
+  private def delayedHandshake(socket: java.net.Socket, identifiedDelay: FiniteDuration): Unit =
     LocalWebSocketPeer.upgrade(socket = socket)
-    LocalWebSocketPeer.send(socket = socket, text = """{"op":0,"d":{"obsWebSocketVersion":"5.6.3","rpcVersion":1}}""")
-    val _ = LocalWebSocketPeer.receive(socket = socket)
+    LocalWebSocketPeer.send(socket    = socket, text = LocalWebSocketPeer.Hello)
+    val _ = LocalWebSocketPeer.receiveMessage(socket = socket)
     ox.sleep(identifiedDelay)
-    LocalWebSocketPeer.send(socket = socket, text = """{"op":2,"d":{"negotiatedRpcVersion":1}}""")
+    LocalWebSocketPeer.send(socket = socket, text = LocalWebSocketPeer.Identified)
 
   test("health endpoint returns a JSON liveness response without OBS"):
     val response =
@@ -170,19 +166,15 @@ class EndpointsSuite extends munit.FunSuite:
     // The endpoint reuses immutable startup discovery: no second GetVersion.
     val getVersionRequests                   = 1
     def serve(socket: java.net.Socket): Unit =
-      handshake(socket = socket)
+      LocalWebSocketPeer.identify(socket = socket)
       for _ <- 1 to getVersionRequests do
-        val request = orFail(
-          result = protocol.Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2),
-          what   = "decode client frame",
-        )
-        val id = orFail(result = request.data.string(name = "requestId"), what = "requestId")
+        val id = LocalWebSocketPeer.receiveMessage(socket = socket).data.string(name = "requestId").rightValue
         LocalWebSocketPeer.send(
           socket = socket,
           text   =
             s"""{"op":7,"d":{"requestType":"GetVersion","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":{"obsVersion":"32.0.0","obsWebSocketVersion":"5.6.3","rpcVersion":1,"availableRequests":["GetVersion"],"supportedImageFormats":["png"],"platform":"linux","platformDescription":"test"}}}""",
         )
-      assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, CloseOpcode)
+      LocalWebSocketPeer.expectClose(socket = socket)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
       ObsReadService.live(config = ObsConfig(uri = uri)).version()
     assertEquals(result, Right(VersionInformation(obs = "32.0.0", websocket = "5.6.3")))
@@ -216,9 +208,9 @@ class EndpointsSuite extends munit.FunSuite:
   test("slow upgrade and handshake leave only the current total budget for discovery"):
     def serve(socket: java.net.Socket): Unit =
       ox.sleep(350.millis)
-      handshake(socket = socket, identifiedDelay = 350.millis)
-      val _ = LocalWebSocketPeer.receive(socket = socket) // Startup GetVersion; never answer it.
-      assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, CloseOpcode)
+      delayedHandshake(socket               = socket, identifiedDelay = 350.millis)
+      val _               = LocalWebSocketPeer.receive(socket = socket) // Startup GetVersion; never answer it.
+      LocalWebSocketPeer.expectClose(socket = socket)
       assertEquals(socket.getInputStream.read(), -1)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
       val started  = System.nanoTime()

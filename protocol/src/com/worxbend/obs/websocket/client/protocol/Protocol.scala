@@ -28,7 +28,8 @@ object Protocol:
   /** Renders `message` as an obs-websocket JSON frame.
     *
     * Throws `com.github.plokhotnyuk.jsoniter_scala.core.JsonWriterException` when a string value or key contains an
-    * unpaired UTF-16 surrogate; callers should treat this as an invalid request, not a transport defect.
+    * unpaired UTF-16 surrogate, or when nesting is deeper than 1024; callers should treat this as an invalid request,
+    * not a transport defect.
     */
   def encode(message: WireMessage): String = JsonValue.render(
     value = JsonObject(
@@ -39,9 +40,14 @@ object Protocol:
     )
   )
 
-  /** Internal: [[encode]] with an unpaired UTF-16 surrogate reported as an invalid request, not a transport defect. */
+  /** Internal: [[encode]] with an unpaired UTF-16 surrogate or nesting deeper than 1024 reported as an invalid
+    * request, not a transport defect.
+    */
   private[client] def encodeChecked(message: WireMessage): Either[ProtocolError, String] =
     try Right(encode(message = message))
     catch
-      case _: JsonWriterException =>
-        Left(ProtocolError(path = "$", message = "String contains an unpaired UTF-16 surrogate"))
+      case error: JsonWriterException =>
+        val reason =
+          if JsonValue.isEncodeNesting(error = error) then JsonValue.EncodeNestingReason
+          else "String contains an unpaired UTF-16 surrogate"
+        Left(ProtocolError(path = "$", message = reason))

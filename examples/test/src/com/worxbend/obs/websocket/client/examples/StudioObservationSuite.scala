@@ -1,6 +1,6 @@
 package com.worxbend.obs.websocket.client.examples
 
-import com.worxbend.obs.websocket.client.{Next, ObsError}
+import com.worxbend.obs.websocket.client.{Next, ObsError, OverflowPolicy}
 import com.worxbend.obs.websocket.client.protocol.Event
 import com.worxbend.obs.websocket.client.protocol.events.{ExitStarted, RecordStateChanged, StreamStateChanged}
 import java.util.concurrent.{CountDownLatch, TimeUnit}
@@ -12,7 +12,7 @@ import scala.collection.mutable
 import scala.concurrent.duration.*
 
 class StudioObservationSuite extends FunSuite:
-  private val overflow                           = StudioObservation.SubscriptionOverflow
+  private val overflow                           = OverflowPolicy.SubscriptionOverflow
   private val exit                               = Next.Item(ExitStarted())
   private def await(latch: CountDownLatch): Unit =
     // Do not evaluate a blocking wait inside munit.assert: clue capture locks the suite across the wait.

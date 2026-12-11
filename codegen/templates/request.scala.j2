@@ -34,12 +34,15 @@ final case class {{ name }}({{ fields.parameters(request.request_fields) }}) ext
 object {{ name }}:
   // Baseline request with every optional field omitted; exercises the constructor defaults.
   private[protocol] def minimal: {{ name }} = {{ name }}({{ fields.minimal_arguments(request.request_fields) }})
+  /** Decodes the known fields; unknown fields are ignored. Left names the first missing or mistyped field. */
   def decode(data: JsonObject): Either[ProtocolError, {{ name }}] = {{ fields.decode(name, request.request_fields) }}
 
 {{ source.see_doc('Response payload for [[' ~ name ~ ']].', response, name, provenance, request.response_fields) -}}
 final case class {{ response }}({{ fields.parameters(request.response_fields) }}):
+  /** Encodes the payload; `Field.Missing` values are omitted. */
   def toJson: JsonObject = {{ fields.encode(request.response_fields) }}
 
 {{ source.see_doc('JSON decoder for [[' ~ response ~ ']].', response, name, provenance) -}}
 object {{ response }}:
+  /** Decodes the known fields; unknown fields are ignored. Left names the first missing or mistyped field. */
   def decode(data: JsonObject): Either[ProtocolError, {{ response }}] = {{ fields.decode(response, request.response_fields) }}

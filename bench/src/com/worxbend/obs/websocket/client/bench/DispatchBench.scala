@@ -6,7 +6,7 @@ import com.worxbend.obs.websocket.client.util.Utf8
 import java.util.concurrent.TimeUnit
 import org.openjdk.jmh.annotations.*
 import org.openjdk.jmh.infra.Blackhole
-import ox.channels.Channel
+import ox.channels.{Channel, ChannelClosed}
 
 /** One decoded event frame through `SessionLogic.received`, no actor: stats, diagnostics, typed decode, fan-out.
   * Subscriber and diagnostic channels are drained every op, so no buffer ever fills.
@@ -47,16 +47,26 @@ class DispatchBench:
     require(logic.phase == ConnectionState.Ready, "session must be ready")
     events = Array.tabulate(subscribers): index =>
       val channel = Channel.buffered[Event](4)
-      require(
-        logic.subscribe(id = s"e$index", channel = channel, types = Set.empty, policy = OverflowPolicy.Fail).isRight
+      required(
+        result = logic.subscribe(id = s"e$index", channel = channel, types = Set.empty, policy = OverflowPolicy.Fail),
+        what   = "event subscription must register",
       )
       channel
     records = Array.tabulate(diagnostics): index =>
       val channel = Channel.buffered[SessionDiagnostic](4)
-      require(logic.subscribeDiagnostics(id = s"d$index", channel = channel).isRight)
+      required(
+        result = logic.subscribeDiagnostics(id = s"d$index", channel = channel),
+        what   = "diagnostic subscription must register",
+      )
       channel
     message = decoded(text = Frames.event)
     bytes   = Utf8.recordedLength(encodedBytes = Utf8.encodedLength(text = Frames.event))
+    require(logic.received(bytes = bytes, decoded = Right(message)), "event frame must be accepted")
+    (events.iterator ++ records.iterator).foreach: channel =>
+      channel.tryReceiveOrClosed() match
+        case null | _: ChannelClosed => throw new IllegalStateException("every subscriber must receive the event frame")
+        case _                       => ()
+    require(logic.phase == ConnectionState.Ready, "session must stay ready after dispatch")
 
   @Benchmark
   def received(bh: Blackhole): Unit =

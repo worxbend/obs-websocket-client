@@ -35,7 +35,11 @@ private[bench] object Payloads:
 
 /** Decodes a benchmark fixture, failing setup with the decode error instead of an opaque `None.get`. */
 private[bench] def decoded(text: String): WireMessage =
-  Protocol.decode(text = text).fold(error => throw new IllegalStateException(s"fixture must decode: $error"), identity)
+  required(result = Protocol.decode(text = text), what = "fixture must decode")
+
+/** Unwraps a benchmark setup result, failing setup with the carried error instead of a bare `isRight` check. */
+private[bench] def required[E, A](result: Either[E, A], what: String): A =
+  result.fold(error => throw new IllegalStateException(s"$what: $error"), identity)
 
 /** Deterministic obs-websocket 5.x frames. No randomness: every fork sees identical input. */
 private[bench] object Frames:

@@ -24,7 +24,7 @@ private[examples] object StudioObservation:
   private enum Phase:
     case Refreshing, Observing
 
-  private case class Pending(
+  final private case class Pending(
     events:          Vector[Event] = Vector.empty,
     coalesced:       Long = 0L,
     healthRequested: Boolean = false,
@@ -48,8 +48,8 @@ private[examples] object StudioObservation:
           val kept  = if index >= 0 then events.patch(index, Nil, 1) else events.tail
           copy(events = kept :+ event, coalesced = coalesced + 1, healthRequested = requestHealth)
 
-  private class Mailbox(capacity: Int, recovery: Boolean):
-    private val pending = new AtomicReference(Pending(phase = if recovery then Phase.Refreshing else Phase.Observing))
+  final private class Mailbox(capacity: Int, initialPhase: Phase):
+    private val pending = new AtomicReference(Pending(phase = initialPhase))
     private val wake    = Channel.buffered[Unit](1)
 
     def offer(event: Event): Unit =
@@ -75,13 +75,9 @@ private[examples] object StudioObservation:
 
     def goodbye: Option[String] = pending.get().goodbye
 
-  /** Core's [[OverflowPolicy.SubscriptionOverflow]] constant: a subscription that overflows its buffer fails with
-    * exactly this error, which is the only failure the monitor recovers from.
-    */
-  private[examples] val SubscriptionOverflow: ObsError = OverflowPolicy.SubscriptionOverflow
-
-  /** The recovery budget is cumulative for this monitor invocation: repeated overflow cannot become an endless
-    * resubscribe/request loop. No time-based application refresh or retry task is installed.
+  /** Only [[OverflowPolicy.SubscriptionOverflow]] is recovered from. The recovery budget is cumulative for this
+    * monitor invocation: repeated overflow cannot become an endless resubscribe/request loop. No time-based
+    * application refresh or retry task is installed.
     */
   def run(source: Source, report: String => Unit, options: StudioMonitor.MonitorOptions): Either[ObsError, Unit] =
     options.validate.flatMap: _ =>
@@ -89,8 +85,9 @@ private[examples] object StudioObservation:
         @tailrec
         def loop(recoveries: Int): Either[ObsError, Unit] =
           source.withEvents(read => observe(read, source, report, options, recoveries)).flatten match
-            case Left(SubscriptionOverflow) if recoveries < options.maxOverflowRecoveries => loop(recoveries + 1)
-            case terminal                                                                 => terminal
+            case Left(OverflowPolicy.SubscriptionOverflow) if recoveries < options.maxOverflowRecoveries =>
+              loop(recoveries + 1)
+            case terminal => terminal
         loop(recoveries = 0)
       catch
         case NonFatal(cause) =>
@@ -103,10 +100,15 @@ private[examples] object StudioObservation:
     options:    StudioMonitor.MonitorOptions,
     recoveries: Int,
   ): Either[ObsError, Unit] = supervised:
-    val mailbox    = new Mailbox(capacity = options.pendingCapacity, recovery = recoveries > 0)
-    val generation = new Generation(source = source, report = report, mailbox = mailbox, recoveries = recoveries)
-    val terminal   = Channel.buffered[Next[Event]](2)
-    val worker     = fork:
+    val kind         = if recoveries > 0 then SnapshotKind.Recovery else SnapshotKind.Baseline
+    val initialPhase = kind match
+      case SnapshotKind.Recovery                           => Phase.Refreshing
+      case SnapshotKind.Baseline | SnapshotKind.Transition => Phase.Observing
+    val mailbox    = new Mailbox(capacity = options.pendingCapacity, initialPhase = initialPhase)
+    val generation =
+      new Generation(source = source, report = report, mailbox = mailbox, kind = kind, recoveries = recoveries)
+    val terminal = Channel.buffered[Next[Event]](2)
+    val worker   = fork:
       val result = generation.work()
       result.left.foreach(error => terminal.send(Next.Failed(error)))
       result
@@ -115,12 +117,14 @@ private[examples] object StudioObservation:
     terminal.receive() match
       case Next.Failed(error) => Left(error) // scope cancellation discards this generation's pending work
       case end                =>
-        val goodbye = end match
-          case Next.Item(event) => StudioMonitor.describe(event)
-          case _                => None
-        mailbox.finish(goodbye)
+        mailbox.finish(goodbye = goodbye(end = end))
         timeoutOption(options.shutdownTimeout)(worker.join())
           .getOrElse(Left(ObsError.Timeout(operation = "studio monitor shutdown")))
+
+  /** The farewell line for the event that ended the stream, if it has one. */
+  private def goodbye(end: Next[Event]): Option[String] = end match
+    case Next.Item(event) => StudioMonitor.describe(event)
+    case _                => None
 
   @tailrec
   private def drain(read: () => Next[Event], mailbox: Mailbox): Next[Event] =
@@ -132,8 +136,13 @@ private[examples] object StudioObservation:
       case end => end
 
   /** One subscription generation: the scoped worker that reports its snapshots and drained batches. */
-  final private class Generation(source: Source, report: String => Unit, mailbox: Mailbox, recoveries: Int):
-    private val kind       = if recoveries > 0 then SnapshotKind.Recovery else SnapshotKind.Baseline
+  final private class Generation(
+    source:     Source,
+    report:     String => Unit,
+    mailbox:    Mailbox,
+    kind:       SnapshotKind,
+    recoveries: Int,
+  ):
     private val recovering = kind == SnapshotKind.Recovery
 
     def work(): Either[ObsError, Unit] =

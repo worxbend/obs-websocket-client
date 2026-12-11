@@ -8,7 +8,7 @@ import com.worxbend.obs.websocket.client.reconnect.{
   ReconnectPolicy,
 }
 import com.worxbend.obs.websocket.client.transport.TransportErrors
-import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer.Opcode
+import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer.{ObsOp, Opcode}
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError, ObsSession}
 import munit.FunSuite
 import ox.{fork, forkCancellable, supervised}
@@ -91,7 +91,7 @@ abstract class BackendContractSuite extends FunSuite:
   private def respondIdentify(socket: java.net.Socket): Unit =
     var frame = LocalWebSocketPeer.receive(socket = socket)
     while frame._1 == Opcode.Pong do frame = LocalWebSocketPeer.receive(socket = socket)
-    assertEquals(Protocol.decode(text = frame._2).rightValue.op, 1)
+    assertEquals(Protocol.decode(text = frame._2).rightValue.op, ObsOp.Identify)
     LocalWebSocketPeer.send(socket = socket, text = LocalWebSocketPeer.Identified)
 
   test(s"$backendName: real WebSocket handshake, fragmented Hello, version discovery, clean scoped close"):
@@ -125,11 +125,15 @@ abstract class BackendContractSuite extends FunSuite:
       LocalWebSocketPeer.upgrade(socket = socket)
       LocalWebSocketPeer.send(socket    = socket, text = LocalWebSocketPeer.Hello)
       respondIdentify(socket            = socket)
-      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, 6)
+      // op 6 here is the client's discovery GetVersion
+      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, ObsOp.Request)
       // Code 3328 = 0x0D00; LocalWebSocketPeer payloads are UTF-8, so both bytes must stay ASCII.
       LocalWebSocketPeer.send(socket = socket, text = "\r\u0000", opcode = Opcode.Close)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
-      connect(config = ObsConfig(uri = uri), options = defaultOptions)(use = _.rawRequest(requestType = "GetVersion"))
+      connect(
+        config  = ObsConfig(uri = uri),
+        options = defaultOptions,
+      )(use = _ => fail(message = "discovery is withheld; the callback must not run"))
     assertEquals(result, Left(ObsError.Transport(message = "WebSocket closed", closeCode = Some(3328))))
 
   test(s"$backendName: an oversized inbound message fails fast and tears the connection down"):
@@ -137,12 +141,13 @@ abstract class BackendContractSuite extends FunSuite:
       LocalWebSocketPeer.upgrade(socket = socket)
       LocalWebSocketPeer.send(socket    = socket, text = LocalWebSocketPeer.Hello)
       respondIdentify(socket            = socket)
-      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, 6)
+      // op 6 here is the client's discovery GetVersion
+      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, ObsOp.Request)
       LocalWebSocketPeer.send(socket = socket, text = "x" * 512)
       assertAbortedConnection(socket = socket)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
       connect(config = ObsConfig(uri = uri, maxMessageBytes = 256), options = defaultOptions)(
-        use = _.rawRequest(requestType = "GetVersion")
+        use = _ => fail(message = "discovery is withheld; the callback must not run")
       )
     assertEquals(result, Left(ObsError.MessageTooLarge(message = "Incoming message exceeds configured byte limit")))
 
@@ -259,10 +264,14 @@ abstract class BackendContractSuite extends FunSuite:
       LocalWebSocketPeer.upgrade(socket = socket)
       LocalWebSocketPeer.send(socket    = socket, text = LocalWebSocketPeer.Hello)
       respondIdentify(socket            = socket)
-      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, 6)
+      // op 6 here is the client's discovery GetVersion
+      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, ObsOp.Request)
       LocalWebSocketPeer.send(socket = socket, text = "", opcode = Opcode.Close)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
-      connect(config = ObsConfig(uri = uri), options = defaultOptions)(use = _.rawRequest(requestType = "GetVersion"))
+      connect(
+        config  = ObsConfig(uri = uri),
+        options = defaultOptions,
+      )(use = _ => fail(message = "discovery is withheld; the callback must not run"))
     assertEquals(
       result,
       Left(ObsError.Transport(message = "WebSocket closed", closeCode = expectedCleanCloseCode)),
@@ -276,7 +285,7 @@ abstract class BackendContractSuite extends FunSuite:
       LocalWebSocketPeer.answerDiscovery(socket = socket)
       // The callback's request lands; the server then drops the connection with a retryable shutdown code
       // (1011: valid per pekko-http's CloseCodes and retryable per ReconnectPolicy).
-      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, 6)
+      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, ObsOp.Request)
       LocalWebSocketPeer.sendClose(socket = socket, statusCode = 1011)
     def secondConnection(socket: java.net.Socket): Unit =
       LocalWebSocketPeer.upgrade(socket         = socket)
@@ -317,7 +326,7 @@ abstract class BackendContractSuite extends FunSuite:
       LocalWebSocketPeer.send(socket            = socket, text = LocalWebSocketPeer.Hello)
       respondIdentify(socket                    = socket)
       LocalWebSocketPeer.answerDiscovery(socket = socket)
-      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, 6)
+      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, ObsOp.Request)
       inFlight.countDown()
       // Response withheld. Scope exit must still send Close and free the socket.
       LocalWebSocketPeer.expectClose(socket = socket)

@@ -1,30 +1,22 @@
 package com.worxbend.obs.websocket.client.examples
 
 import com.worxbend.obs.websocket.client.ObsConfig
-import com.worxbend.obs.websocket.client.protocol.Protocol
-import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
+import com.worxbend.obs.websocket.client.transport.sttp.{rightValue, LocalWebSocketPeer}
 import java.io.ByteArrayOutputStream
 import java.net.Socket
 import munit.FunSuite
-import TestResults.orFail
 
 class QuickstartSuite extends FunSuite:
   private def serve(socket: Socket): Unit =
-    LocalWebSocketPeer.upgrade(socket = socket)
-    LocalWebSocketPeer.send(socket = socket, text = """{"op":0,"d":{"obsWebSocketVersion":"5.7.0","rpcVersion":1}}""")
-    val _ = LocalWebSocketPeer.receive(socket = socket)
-    LocalWebSocketPeer.send(socket = socket, text = """{"op":2,"d":{"negotiatedRpcVersion":1}}""")
+    LocalWebSocketPeer.identify(socket = socket)
     // Three requests arrive in order: the internal GetVersion capability probe that ObsClient.run sends before
     // invoking user code, then Quickstart's own GetVersion and GetSceneList. The probe has no shared named
     // constant; removing it or the discovery requests requires adjusting this count.
     for _ <- 1 to 3 do
-      val request = orFail(
-        result = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2),
-        what   = "decode client frame",
-      ).data
-      val kind = orFail(result = request.string(name = "requestType"), what = "requestType")
-      val id   = orFail(result = request.string(name = "requestId"), what = "requestId")
-      val data = if kind == "GetVersion" then
+      val request = LocalWebSocketPeer.receiveMessage(socket = socket).data
+      val kind    = request.string(name = "requestType").rightValue
+      val id      = request.string(name = "requestId").rightValue
+      val data    = if kind == "GetVersion" then
         """{"obsVersion":"32.0","obsWebSocketVersion":"5.7.0","rpcVersion":1,"availableRequests":["GetVersion","GetSceneList"],"supportedImageFormats":["png"],"platform":"linux","platformDescription":"test peer"}"""
       else
         """{"currentProgramSceneName":null,"currentProgramSceneUuid":null,"currentPreviewSceneName":null,"currentPreviewSceneUuid":null,"scenes":[]}"""
@@ -33,7 +25,7 @@ class QuickstartSuite extends FunSuite:
         text   =
           s"""{"op":7,"d":{"requestType":"$kind","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":$data}}""",
       )
-    assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
+    LocalWebSocketPeer.expectClose(socket = socket)
 
   test("read-only discovery returns version and scene catalog"):
     val result = LocalWebSocketPeer.run(server = serve): uri =>

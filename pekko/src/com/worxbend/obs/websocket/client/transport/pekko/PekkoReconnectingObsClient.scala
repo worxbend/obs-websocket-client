@@ -10,8 +10,7 @@ import com.worxbend.obs.websocket.client.reconnect.{
   ReconnectTiming,
 }
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError, ObsSession}
-import org.apache.pekko.actor.ActorSystem
-import ox.{resourceScope, useInScope}
+import ox.resourceScope
 
 /** Opt-in reconnect over the Pekko backend. Each successful attempt invokes a fresh, explicitly identified callback.
   * Requests from old generations are never retained or resubmitted. Applications must recreate their local event
@@ -40,7 +39,7 @@ object PekkoReconnectingObsClient:
     config.validate.flatMap(_ => options.validate).flatMap: validOptions =>
       // One owned system for the whole run; each attempt aborts only its own transport.
       resourceScope:
-        val system    = useInScope(ActorSystem(name = PekkoObsClient.newSystemName()))(PekkoObsClient.shutdownSystem(_))
+        val system    = OwnedActorSystem.acquire()
         val connector = new ReconnectConnector:
           def connect[B](attemptConfig: ObsConfig)(consume: ObsSession => B): Either[ObsError, B] =
             PekkoObsClient.withNativeSystem(system = system, config = attemptConfig, options = validOptions)(use =

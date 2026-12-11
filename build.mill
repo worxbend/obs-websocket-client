@@ -110,16 +110,23 @@ trait PinnedPython extends mill.pythonlib.PythonModule:
   def interpreterVersion = Task.Source(mill.api.BuildCtx.workspaceRoot / ".python-version")
   def hostInterpreter    = Task.Input:
     val command = Task.env.getOrElse("OBS_CODEGEN_PYTHON", "python3")
-    val probe   = os.proc(
-      command,
-      "-c",
-      "import os,sys; print('.'.join(map(str,sys.version_info[:3]))); print(os.path.realpath(sys.executable))",
-    )
-      .call().out.text().trim.linesIterator.toSeq
+    val hint    = "set OBS_CODEGEN_PYTHON to a Python interpreter"
+    val result  =
+      try
+        os.proc(
+          command,
+          "-c",
+          "import os,sys; print('.'.join(map(str,sys.version_info[:3]))); print(os.path.realpath(sys.executable))",
+        ).call(check = false)
+      catch
+        case cause: java.io.IOException =>
+          throw new IllegalStateException(s"'$command' could not be run as a Python interpreter; $hint", cause)
+    if result.exitCode != 0 then
+      throw new IllegalStateException(s"'$command' could not be run as a Python interpreter; $hint")
+    val probe = result.out.text().trim.linesIterator.toSeq
     require(
       probe.size == 2,
-      s"'$command' did not report a Python version and executable (got: ${probe.mkString(" | ")}); " +
-        "set OBS_CODEGEN_PYTHON to a Python interpreter",
+      s"'$command' did not report a Python version and executable (got: ${probe.mkString(" | ")}); $hint",
     )
     (probe.head, PathRef(os.Path(probe(1))))
   def hostPythonCommand = Task:

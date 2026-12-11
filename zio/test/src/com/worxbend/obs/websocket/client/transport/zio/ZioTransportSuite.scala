@@ -133,10 +133,10 @@ class ZioTransportSuite extends FunSuite:
     var aborted = false
     val peer    = new Peer(frames = Nil, failure = Some(new InterruptedException("teardown")))
     val socket  = transport(peer = peer, abort = () => aborted = true)
-    socket.close()
-    assert(aborted)
-    assert(Thread.currentThread().isInterrupted)
-    val _ = Thread.interrupted()
+    try
+      socket.close()
+      assert(aborted)
+    finally assert(Thread.interrupted(), "close must restore the interrupt flag")
 
   test("incoming limit counts large fragments without materializing encoded copies"):
     val fragment = "é" * 3000
@@ -184,17 +184,18 @@ class ZioTransportSuite extends FunSuite:
     * write runs on a ZIO executor thread, which scope joins cannot await, so completion is signalled through a latch.
     */
   final private class BlockedPeer(frames: List[WebSocketFrame]) extends FakeSocket(frames = frames):
-    private val started                          = ox.channels.Channel.buffered[Unit](1)
+    private val started                          = new java.util.concurrent.CountDownLatch(1)
     private val released                         = new java.util.concurrent.Semaphore(0)
     val finished                                 = new java.util.concurrent.CountDownLatch(1)
     override def receive(): Task[WebSocketFrame] = ZIO.succeed(nextFrame())
     override def send(frame: WebSocketFrame, isContinuation: Boolean): Task[Unit] =
       ZIO.attemptBlocking:
-        val _ = started.trySendOrClosed(())
+        started.countDown()
         released.acquireUninterruptibly()
         val _ = finished.countDown()
-    def awaitWrite(): Unit = started.receive()
-    def abort(): Unit      = released.release(10)
+    def awaitWrite(): Unit =
+      assert(started.await(5, java.util.concurrent.TimeUnit.SECONDS), "backend write must start")
+    def abort(): Unit = released.release(10)
 
   private def blockedTransport(peer: BlockedPeer): ZioTransport =
     new ZioTransport(
@@ -226,27 +227,29 @@ class ZioTransportSuite extends FunSuite:
 
   test("caller interruption aborts an in-progress write before the scope can join it"):
     val peer = new BlockedPeer(frames = Nil)
-    ox.supervised:
-      val sending = ox.forkCancellable(blockedTransport(peer = peer).send(text = "{}"))
-      peer.awaitWrite()
-      val _ = sending.cancel()
-      assert(peer.finished.await(10, java.util.concurrent.TimeUnit.SECONDS))
+    ox.timeout(2.seconds):
+      ox.supervised:
+        val sending = ox.forkCancellable(blockedTransport(peer = peer).send(text = "{}"))
+        peer.awaitWrite()
+        val _ = sending.cancel()
+    assert(peer.finished.await(10, java.util.concurrent.TimeUnit.SECONDS))
 
   /** Models a foreign backend whose read blocks indefinitely until its socket is aborted. */
   final private class SilentPeer(frames: List[WebSocketFrame] = Nil) extends FakeSocket(frames = frames):
-    private val started                          = ox.channels.Channel.buffered[Unit](1)
+    private val started                          = new java.util.concurrent.CountDownLatch(1)
     private val gate                             = new java.util.concurrent.Semaphore(0)
     @volatile var aborted                        = false
     override def receive(): Task[WebSocketFrame] =
       ZIO.attemptBlocking:
         if hasNextFrame then nextFrame()
         else
-          val _ = started.trySendOrClosed(())
+          started.countDown()
           gate.acquireUninterruptibly()
           throw new IOException("read aborted")
     override def send(frame: WebSocketFrame, isContinuation: Boolean): Task[Unit] = ZIO.unit
-    def awaitRead(): Unit                                                         = started.receive()
-    def abort(): Unit                                                             =
+    def awaitRead(): Unit                                                         =
+      assert(started.await(5, java.util.concurrent.TimeUnit.SECONDS), "backend read must start")
+    def abort(): Unit =
       aborted = true
       gate.release(10)
 
@@ -302,10 +305,11 @@ class ZioTransportSuite extends FunSuite:
   test("caller interruption aborts a receive waiting inside the idle deadline"):
     val peer      = new SilentPeer
     val transport = idleTransport(peer = peer, deadline = 10.seconds)
-    ox.supervised:
-      val receiving = ox.forkCancellable(transport.receive())
-      peer.awaitRead()
-      val _ = receiving.cancel()
+    ox.timeout(2.seconds):
+      ox.supervised:
+        val receiving = ox.forkCancellable(transport.receive())
+        peer.awaitRead()
+        val _ = receiving.cancel()
     assert(peer.aborted)
 
   /** Models a backend operation that fails with an unmapped exception type once the abort lands. */
@@ -318,8 +322,9 @@ class ZioTransportSuite extends FunSuite:
         started.release()
         released.acquireUninterruptibly()
         throw new java.util.concurrent.CancellationException("pool cancelled after abort")
-    def awaitSend(): Unit = started.acquire()
-    def abort(): Unit     = released.release(10)
+    def awaitSend(): Unit =
+      assert(started.tryAcquire(5, java.util.concurrent.TimeUnit.SECONDS), "backend send must start")
+    def abort(): Unit = released.release(10)
 
   test("a post-abort write failure maps to a transport error instead of a foreign defect"):
     val peer      = new CancellingPeer
@@ -332,6 +337,7 @@ class ZioTransportSuite extends FunSuite:
       writeTimeout    = 10.seconds,
     )
     val sending = new Thread(() => result.put(transport.send(text = "{}")))
+    sending.setDaemon(true)
     sending.start()
     peer.awaitSend()
     transport.close()

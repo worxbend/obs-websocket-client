@@ -2,6 +2,7 @@ package com.worxbend.obs.websocket.client.transport.okhttp
 
 import com.worxbend.obs.websocket.client.reconnect.ReconnectPolicy
 import com.worxbend.obs.websocket.client.transport.sttp.{rightValue, LocalWebSocketPeer}
+import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer.{Fin, ObsOp, Opcode, Rsv1}
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
 import java.net.{InetAddress, ServerSocket, SocketTimeoutException}
 import java.nio.charset.StandardCharsets.UTF_8
@@ -16,16 +17,14 @@ class OkHttpObsClientSuite extends FunSuite:
 
   test("read idle deadline aborts a stalled connection and still releases TCP"):
     def serve(socket: java.net.Socket): Unit =
-      LocalWebSocketPeer.upgrade(socket = socket)
-      LocalWebSocketPeer.send(socket    = socket, text = Hello)
-      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, 1)
-      LocalWebSocketPeer.send(socket = socket, text = LocalWebSocketPeer.Identified)
-      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, 6)
+      LocalWebSocketPeer.identify(socket = socket, hello = Hello)
+      // op 6 here is the client's discovery GetVersion
+      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, ObsOp.Request)
       assertEquals(socket.getInputStream.read(), -1, "A force-aborted connection must still release TCP")
     val options = OkHttpOptions(readIdleTimeout = Some(100.millis))
     val result  = LocalWebSocketPeer.run(server = serve): uri =>
       OkHttpObsClient.connect(config = ObsConfig(uri = uri), options = options)(use =
-        _.rawRequest(requestType = "GetVersion")
+        _ => fail(message = "discovery is withheld; the callback must not run")
       )
     assertEquals(result, Left(ObsError.Timeout(operation = "read")))
 
@@ -51,7 +50,7 @@ class OkHttpObsClientSuite extends FunSuite:
       assert(!request.toLowerCase.contains("sec-websocket-extensions"), "No extension may be offered")
       LocalWebSocketPeer.acceptUpgrade(socket = socket, request = request)
       LocalWebSocketPeer.send(socket          = socket, text    = Hello)
-      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, 1)
+      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, ObsOp.Identify)
       LocalWebSocketPeer.send(socket            = socket, text = LocalWebSocketPeer.Identified)
       LocalWebSocketPeer.answerDiscovery(socket = socket)
       LocalWebSocketPeer.expectClose(socket     = socket)
@@ -76,11 +75,11 @@ class OkHttpObsClientSuite extends FunSuite:
         request      = request,
         extraHeaders = Vector("Sec-WebSocket-Extensions: permessage-deflate"),
       )
-      LocalWebSocketPeer.sendRaw(socket = socket, firstByte = 0xc1, payload = compressed)
+      LocalWebSocketPeer.sendRaw(socket = socket, firstByte = Fin | Rsv1 | Opcode.Text, payload = compressed)
       // Reaching EOF within the socket timeout proves TCP is released. Identify would be the client's first frame.
       val received = socket.getInputStream.readAllBytes()
       assert(
-        received.isEmpty || (received(0) & 0x0f) != LocalWebSocketPeer.Opcode.Text,
+        received.isEmpty || (received(0) & 0x0f) != Opcode.Text,
         "The client must not Identify over a compressed Hello",
       )
     val result = LocalWebSocketPeer.run(server = serve): uri =>

@@ -1,6 +1,5 @@
 package com.worxbend.obs.websocket.client.transport.zio
 
-import com.worxbend.obs.websocket.client.protocol.Protocol
 import com.worxbend.obs.websocket.client.reconnect.{ReconnectDecision, ReconnectPolicy, ReconnectTiming}
 import com.worxbend.obs.websocket.client.transport.{HandshakeHeaders, JdkClientOptions}
 import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
@@ -37,18 +36,9 @@ class ZioReconnectingObsClientSuite extends FunSuite:
         else ZioObsClient.connect(config = config, options = options, clientOptions = clientOptions)(use = use)
 
     def serve(socket: java.net.Socket): Unit =
-      LocalWebSocketPeer.upgrade(socket = socket)
-      LocalWebSocketPeer.send(socket = socket, text = """{"op":0,"d":{"obsWebSocketVersion":"5.7.0","rpcVersion":1}}""")
-      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get.op, 1)
-      LocalWebSocketPeer.send(socket = socket, text = """{"op":2,"d":{"negotiatedRpcVersion":1}}""")
-      val request = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get
-      val id      = request.data.string(name = "requestId").toOption.get
-      LocalWebSocketPeer.send(
-        socket = socket,
-        text   =
-          s"""{"op":7,"d":{"requestType":"GetVersion","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":{"availableRequests":[]}}}""",
-      )
-      assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
+      LocalWebSocketPeer.identify(socket        = socket)
+      LocalWebSocketPeer.answerDiscovery(socket = socket)
+      LocalWebSocketPeer.expectClose(socket     = socket)
 
     val desired = EventSubscriptions.fromLong(value = 65536).toOption.get
     val result  = LocalWebSocketPeer.runAll(scripts = List(serve, serve)): uri =>

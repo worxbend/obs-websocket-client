@@ -10,7 +10,7 @@ import scala.concurrent.duration.*
 import sttp.capabilities.zio.ZioStreams
 import sttp.client4.httpclient.zio.HttpClientZioBackend
 import sttp.client4.testing.ResponseStub
-import sttp.client4.{GenericRequest, SttpClientException, WebSocketStreamBackend}
+import sttp.client4.{GenericRequest, SttpClientException, UriContext, WebSocketStreamBackend}
 
 /** ZIO-specific client cases; the cross-backend wire contract lives in [[ZioContractSuite]]. */
 class ZioObsClientSuite extends FunSuite:
@@ -46,9 +46,9 @@ class ZioObsClientSuite extends FunSuite:
       ZioObsClient.websocketUri(config = ObsConfig(uri = "ws://localhost:invalid")),
       Left(ObsError.InvalidConfiguration(message = "Invalid WebSocket URI")),
     )
-    assert(ZioObsClient.websocketUri(config = ObsConfig()).isRight)
+    assertEquals(ZioObsClient.websocketUri(config = ObsConfig()), Right(uri"ws://localhost:4455"))
 
-  test("client options apply proxy and TLS configuration to the owned JDK client"):
+  test("client options route the owned JDK client through the configured proxy selector"):
     val unreachable = ProxySelector.of(new java.net.InetSocketAddress("127.0.0.1", 1))
     val selected    = new AtomicBoolean(false)
     val proxy       = new ProxySelector:
@@ -57,11 +57,8 @@ class ZioObsClientSuite extends FunSuite:
         unreachable.select(uri)
       def connectFailed(uri: java.net.URI, address: java.net.SocketAddress, error: java.io.IOException): Unit =
         unreachable.connectFailed(uri, address, error)
-    val clientOptions = JdkClientOptions(
-      proxy      = Some(proxy),
-      sslContext = Some(javax.net.ssl.SSLContext.getDefault),
-    )
-    val result =
+    val clientOptions = JdkClientOptions(proxy = Some(proxy))
+    val result        =
       ZioObsClient.connect(config = ObsConfig(uri = "ws://127.0.0.1:1"), clientOptions = clientOptions)(_ => ())
     assert(selected.get(), "The owned JDK client must consult the configured proxy selector")
     assertEquals(result, Left(ObsError.Transport(message = "WebSocket connection failed")))

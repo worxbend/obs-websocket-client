@@ -25,7 +25,9 @@ final case class {{ name }}({{ fields.parameters(event.fields) }}) extends Event
 
 {{ source.see_doc('JSON decoder for [[' ~ name ~ ']] events.', name, name, provenance) -}}
 object {{ name }}:
+  /** Selects decoded [[{{ name }}]] events for typed subscriptions. */
   val selector: EventSelector[{{ name }}] = EventSelector({{ name | quote }}):
     case event: {{ name }} => Some(event)
     case _ => None
+  /** Decodes the known fields; unknown fields are ignored. Left names the first missing or mistyped field. */
   def decode(data: JsonObject): Either[ProtocolError, {{ name }}] = {{ fields.decode(name, event.fields) }}

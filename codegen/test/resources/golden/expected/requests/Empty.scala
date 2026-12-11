@@ -19,6 +19,7 @@ final case class Empty() extends Request[EmptyResponse]:
 object Empty:
   // Baseline request with every optional field omitted; exercises the constructor defaults.
   private[protocol] def minimal: Empty = Empty()
+  /** Decodes the known fields; unknown fields are ignored. Left names the first missing or mistyped field. */
   def decode(data: JsonObject): Either[ProtocolError, Empty] = 
     val _ = data // Empty payloads deliberately accept unknown future fields.
     Right(Empty())
@@ -28,6 +29,7 @@ object Empty:
   * Upstream: [[https://example.com/obs/blob/fixture/docs/generated/protocol.md#empty EmptyResponse]]
   */
 final case class EmptyResponse():
+  /** Encodes the payload; `Field.Missing` values are omitted. */
   def toJson: JsonObject = JsonObject.empty
 
 /** JSON decoder for [[EmptyResponse]].
@@ -35,6 +37,7 @@ final case class EmptyResponse():
   * Upstream: [[https://example.com/obs/blob/fixture/docs/generated/protocol.md#empty EmptyResponse]]
   */
 object EmptyResponse:
+  /** Decodes the known fields; unknown fields are ignored. Left names the first missing or mistyped field. */
   def decode(data: JsonObject): Either[ProtocolError, EmptyResponse] = 
     val _ = data // Empty payloads deliberately accept unknown future fields.
     Right(EmptyResponse())

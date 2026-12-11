@@ -7,7 +7,9 @@ import scala.util.control.Exception.catching
 
 /** Decoded compressed image bytes; decoding does not parse an image or access the filesystem. */
 final class Screenshot private (val mediaType: String, private val data: Array[Byte]):
-  /** Immutable view of the decoded bytes, built on first access. */
+  /** Immutable view of the decoded bytes. Boxed and cached on first access (several bytes of heap per image byte, kept
+    * while this screenshot is reachable); prefer [[toByteArray]] for large images or I/O.
+    */
   lazy val bytes: Vector[Byte] = data.toVector
 
   /** Defensive copy of the decoded bytes; mutating the result never affects this screenshot. */

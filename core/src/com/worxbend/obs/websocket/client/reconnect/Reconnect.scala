@@ -92,7 +92,7 @@ object Reconnect:
         case Left(invalid) => Step.Done(result = Left(invalid))
         case Right(delay)  =>
           val next = state.copy(retries = state.retries + 1, generations = state.generations + 1L)
-          gap.foreach(notify(onNotice = onNotice, _))
+          gap.foreach(notice => notify(onNotice = onNotice, notice = notice))
           notify(
             onNotice = onNotice,
             notice   = ReconnectNotice.RetryScheduled(retryNumber = next.retries, delay = delay, cause = error),

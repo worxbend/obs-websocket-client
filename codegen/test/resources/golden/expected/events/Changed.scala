@@ -19,9 +19,11 @@ final case class Changed(`payloadRequestType`: String, `parent.child`: Field[Boo
   * Upstream: [[https://example.com/obs/blob/fixture/docs/generated/protocol.md#changed Changed]]
   */
 object Changed:
+  /** Selects decoded [[Changed]] events for typed subscriptions. */
   val selector: EventSelector[Changed] = EventSelector("Changed"):
     case event: Changed => Some(event)
     case _ => None
+  /** Decodes the known fields; unknown fields are ignored. Left names the first missing or mistyped field. */
   def decode(data: JsonObject): Either[ProtocolError, Changed] = 
     for
       `payloadRequestType` <- data.required("requestType", ValueCodec.string)

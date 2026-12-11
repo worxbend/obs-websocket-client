@@ -29,6 +29,29 @@ class ProtocolSuite extends FunSuite:
       )
     )
 
+  /** `depth` arrays nested around an empty array; the innermost array sits at depth `depth`. */
+  private def nestedArrays(depth: Int): JsonValue =
+    val innermost: JsonValue = JsonValue.Arr(value = Vector.empty)
+    (1 to depth).foldLeft(innermost)((inner, _) => JsonValue.Arr(value = Vector(inner)))
+
+  test("encodeChecked rejects request data nested deeper than the encode limit"):
+    val message = WireMessage(op = 6, data = JsonObject(fields = Map("requestData" -> nestedArrays(depth = 2000))))
+    assertEquals(
+      Protocol.encodeChecked(message = message),
+      Left(ProtocolError(path = "$", message = "JSON nesting exceeds 1024")),
+    )
+
+  test("render accepts a value nested exactly to the encode limit"):
+    assert(JsonValue.render(value = nestedArrays(depth = 1024)).startsWith("[" * 1025))
+    val _ = intercept[JsonWriterException](JsonValue.render(value = nestedArrays(depth = 1025)))
+
+  test("encodeChecked keeps the unpaired-surrogate message"):
+    val message = WireMessage(op = 6, data = JsonObject(fields = Map("x" -> JsonValue.Str(value = "\uD800"))))
+    assertEquals(
+      Protocol.encodeChecked(message = message),
+      Left(ProtocolError(path = "$", message = "String contains an unpaired UTF-16 surrogate")),
+    )
+
   test("malformed JSON never leaks its content"):
     List("secret", "{\"password\":\"secret\"", "[1,}", "{\"x\":1]", "[1}").foreach: input =>
       assertEquals(JsonValue.parse(text = input), Left(ProtocolError(path = "$", message = malformedJsonMessage)))

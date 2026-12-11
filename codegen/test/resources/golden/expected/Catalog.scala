@@ -3,9 +3,11 @@ package com.worxbend.obs.websocket.client.protocol
 
 /** Generated catalog of the pinned request types with typed decoders and raw fallbacks. */
 object Catalog:
+  /** Wire request names in schema order. */
   val requestNames: Vector[String] = Vector("Empty", "Example")
   private[protocol] val minimalRequests: Vector[Request[?]] = Vector(requests.Empty.minimal, requests.Example.minimal)
   private val decodeRequestDecoders: Map[String, JsonObject => Either[ProtocolError, Request[?]]] = decodeRequest0
+  /** Decodes a known request; unknown names fall back to [[RawRequest]]. */
   def decodeRequest(name: String, data: JsonObject): Either[ProtocolError, Request[?]] =
     decodeRequestDecoders.get(name).fold[Either[ProtocolError, Request[?]]](Right(RawRequest(name, data)))(_(data))
   private def decodeRequest0: Map[String, JsonObject => Either[ProtocolError, Request[?]]] = Map(

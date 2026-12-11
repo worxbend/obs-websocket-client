@@ -4,10 +4,22 @@ import cats.effect.IO
 import cats.effect.std.Dispatcher
 import com.worxbend.obs.websocket.client.transport.JdkClientOptions
 import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
+import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer.ObsOp
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
 import Fs2Runner.given
 import java.io.IOException
-import java.net.{InetSocketAddress, Proxy, ProxySelector, Socket, SocketAddress, URI}
+import java.net.{
+  InetAddress,
+  InetSocketAddress,
+  Proxy,
+  ProxySelector,
+  ServerSocket,
+  Socket,
+  SocketAddress,
+  SocketTimeoutException,
+  URI,
+}
+import java.nio.charset.StandardCharsets.UTF_8
 import java.net.http.HttpClient
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
@@ -88,6 +100,36 @@ class Fs2ObsClientSuite extends FunSuite:
             abortConnection = () => fail("No connection acquired"),
           )(_ => ())
         assertEquals(result, Left(ObsError.Transport(message = "WebSocket upgrade rejected")))
+
+  test("upgrade redirects are refused rather than followed"):
+    val target = new ServerSocket(0, 1, InetAddress.getLoopbackAddress)
+    try
+      def redirect(socket: Socket): Unit =
+        val _        = LocalWebSocketPeer.readHeaders(socket = socket)
+        val location = s"http://localhost:${target.getLocalPort}/"
+        val response = s"HTTP/1.1 302 Found\r\nLocation: $location\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        socket.getOutputStream.write(response.getBytes(UTF_8))
+        socket.getOutputStream.flush()
+      val result = LocalWebSocketPeer.run(server = redirect): uri =>
+        Fs2ObsClient.connect(config = ObsConfig(uri = uri))(_ => ())
+      assertEquals(result, Left(ObsError.Transport(message = "WebSocket upgrade rejected")))
+      target.setSoTimeout(200)
+      val _ = intercept[SocketTimeoutException](body = target.accept())
+    finally target.close()
+
+  test("upgrade offers no extensions"):
+    def serve(socket: Socket): Unit =
+      val request = LocalWebSocketPeer.readHeaders(socket = socket)
+      assert(!request.toLowerCase.contains("sec-websocket-extensions"), "No extension may be offered")
+      LocalWebSocketPeer.acceptUpgrade(socket = socket, request = request)
+      LocalWebSocketPeer.send(socket          = socket, text    = LocalWebSocketPeer.Hello)
+      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, ObsOp.Identify)
+      LocalWebSocketPeer.send(socket            = socket, text = LocalWebSocketPeer.Identified)
+      LocalWebSocketPeer.answerDiscovery(socket = socket)
+      LocalWebSocketPeer.expectClose(socket     = socket)
+    val result = LocalWebSocketPeer.run(server = serve): uri =>
+      Fs2ObsClient.connect(config = ObsConfig(uri = uri))(_ => ())
+    assertEquals(result, Right(()))
 
   test("connection deadline keeps a finished upgrade rejection"):
     val backend = HttpClientFs2Backend

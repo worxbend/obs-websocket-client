@@ -106,8 +106,10 @@ class RealObsSuite extends FunSuite:
       given Using.Releasable[TemporaryScene] = scene =>
         val restored = session.request(request = SetCurrentProgramScene(sceneName = Field.Value(value = original)))
         val removed  = session.request(request = RemoveScene(sceneName = Field.Value(value = scene.name)))
-        assert(restored.isRight, s"Disposable scene restoration failed: $restored")
-        assert(removed.isRight, s"Disposable scene removal failed: $removed")
+        assert(
+          restored.isRight && removed.isRight,
+          s"Disposable scene cleanup failed: restore=$restored, remove=$removed",
+        )
       Using.resource(TemporaryScene(name = temporary)): _ =>
         val observed = session.withEvents(eventTypes = Set("CurrentProgramSceneChanged")): events =>
           val _ = session

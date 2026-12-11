@@ -81,6 +81,9 @@ object BrowserInputSettings:
   private val ShutdownKey: String          = "shutdown"
   private val RestartWhenActiveKey: String = "restart_when_active"
 
+  /** A patch that changes nothing and sets no location; start here to patch only other settings (for example
+    * `empty.withCss(css).set(input)`), keeping the source's current url or file.
+    */
   val empty: BrowserInputSettings = new BrowserInputSettings(toJson = JsonObject.empty)
 
   /** Starts a patch that loads `url`. Left at path `browser.url` when it is blank. */

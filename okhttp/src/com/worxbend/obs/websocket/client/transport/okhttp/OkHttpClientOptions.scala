@@ -29,16 +29,16 @@ final case class OkHttpClientOptions(
     else Right(this)
 
   private[okhttp] def build(connectionTimeout: FiniteDuration): OkHttpClient =
-    import OkHttpClientOptions.okHttpDeadline
+    import OkHttpClientOptions.{javaDeadline, RefuseExtensions}
     val builder = new OkHttpClient.Builder()
-      .connectTimeout(okHttpDeadline(duration = connectionTimeout).toJava)
+      .connectTimeout(javaDeadline(duration = connectionTimeout))
       .followRedirects(false)
       .followSslRedirects(false)
-      .addInterceptor(OkHttpClientOptions.RefuseExtensions)
+      .addInterceptor(RefuseExtensions)
     proxy.foreach(value => builder.proxy(value))
-    readTimeout.foreach(value => builder.readTimeout(okHttpDeadline(duration = value).toJava))
-    writeTimeout.foreach(value => builder.writeTimeout(okHttpDeadline(duration = value).toJava))
-    callTimeout.foreach(value => builder.callTimeout(okHttpDeadline(duration = value).toJava))
+    readTimeout.foreach(value => builder.readTimeout(javaDeadline(duration = value)))
+    writeTimeout.foreach(value => builder.writeTimeout(javaDeadline(duration = value)))
+    callTimeout.foreach(value => builder.callTimeout(javaDeadline(duration = value)))
     builder.build()
 
   override def toString: String =
@@ -51,6 +51,9 @@ object OkHttpClientOptions:
     */
   private[okhttp] def okHttpDeadline(duration: FiniteDuration): FiniteDuration =
     duration.max(MinDeadline).min(MaxDeadline)
+
+  /** [[okHttpDeadline]] as the `java.time.Duration` the OkHttp builder takes. */
+  private def javaDeadline(duration: FiniteDuration): java.time.Duration = okHttpDeadline(duration = duration).toJava
 
   /** Strips `Sec-WebSocket-Extensions` from the upgrade request and its response. OkHttp otherwise offers
     * permessage-deflate and inflates each message without bound before `maxMessageBytes` can see it; refusing every

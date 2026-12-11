@@ -47,63 +47,54 @@ private[client] object SampledSubscription:
         val channel = Channel.buffered[EventWindow[K]](1)
         val dropped = new AtomicLong(0L)
         forkDiscard(
-          run(
-            source   = source,
-            output   = channel,
-            dropped  = dropped,
-            interval = interval,
-            maxKeys  = maxKeys,
-            nanoTime = nanoTime,
-          )(key = key)
+          new Sampler(source = source, interval = interval, maxKeys = maxKeys, nanoTime = nanoTime, key = key)
+            .run(output = channel, dropped = dropped)
         )
         consume(new SampledSubscription(channel = channel, drops = dropped, source = source)))
 
-  private def run[K](
+  /** Holds the inputs fixed for one sampling run so the window loop passes only what changes per step. */
+  final private class Sampler[K](
     source:   ObsSubscription,
-    output:   Channel[EventWindow[K]],
-    dropped:  AtomicLong,
     interval: FiniteDuration,
     maxKeys:  Int,
     nanoTime: () => Long,
-  )(key: Event => K): Unit =
-    @tailrec
-    def loop(): Unit =
-      checkInterrupt()
-      val deadline = nanoTime() + interval.toNanos
-      collectWindow(source = source, deadline = deadline, maxKeys = maxKeys, nanoTime = nanoTime)(key = key) match
-        case Next.Item(window) =>
-          publishWindow(window = window, output = output, dropped = dropped)
-          loop()
-        case Next.Failed(error) => output.errorOrClosed(new SessionTerminated(error = error)).discard
-        case Next.Ended         => output.doneOrClosed().discard
-    loop()
+    key:      Event => K,
+  ):
+    def run(output: Channel[EventWindow[K]], dropped: AtomicLong): Unit =
+      @tailrec
+      def loop(): Unit =
+        checkInterrupt()
+        val deadline = nanoTime() + interval.toNanos
+        collectWindow(deadline = deadline) match
+          case Next.Item(window) =>
+            publishWindow(window = window, output = output, dropped = dropped)
+            loop()
+          case Next.Failed(error) => output.errorOrClosed(new SessionTerminated(error = error)).discard
+          case Next.Ended         => output.doneOrClosed().discard
+      loop()
 
-  /** A terminal source result discards the partial window, preserving immediate stream termination. */
-  private def collectWindow[K](source: ObsSubscription, deadline: Long, maxKeys: Int, nanoTime: () => Long)(
-    key: Event => K
-  ): Next[EventWindow[K]] =
-    @tailrec
-    def collect(window: EventWindow[K]): Next[EventWindow[K]] =
-      val remaining = deadline - nanoTime()
-      val event     = if remaining <= 0 then None else TimedTake.within(timeout = remaining.nanos)(take = source.next())
-      event match
-        case Some(Next.Item(value)) =>
-          addEvent(window = window, value = value, maxKeys = maxKeys)(key = key) match
-            case Right(updated) => collect(window = updated)
-            case Left(error)    => Next.Failed(error = error)
-        case Some(Next.Failed(error)) => Next.Failed(error = error)
-        case Some(Next.Ended)         => Next.Ended
-        case None                     => Next.Item(value = window)
-    collect(window = EventWindow[K]())
+    /** A terminal source result discards the partial window, preserving immediate stream termination. */
+    private def collectWindow(deadline: Long): Next[EventWindow[K]] =
+      @tailrec
+      def collect(window: EventWindow[K]): Next[EventWindow[K]] =
+        val remaining = deadline - nanoTime()
+        val event = if remaining <= 0 then None else TimedTake.within(timeout = remaining.nanos)(take = source.next())
+        event match
+          case Some(Next.Item(value)) =>
+            addEvent(window = window, value = value) match
+              case Right(updated) => collect(window = updated)
+              case Left(error)    => Next.Failed(error = error)
+          case Some(Next.Failed(error)) => Next.Failed(error = error)
+          case Some(Next.Ended)         => Next.Ended
+          case None                     => Next.Item(value = window)
+      collect(window = EventWindow[K]())
 
-  /** Contain key-function defects without swallowing interruption or terminating the owning scope. */
-  private def addEvent[K](window: EventWindow[K], value: Event, maxKeys: Int)(
-    key: Event => K
-  ): Either[ObsError, EventWindow[K]] =
-    try Right(window.add(key = key(value), event = value, maxKeys = maxKeys))
-    catch
-      case NonFatal(cause) =>
-        Left(ObsError.InternalError(message = s"Sampling key function failed: ${Defect.describe(cause = cause)}"))
+    /** Contain key-function defects without swallowing interruption or terminating the owning scope. */
+    private def addEvent(window: EventWindow[K], value: Event): Either[ObsError, EventWindow[K]] =
+      try Right(window.add(key = key(value), event = value, maxKeys = maxKeys))
+      catch
+        case NonFatal(cause) =>
+          Left(ObsError.InternalError(message = s"Sampling key function failed: ${Defect.describe(cause = cause)}"))
 
   private def publishWindow[K](window: EventWindow[K], output: Channel[EventWindow[K]], dropped: AtomicLong): Unit =
     if window.values.nonEmpty then

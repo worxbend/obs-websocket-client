@@ -85,31 +85,33 @@ object SttpObsClient:
     val deadline = budget.fromNow
     timeoutOption(budget):
       resourceScope:
-        remaining(deadline = deadline).flatMap: beforeConstruction =>
-          clientOptions
-            .buildChecked(connectionTimeout = config.connectionTimeout.min(beforeConstruction))
-            .flatMap: built =>
-              val client = useInScope(built)(_.shutdownNow())
-              remaining(deadline = deadline).flatMap: acquisitionBudget =>
-                val acquisitionTimeout = config.connectionTimeout.min(acquisitionBudget)
-                // readTimeout is ignored by sttp's JDK WebSocket path. Its native builder
-                // reads connectTimeout from this non-owning view of the constructed client.
-                val backend = HttpClientSyncBackend.usingClient(new AcquisitionHttpClient(client, acquisitionTimeout))
-                open(
-                  backend         = backend,
-                  uri             = uri,
-                  config          = config.copy(connectionTimeout = acquisitionTimeout),
-                  abortConnection = () => client.shutdownNow(),
-                  options         = options.copy(writeTimeout = options.writeTimeout.min(acquisitionBudget)),
-                ).flatMap: transport =>
-                  remaining(deadline = deadline).flatMap: sessionBudget =>
-                    ObsClient.withTransport(
+        for
+          beforeConstruction <- remaining(deadline = deadline)
+          built              <- clientOptions.buildChecked(
+                     connectionTimeout = config.connectionTimeout.min(beforeConstruction)
+                   )
+          client             = useInScope(built)(_.shutdownNow())
+          acquisitionBudget <- remaining(deadline = deadline)
+          acquisitionTimeout = config.connectionTimeout.min(acquisitionBudget)
+          // readTimeout is ignored by sttp's JDK WebSocket path. Its native builder
+          // reads connectTimeout from this non-owning view of the constructed client.
+          backend    = HttpClientSyncBackend.usingClient(new AcquisitionHttpClient(client, acquisitionTimeout))
+          transport <- open(
+                         backend         = backend,
+                         uri             = uri,
+                         config          = config.copy(connectionTimeout = acquisitionTimeout),
+                         abortConnection = () => client.shutdownNow(),
+                         options         = options.copy(writeTimeout = options.writeTimeout.min(acquisitionBudget)),
+                       )
+          sessionBudget <- remaining(deadline = deadline)
+          result        <- ObsClient.withTransport(
                       transport = transport,
                       config    = config.copy(
                         handshakeTimeout = config.handshakeTimeout.min(sessionBudget),
                         requestTimeout   = config.requestTimeout.min(sessionBudget),
                       ),
                     )(use = use)
+        yield result
     .getOrElse(Left(BudgetExhausted))
 
   private[sttp] def remaining(deadline: Deadline): Either[ObsError, FiniteDuration] =

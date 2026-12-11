@@ -111,7 +111,9 @@ object ObsClient:
               logic.ask(_.traffic(direction = TrafficDirection.Sent, bytes = bytes))
               true
 
-  /** The only encode failure is an unpaired UTF-16 surrogate. The fixed message never echoes payload text. */
+  /** Encode fails only on an unpaired UTF-16 surrogate or nesting deeper than 1024. The fixed message never echoes
+    * payload text.
+    */
   private def encode(message: WireMessage): Either[ObsError, String] =
     Protocol.encodeChecked(message = message).left.map(SessionWire.invalid)
 

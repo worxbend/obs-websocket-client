@@ -22,6 +22,12 @@ class PekkoRunnerSuite extends FunSuite:
       PekkoRunner.await(future = Future.failed(error))
     assertEquals(thrown, error)
 
+  test("any ExecutionException with a cause is unwrapped to that cause"):
+    val cause  = new IOException("backend")
+    val thrown = intercept[IOException]:
+      PekkoRunner.await(future = Future.failed(new java.util.concurrent.ExecutionException(cause)))
+    assert(thrown eq cause)
+
   test("fatal failures boxed by scala Promise are unboxed"):
     val error = new InterruptedException("teardown")
     // munit's intercept only catches non-fatal exceptions, so catch directly.

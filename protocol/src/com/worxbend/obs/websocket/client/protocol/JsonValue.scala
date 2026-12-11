@@ -20,6 +20,10 @@ object JsonValue:
   private val NestingReason      = s"JSON nesting exceeds $MaxDepth"
   private val DuplicateKeyReason = "duplicate JSON key"
 
+  // Larger than MaxDepth so every value that encodes today keeps encoding; it only stops stack overflow.
+  private val MaxEncodeDepth                = 1024
+  private[protocol] val EncodeNestingReason = s"JSON nesting exceeds $MaxEncodeDepth"
+
   /** Exclusive jsoniter bounds for numbers (jsoniter's `bigDecimalScaleLimit` and `bigDecimalDigitsLimit` defaults):
     * the effective maximum is |scale| 6177 and 307 digits. They bound allocation and must stay in step with
     * [[structuralReasons]] and the ProtocolSuite boundary tests.
@@ -76,24 +80,32 @@ object JsonValue:
         if !in.isCurrentToken(']') then in.decodeError("expected array end")
       Arr(value = values.result())
 
-    def encodeValue(value: JsonValue, out: JsonWriter): Unit = value match
-      case JsonObject(fields) =>
-        out.writeObjectStart()
-        // Per-object key sorting (O(k log k)) buys canonical, test-deterministic output; accepted at OBS message rates.
-        def writeEntry(key: String, entry: JsonValue): Unit =
-          out.writeKey(key)
-          encodeValue(value = entry, out = out)
-        if fields.size < 2 then fields.foreach(writeEntry)
-        else fields.toArray.sortInPlaceBy(_._1).foreach(writeEntry)
-        out.writeObjectEnd()
-      case Str(value)  => out.writeVal(value)
-      case Num(value)  => out.writeVal(value)
-      case Bool(value) => out.writeVal(value)
-      case Arr(values) =>
-        out.writeArrayStart()
-        values.foreach(encodeValue(_, out = out))
-        out.writeArrayEnd()
-      case Null => out.writeNull()
+    def encodeValue(value: JsonValue, out: JsonWriter): Unit = write(value = value, out = out, depth = 0)
+
+    /** Writes `value` with the same depth convention as [[read]]: the root is depth 0. Children are written from
+      * while loops, not `foreach` closures, so each nesting level costs one stack frame.
+      */
+    private def write(value: JsonValue, out: JsonWriter, depth: Int): Unit =
+      if depth > MaxEncodeDepth then out.encodeError(EncodeNestingReason)
+      value match
+        case JsonObject(fields) =>
+          out.writeObjectStart()
+          // Per-object key sorting (O(k log k)) buys canonical, test-deterministic output; accepted at OBS message rates.
+          val entries = if fields.size < 2 then fields.iterator else fields.toArray.sortInPlaceBy(_._1).iterator
+          while entries.hasNext do
+            val (key, entry) = entries.next()
+            out.writeKey(key)
+            write(value = entry, out = out, depth = depth + 1)
+          out.writeObjectEnd()
+        case Str(value)  => out.writeVal(value)
+        case Num(value)  => out.writeVal(value)
+        case Bool(value) => out.writeVal(value)
+        case Arr(values) =>
+          out.writeArrayStart()
+          val elements = values.iterator
+          while elements.hasNext do write(value = elements.next(), out = out, depth = depth + 1)
+          out.writeArrayEnd()
+        case Null => out.writeNull()
 
   /** Decoding errors contain structure only, never the potentially secret input. jsoniter appends a payload hex dump to
     * every message, so only whitelisted fixed reasons may surface; everything else stays "Malformed JSON". A string
@@ -137,10 +149,14 @@ object JsonValue:
     else ProtocolError(path = "$", message = structuralReasons.find(reported).getOrElse("Malformed JSON"))
 
   /** Renders `value` as compact JSON. Throws `com.github.plokhotnyuk.jsoniter_scala.core.JsonWriterException` when a
-    * string value or key contains an unpaired UTF-16 surrogate; callers should treat this as an invalid request, not a
-    * transport defect.
+    * string value or key contains an unpaired UTF-16 surrogate, or when nesting is deeper than 1024 (root at depth 0);
+    * callers should treat this as an invalid request, not a transport defect.
     */
   def render(value: JsonValue): String = writeToString(value)
+
+  /** Whether a render failure is the encode nesting bound. Prefix match: jsoniter may append text to the message. */
+  private[protocol] def isEncodeNesting(error: JsonWriterException): Boolean =
+    Option(error.getMessage).exists(_.startsWith(EncodeNestingReason))
 
 /** The `parent` path tracks nesting for errors only and is excluded from equality. Single-list apply/copy remain
   * source-compatible.

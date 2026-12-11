@@ -81,6 +81,15 @@ private[client] object LocalWebSocketPeer:
   /** First-byte FIN bit; marks the final fragment of a message. */
   val Fin: Int = 0x80
 
+  /** First-byte RSV1 bit; set on frames compressed by permessage-deflate (RFC 7692). */
+  val Rsv1: Int = 0x40
+
+  /** OBS WebSocket message opcodes (the `op` field) the tests inspect. */
+  object ObsOp:
+    val Identify: Int        = 1
+    val Request: Int         = 6
+    val RequestResponse: Int = 7
+
   /** The OBS Hello (op 0) this peer sends when no authentication is required. */
   val Hello: String = """{"op":0,"d":{"obsWebSocketVersion":"5.6.3","rpcVersion":1}}"""
 
@@ -148,11 +157,11 @@ private[client] object LocalWebSocketPeer:
   def expectClose(socket: Socket)(using munit.Location): Unit =
     munit.Assertions.assertEquals(receive(socket = socket)._1, Opcode.Close, "Expected a Close frame")
 
-  /** Upgrades, sends the OBS Hello, expects Identify (op 1), and answers Identified. */
-  def identify(socket: Socket): Unit =
+  /** Upgrades, sends `hello`, expects Identify, and answers Identified. */
+  def identify(socket: Socket, hello: String = Hello): Unit =
     upgrade(socket = socket)
-    send(socket    = socket, text = Hello)
-    require(receiveMessage(socket = socket).op == 1, "Expected Identify")
+    send(socket    = socket, text = hello)
+    require(receiveMessage(socket = socket).op == ObsOp.Identify, "Expected Identify")
     send(socket = socket, text = Identified)
 
   /** Reads the client's GetVersion discovery request and answers it with `availableRequests` as the catalog. */

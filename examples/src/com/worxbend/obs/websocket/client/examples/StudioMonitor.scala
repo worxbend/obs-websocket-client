@@ -100,14 +100,16 @@ object StudioMonitor:
       def snapshot(kind: StudioObservation.SnapshotKind): Either[ObsError, Vector[String]] =
         session.request(request = GetStreamStatus()).flatMap: stream =>
           val health = describeStatus(stream)
-          if kind != StudioObservation.SnapshotKind.Recovery then Right(Vector(health))
-          else
-            session.request(request = GetRecordStatus()).map: record =>
-              Vector(
-                s"stream snapshot: active=${stream.outputActive} (reconnecting=${stream.outputReconnecting})",
-                health,
-                s"record snapshot: active=${record.outputActive} (paused=${record.outputPaused})",
-              )
+          kind match
+            case StudioObservation.SnapshotKind.Baseline | StudioObservation.SnapshotKind.Transition =>
+              Right(Vector(health))
+            case StudioObservation.SnapshotKind.Recovery =>
+              session.request(request = GetRecordStatus()).map: record =>
+                Vector(
+                  s"stream snapshot: active=${stream.outputActive} (reconnecting=${stream.outputReconnecting})",
+                  health,
+                  s"record snapshot: active=${record.outputActive} (paused=${record.outputPaused})",
+                )
 
   /** Transport options `run` uses when the caller supplies none. */
   private[examples] val DefaultTransportOptions: SttpOptions = SttpOptions()

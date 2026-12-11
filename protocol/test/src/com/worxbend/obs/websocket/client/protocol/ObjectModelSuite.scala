@@ -124,9 +124,14 @@ class ObjectModelSuite extends FunSuite:
       ("InputVolumeMeters", "inputs", "InputVolumeMeter", true),
       ("SceneItemTransformChanged", "sceneItemTransform", "SceneItemTransform", false),
       ("SceneListChanged", "scenes", "Scene", true),
+      ("SourceFilterListReindexed", "filters", "Filter", true),
     )
+    // Only decoding views return Either; total views such as typedOutputState are covered separately.
     val extensions = TypedPayloads.getClass.getDeclaredMethods.toVector
-      .filter(m => java.lang.reflect.Modifier.isPublic(m.getModifiers) && m.getParameterCount == 1)
+      .filter(m =>
+        java.lang.reflect.Modifier.isPublic(m.getModifiers) && m.getParameterCount == 1 &&
+          m.getReturnType == classOf[Either[?, ?]]
+      )
     assertEquals(extensions.map(_.getParameterTypes.head.getSimpleName).toSet, views.map(_._1).toSet)
     views.foreach: (owner, field, model, array) =>
       val response = owner.endsWith("Response")
@@ -156,6 +161,20 @@ class ObjectModelSuite extends FunSuite:
       val brokenPath  = if array then s"$field[1]." else s"$field."
       val brokenError = project(value = broken).swap.getOrElse(fail(message = s"Broken $owner.$field was accepted"))
       assert(brokenError.path.startsWith(brokenPath), brokenError)
+
+  test("typedOutputState keeps known and unknown output states"):
+    import com.worxbend.obs.websocket.client.protocol.enums.ObsOutputState
+    import com.worxbend.obs.websocket.client.protocol.events.*
+    import TypedPayloads.*
+    val known = StreamStateChanged(outputActive = true, outputState = "OBS_WEBSOCKET_OUTPUT_STARTED")
+    assertEquals(known.typedOutputState, ObsOutputState.OBS_WEBSOCKET_OUTPUT_STARTED)
+    val unknown = VirtualcamStateChanged(outputActive = false, outputState = "FUTURE_STATE")
+    assertEquals(unknown.typedOutputState, ObsOutputState(value = "FUTURE_STATE"))
+    val record =
+      RecordStateChanged(outputActive = false, outputState = "OBS_WEBSOCKET_OUTPUT_STOPPED", outputPath = None)
+    assertEquals(record.typedOutputState, ObsOutputState.OBS_WEBSOCKET_OUTPUT_STOPPED)
+    val replay = ReplayBufferStateChanged(outputActive = false, outputState = "OBS_WEBSOCKET_OUTPUT_PAUSED")
+    assertEquals(replay.typedOutputState, ObsOutputState.OBS_WEBSOCKET_OUTPUT_PAUSED)
 
   test("name and UUID references select exactly one field and retain names verbatim"):
     assertEquals(

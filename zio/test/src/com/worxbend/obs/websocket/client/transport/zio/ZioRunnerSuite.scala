@@ -44,6 +44,16 @@ class ZioRunnerSuite extends FunSuite:
       ZioRunner.completed(outcome = Failure(new ExecutionException(error)))
     assertEquals(thrown, Some(error))
 
+  test("completed unwraps a ControlThrowable cause boxed by Promise"):
+    val control = new scala.util.control.ControlThrowable("x") {}
+    val thrown  = caughtFatal[scala.util.control.ControlThrowable]:
+      ZioRunner.completed(outcome = Failure(new ExecutionException(control)))
+    assert(thrown.exists(_ eq control), "The boxed ControlThrowable must be rethrown unchanged")
+
+  test("await rethrows an effect defect unchanged"):
+    val error = new IllegalStateException("x")
+    assert(intercept[IllegalStateException](ZioRunner.await(effect = ZIO.die(error))) eq error)
+
   test("interruption cancels the fiber and propagates promptly"):
     val started     = new CountDownLatch(1)
     val cancelled   = new AtomicBoolean(false)

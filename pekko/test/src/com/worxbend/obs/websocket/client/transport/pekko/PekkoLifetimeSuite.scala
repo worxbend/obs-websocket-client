@@ -14,8 +14,6 @@ import sttp.model.Uri
 
 /** Real RFC6455/TCP peer assertions made before the session callback exits: teardown must not hide broken abort. */
 class PekkoLifetimeSuite extends FunSuite:
-  private val CloseOpcode = 8
-
   test("a quiet native session outlives acquisition timeout with no read-idle policy"):
     val quiet  = Promise[Unit]()
     val result = LocalWebSocketPeer.run(server = socket =>
@@ -85,7 +83,7 @@ class PekkoLifetimeSuite extends FunSuite:
         PekkoObsClient.withNativeSystem(system, ObsConfig(uri = uri), PekkoOptions())(_ => ())
       assertEquals(next, Right(()))
       assert(!system.whenTerminated.isCompleted)
-    finally PekkoObsClient.shutdownSystem(system)
+    finally OwnedActorSystem.shutdown(system)
 
   test("interruption aborts native acquisition before its longer connection deadline"):
     val system = ActorSystem("pekko-native-interruption")
@@ -99,12 +97,12 @@ class PekkoLifetimeSuite extends FunSuite:
           )
       assertEquals(result, None)
       assert(!system.whenTerminated.isCompleted)
-    finally PekkoObsClient.shutdownSystem(system)
+    finally OwnedActorSystem.shutdown(system)
 
   test("native graceful Close is delivered but bounded when the peer never replies"):
     val result = LocalWebSocketPeer.run(server = socket =>
       identifyAndDiscover(socket)
-      assertEquals(LocalWebSocketPeer.receive(socket)._1, CloseOpcode)
+      LocalWebSocketPeer.expectClose(socket = socket)
       awaitRelease(socket)): uri =>
       PekkoObsClient.connect(config = ObsConfig(uri = uri, shutdownTimeout = 200.millis))(_ => ())
     assertEquals(result, Right(()))
@@ -129,7 +127,7 @@ class PekkoLifetimeSuite extends FunSuite:
           assertEquals(healthy.state, Right(ConnectionState.Ready))
           assert(healthy.rawRequest(requestType = "GetVersion").isRight)
       assertEquals(result, Right(()))
-    finally PekkoObsClient.shutdownSystem(system)
+    finally OwnedActorSystem.shutdown(system)
 
   test("injected native factory reaches the callback and closes without owning the shared system"):
     val system    = ActorSystem("pekko-injected-native-success")
@@ -171,7 +169,7 @@ class PekkoLifetimeSuite extends FunSuite:
         PekkoObsClient.withNativeSystem(system, ObsConfig(uri = uri), PekkoOptions())(_ => "still-owned")
       assertEquals(next, Right("still-owned"))
       assert(!system.whenTerminated.isCompleted)
-    finally PekkoObsClient.shutdownSystem(system)
+    finally OwnedActorSystem.shutdown(system)
 
   test("native factory delegates ordinary HTTP requests to a real local HTTP peer"):
     val system     = ActorSystem("pekko-native-http-delegation")
@@ -192,7 +190,7 @@ class PekkoLifetimeSuite extends FunSuite:
       assert(!system.whenTerminated.isCompleted)
     finally
       connection.abort()
-      PekkoObsClient.shutdownSystem(system)
+      OwnedActorSystem.shutdown(system)
 
   test("a native TCP reset mid-session surfaces as the retryable I/O error"):
     val system     = ActorSystem("pekko-native-reset")
@@ -215,7 +213,7 @@ class PekkoLifetimeSuite extends FunSuite:
       assertEquals(result, Left(ObsError.Transport(message = "WebSocket I/O failed")))
     finally
       connection.abort()
-      PekkoObsClient.shutdownSystem(system)
+      OwnedActorSystem.shutdown(system)
 
   test("awaiting native termination ignores a failed stream outcome"):
     val failed = scala.concurrent.Future.failed(new java.io.IOException("stream failed"))
@@ -226,7 +224,7 @@ class PekkoLifetimeSuite extends FunSuite:
     LocalWebSocketPeer.answerDiscovery(socket)
 
   private def completeClose(socket: Socket): Unit =
-    assertEquals(LocalWebSocketPeer.receive(socket)._1, CloseOpcode)
+    LocalWebSocketPeer.expectClose(socket = socket)
     LocalWebSocketPeer.sendClose(socket, 1000)
     socket.shutdownOutput()
     awaitRelease(socket)

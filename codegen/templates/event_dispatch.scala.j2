@@ -9,9 +9,15 @@
 #}
 {% import 'macros/source.j2' as source %}
 {{ source.header(base, provenance) -}}
-/** Typed OBS event with its decoded payload. */
+/** Typed OBS event with its decoded payload.
+  *
+  * Sessions deliver decoded catalog events and [[UnknownEvent]] for types this catalog does not know.
+  */
 trait Event:
+  /** Wire `d.eventType`. */
   def eventType: String
+
+  /** Wire `d.eventData`. */
   def eventData: JsonObject
 
 /** Raw representation for events unknown to the pinned catalog. */
@@ -19,6 +25,7 @@ final case class UnknownEvent(eventType: String, eventData: JsonObject) extends 
 
 /** Event envelope dispatch by `eventType`; unknown events decode to [[UnknownEvent]]. */
 object Event:
+  /** Known types use their typed decoder; Left names the failing field. Unknown types yield Right([[UnknownEvent]]). */
   def decode(eventType: String, data: JsonObject): Either[ProtocolError, Event] = eventType match
 {% for event in schema.events %}
     case {{ event.name | quote }} => events.{{ event.name }}.decode(data)
