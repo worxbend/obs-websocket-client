@@ -1,6 +1,6 @@
 package com.worxbend.obs.websocket.client.transport.pekko
 
-import com.worxbend.obs.websocket.client.transport.{AbstractObsTransport, TransportFrame}
+import com.worxbend.obs.websocket.client.transport.{AbstractObsTransport, TransportErrors, TransportFrame}
 import com.worxbend.obs.websocket.client.ObsError
 import java.io.IOException
 import org.apache.pekko.http.scaladsl.model.ws.PeerClosedConnectionException
@@ -67,7 +67,7 @@ final private[pekko] class PekkoTransport(
     try Right(operation)
     catch
       case closed: WebSocketClosed =>
-        Left(ObsError.Transport(message = "WebSocket closed", closeCode = closed.frame.map(_.statusCode)))
+        Left(TransportErrors.closed(closeCode = closed.frame.map(_.statusCode)))
       case closed: PeerClosedConnectionException =>
-        Left(ObsError.Transport(message = "WebSocket closed", closeCode = Some(closed.closeCode)))
-      case _: IOException => Left(ObsError.Transport(message = "WebSocket I/O failed"))
+        Left(TransportErrors.closed(closeCode = Some(closed.closeCode)))
+      case _: IOException => Left(TransportErrors.IoFailed)

@@ -1,13 +1,16 @@
 package com.worxbend.obs.websocket.client.transport.sttp
 
-import com.worxbend.obs.websocket.client.transport.JdkClientOptions
+import com.worxbend.obs.websocket.client.transport.{JdkClientOptions, TransportErrors}
 import com.worxbend.obs.websocket.client.{ObsClient, ObsConfig, ObsError, ObsSession}
 import _root_.sttp.client4.{basicRequest, SttpClientException, WebSocketSyncBackend}
 import _root_.sttp.client4.httpclient.HttpClientSyncBackend
+import _root_.sttp.client4.ws.SyncWebSocket
 import _root_.sttp.client4.ws.sync.asWebSocketUnsafe
 import _root_.sttp.model.{Header, Uri}
 import ox.{resourceScope, timeoutOption, uninterruptible, useInScope, ResourceScope}
 import ox.either.catching
+import java.net.http.WebSocketHandshakeException
+import scala.annotation.tailrec
 import scala.concurrent.duration.*
 
 /** sttp entrypoints own each connection for precisely the callback's lifetime. The entrypoints are blocking and
@@ -26,18 +29,22 @@ object SttpObsClient:
     options:       SttpOptions = SttpOptions(),
     clientOptions: JdkClientOptions = JdkClientOptions(),
   )(use: ObsSession => A): Either[ObsError, A] =
-    config.validate.flatMap: valid =>
-      options.validate.flatMap: transportOptions =>
-        resourceScope:
-          val client = useInScope(clientOptions.build(connectionTimeout = valid.connectionTimeout))(_.shutdownNow())
-          withBackend(
-            backend         = HttpClientSyncBackend.usingClient(client),
-            config          = valid,
-            abortConnection = () => client.shutdownNow(),
-            options         = transportOptions,
-          )(
-            use = use
-          )
+    for
+      valid            <- config.validate
+      transportOptions <- options.validate
+      _                <- websocketUri(config = valid)
+      result           <- resourceScope:
+                  clientOptions.buildChecked(connectionTimeout = valid.connectionTimeout).flatMap: built =>
+                    val client = useInScope(built)(_.shutdownNow())
+                    withBackend(
+                      backend         = HttpClientSyncBackend.usingClient(client),
+                      config          = valid,
+                      abortConnection = () => client.shutdownNow(),
+                      options         = transportOptions,
+                    )(
+                      use = use
+                    )
+    yield result
 
   /** Internal total-operation budget for the HTTP sample. Validation precedes the clock and runtime allocation.
     * Native upgrade acquisition remains shielded, but its finite deadline is clipped AFTER client construction.
@@ -79,29 +86,30 @@ object SttpObsClient:
     timeoutOption(budget):
       resourceScope:
         remaining(deadline = deadline).flatMap: beforeConstruction =>
-          val client = useInScope(
-            clientOptions.build(connectionTimeout = config.connectionTimeout.min(beforeConstruction))
-          )(_.shutdownNow())
-          remaining(deadline = deadline).flatMap: acquisitionBudget =>
-            val acquisitionTimeout = config.connectionTimeout.min(acquisitionBudget)
-            // readTimeout is ignored by sttp's JDK WebSocket path. Its native builder
-            // reads connectTimeout from this non-owning view of the constructed client.
-            val backend = HttpClientSyncBackend.usingClient(new AcquisitionHttpClient(client, acquisitionTimeout))
-            open(
-              backend         = backend,
-              uri             = uri,
-              config          = config.copy(connectionTimeout = acquisitionTimeout),
-              abortConnection = () => client.shutdownNow(),
-              options         = options.copy(writeTimeout = options.writeTimeout.min(acquisitionBudget)),
-            ).flatMap: transport =>
-              remaining(deadline = deadline).flatMap: sessionBudget =>
-                ObsClient.withTransport(
-                  transport = transport,
-                  config    = config.copy(
-                    handshakeTimeout = config.handshakeTimeout.min(sessionBudget),
-                    requestTimeout   = config.requestTimeout.min(sessionBudget),
-                  ),
-                )(use = use)
+          clientOptions
+            .buildChecked(connectionTimeout = config.connectionTimeout.min(beforeConstruction))
+            .flatMap: built =>
+              val client = useInScope(built)(_.shutdownNow())
+              remaining(deadline = deadline).flatMap: acquisitionBudget =>
+                val acquisitionTimeout = config.connectionTimeout.min(acquisitionBudget)
+                // readTimeout is ignored by sttp's JDK WebSocket path. Its native builder
+                // reads connectTimeout from this non-owning view of the constructed client.
+                val backend = HttpClientSyncBackend.usingClient(new AcquisitionHttpClient(client, acquisitionTimeout))
+                open(
+                  backend         = backend,
+                  uri             = uri,
+                  config          = config.copy(connectionTimeout = acquisitionTimeout),
+                  abortConnection = () => client.shutdownNow(),
+                  options         = options.copy(writeTimeout = options.writeTimeout.min(acquisitionBudget)),
+                ).flatMap: transport =>
+                  remaining(deadline = deadline).flatMap: sessionBudget =>
+                    ObsClient.withTransport(
+                      transport = transport,
+                      config    = config.copy(
+                        handshakeTimeout = config.handshakeTimeout.min(sessionBudget),
+                        requestTimeout   = config.requestTimeout.min(sessionBudget),
+                      ),
+                    )(use = use)
     .getOrElse(Left(ObsError.Timeout(operation = "operation")))
 
   private[sttp] def remaining(deadline: Deadline): Either[ObsError, FiniteDuration] =
@@ -141,8 +149,8 @@ object SttpObsClient:
   /** java.net.URI and sttp tokenize URIs with different grammars, so a validated URI is parsed defensively and any
     * residual failure is reported as configuration rather than as a retryable transport fault.
     */
-  private[sttp] def websocketUri(config: ObsConfig): Either[ObsError, Uri] =
-    Uri.parse(config.uri).left.map(_ => ObsError.InvalidConfiguration(message = "Invalid WebSocket URI"))
+  private[transport] def websocketUri(config: ObsConfig): Either[ObsError, Uri] =
+    Uri.parse(config.uri).left.map(_ => TransportErrors.InvalidUri)
 
   private def open(
     backend:         WebSocketSyncBackend,
@@ -155,42 +163,54 @@ object SttpObsClient:
       // JDK sttp does not cancel buildAsync when its waiter is interrupted. Shield
       // acquisition until the backend deadline, and register cleanup before unmasking.
       uninterruptible:
-        basicRequest
-          .get(uri)
-          .headers(options.headers.entries.map((name, value) => Header(name, value))*)
-          .followRedirects(false)
-          .readTimeout(config.connectionTimeout)
-          .response(asWebSocketUnsafe)
-          .send(backend)
-          .body
-          .left
-          .map(_ => ObsError.Transport(message = "WebSocket upgrade rejected"))
-          .catching[SttpClientException]
-          .left
-          .map(connectionError)
-          .flatten
-          .map: socket =>
-            // Registration happens inside acquisition, before the timeout can discard
-            // its result. The outer resource scope outlives both acquisition and use.
-            useInScope(
-              new SttpTransport(
-                socket          = socket,
-                maxMessageBytes = config.maxMessageBytes,
-                shutdownTimeout = config.shutdownTimeout,
-                abortConnection = abortConnection,
-                writeTimeout    = options.writeTimeout,
-                readIdleTimeout = options.readIdleTimeout,
-              )
-            )(
-              _.close()
+        upgrade(backend = backend, uri = uri, config = config, options = options).map: socket =>
+          // Registration happens inside acquisition, before the timeout can discard
+          // its result. The outer resource scope outlives both acquisition and use.
+          useInScope(
+            new SttpTransport(
+              socket          = socket,
+              maxMessageBytes = config.maxMessageBytes,
+              shutdownTimeout = config.shutdownTimeout,
+              abortConnection = abortConnection,
+              writeTimeout    = options.writeTimeout,
+              readIdleTimeout = options.readIdleTimeout,
             )
+          )(
+            _.close()
+          )
     .getOrElse(Left(ObsError.Timeout(operation = "connection")))
 
+  /** Sends the upgrade request. A non-101 response is a rejection; a thrown `SttpClientException` is classified by
+    * [[connectionError]].
+    */
+  private def upgrade(
+    backend: WebSocketSyncBackend,
+    uri:     Uri,
+    config:  ObsConfig,
+    options: SttpOptions,
+  ): Either[ObsError, SyncWebSocket] =
+    basicRequest
+      .get(uri)
+      .headers(options.headers.entries.map((name, value) => Header(name, value))*)
+      .followRedirects(false)
+      .readTimeout(config.connectionTimeout)
+      .response(asWebSocketUnsafe)
+      .send(backend)
+      .body
+      .catching[SttpClientException] match
+      case Left(error)          => Left(connectionError(error = error))
+      case Right(Left(_))       => Left(TransportErrors.UpgradeRejected)
+      case Right(Right(socket)) => Right(socket)
+
+  private val MaxCauseDepth: Int = 16
+
   private def connectionError(error: SttpClientException): ObsError =
-    val rejected = Iterator
-      .iterate(Option(error: Throwable))(_.flatMap(e => Option(e.getCause)))
-      .take(16)
-      .takeWhile(_.nonEmpty)
-      .flatten
-      .exists(_.isInstanceOf[java.net.http.WebSocketHandshakeException])
-    ObsError.Transport(message = if rejected then "WebSocket upgrade rejected" else "WebSocket connection failed")
+    if hasHandshakeCause(failure = error, depth = 0) then TransportErrors.UpgradeRejected
+    else TransportErrors.ConnectionFailed
+
+  @tailrec
+  private def hasHandshakeCause(failure: Throwable | Null, depth: Int): Boolean = failure match
+    case _ if depth >= MaxCauseDepth    => false
+    case null                           => false
+    case _: WebSocketHandshakeException => true
+    case other: Throwable               => hasHandshakeCause(failure = other.getCause, depth = depth + 1)

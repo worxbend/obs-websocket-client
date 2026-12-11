@@ -2,6 +2,7 @@ package com.worxbend.obs.websocket.client.transport
 
 import java.net.{InetSocketAddress, ProxySelector}
 import javax.net.ssl.SSLContext
+import com.worxbend.obs.websocket.client.ObsError
 import munit.FunSuite
 import scala.concurrent.duration.*
 
@@ -23,6 +24,18 @@ class JdkClientOptionsSuite extends FunSuite:
       assertEquals(client.proxy().isEmpty, true)
       assertEquals(client.connectTimeout().get(), java.time.Duration.ofMillis(5))
     finally client.shutdownNow()
+
+  test("checked build reports an uninitialized SSL context as invalid configuration"):
+    val options = JdkClientOptions(sslContext = Some(SSLContext.getInstance("TLS")))
+    assertEquals(
+      options.buildChecked(connectionTimeout = 1.second).map(_ => ()),
+      Left(ObsError.InvalidConfiguration(message = "SSL context is not initialized")),
+    )
+
+  test("checked build returns the client for default options"):
+    JdkClientOptions().buildChecked(connectionTimeout = 1.second) match
+      case Right(client) => client.shutdownNow()
+      case Left(error)   => fail(message = s"unexpected $error")
 
   test("rendering redacts sensitive identities"):
     val rendering = JdkClientOptions(

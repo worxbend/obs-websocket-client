@@ -30,6 +30,9 @@ private[protocol] object TestFixtures:
   /** The generated catalog fixtures: one object per request, response and event. */
   lazy val catalog: Vector[JsonObject] = objects(name = "/catalog-fixtures.json")
 
+  /** Returns the catalog fixtures of `kind` (`request`, `response` or `event`). */
+  def catalogOf(kind: String): Vector[JsonObject] = catalog.filter(_.string(name = "kind").contains(kind))
+
   /** Returns the catalog fixture of `kind` named `name`, failing the test when it is absent. */
   def catalogFixture(kind: String, name: String)(using munit.Location): JsonObject =
     catalog

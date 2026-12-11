@@ -14,12 +14,13 @@ class CatalogSuite extends FunSuite:
           assertEquals(request.requestType, name)
           request.requestData
     case "response" => Catalog.roundTripResponse(name = name, data = data)
-    case _          =>
+    case "event"    =>
       Event
         .decode(eventType = name, data = data)
         .map: event =>
           assertEquals(event.eventType, name)
           event.eventData
+    case other => fail(message = s"Unknown fixture kind $other")
 
   private def replaceField(data: JsonObject, path: String, value: Option[JsonValue]): JsonObject =
     val parts = path.split("\\.", 2)
@@ -56,10 +57,13 @@ class CatalogSuite extends FunSuite:
       val optional  = field.boolean(name = "optional").orFail
       val nullable  = field.boolean(name = "nullable").orFail
       val any       = field.string(name = "type").orFail == "Any"
+      val topLevel  = !fieldName.contains('.')
       test(s"$kind $name.$fieldName omission"):
         val missing = replaceField(data = valid, path = fieldName, value = None)
         val decoded = decode(kind = kind, name = name, data = missing)
-        if optional then assert(decoded.isRight, decoded)
+        if optional then
+          if topLevel then assertEquals(decoded, Right(missing))
+          else assert(decoded.isRight, decoded)
         else
           assertEquals(
             decoded,
@@ -67,7 +71,13 @@ class CatalogSuite extends FunSuite:
           )
       test(s"$kind $name.$fieldName nullability"):
         val nulled = replaceField(data = valid, path = fieldName, value = Some(JsonValue.Null))
-        assertEquals(decode(kind = kind, name = name, data = nulled).isRight, nullable || any)
+        decode(kind = kind, name = name, data = nulled) match
+          case Right(decoded) =>
+            assert(nullable || any, s"Null $fieldName was accepted")
+            if topLevel then assertEquals(decoded, nulled)
+          case Left(error) =>
+            assert(!(nullable || any), error)
+            assert(namesField(path = error.path, fieldName = fieldName), error)
       if !any then
         test(s"$kind $name.$fieldName malformed type"):
           val invalid =
@@ -81,8 +91,7 @@ class CatalogSuite extends FunSuite:
           assert(namesField(path = error.path, fieldName = fieldName), error)
 
   test("all request response instance decoders match registry"):
-    fixtures
-      .filter(_.string(name = "kind").toOption.contains("request"))
+    TestFixtures.catalogOf(kind = "request")
       .foreach: fixture =>
         val name     = fixture.string(name = "name").orFail
         val request  = Catalog.decodeRequest(name = name, data = fixture.obj(name = "valid").orFail).orFail
@@ -91,8 +100,8 @@ class CatalogSuite extends FunSuite:
 
   test("catalog counts match the pinned schema provenance"):
     // Counts recorded in protocol-spec/provenance.json for the pinned schema revision.
-    val requests = fixtures.filter(_.string(name = "kind").toOption.contains("request"))
-    val events   = fixtures.filter(_.string(name = "kind").toOption.contains("event"))
+    val requests = TestFixtures.catalogOf(kind = "request")
+    val events   = TestFixtures.catalogOf(kind = "event")
     assertEquals(requests.size, 147)
     assertEquals(events.size, 60)
     assertEquals(Catalog.requestNames.size, requests.size)
@@ -125,8 +134,7 @@ class CatalogSuite extends FunSuite:
 
   test("requests built with all-default fields encode none of the optional keys"):
     // The contract defaults = omission: every generated baseline omits its optional keys on the wire.
-    val optionalByName = fixtures
-      .filter(_.string(name = "kind").toOption.contains("request"))
+    val optionalByName = TestFixtures.catalogOf(kind = "request")
       .map: fixture =>
         fixture.string(name = "name").orFail -> TestFixtures.optionalFieldNames(fixture = fixture)
       .toMap
@@ -140,8 +148,7 @@ class CatalogSuite extends FunSuite:
 
   test("omitted optional fields stay absent when decoded requests are re-encoded"):
     // Defaults mean omission: a request decoded without its optional keys encodes none of them.
-    fixtures
-      .filter(_.string(name = "kind").toOption.contains("request"))
+    TestFixtures.catalogOf(kind = "request")
       .foreach: fixture =>
         val name         = fixture.string(name = "name").orFail
         val valid        = fixture.obj(name = "valid").orFail

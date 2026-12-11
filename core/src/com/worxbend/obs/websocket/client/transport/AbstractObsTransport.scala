@@ -115,7 +115,7 @@ abstract private[client] class AbstractObsTransport(
     try operation
     catch
       case NonFatal(_) if aborted.get() =>
-        Left(ObsError.Transport(message = "WebSocket closed", closeCode = None))
+        Left(TransportErrors.closed(closeCode = None))
 
   @tailrec
   private def readMessage(assembler: MessageAssembler): Either[ObsError, String] =
@@ -136,7 +136,7 @@ abstract private[client] class AbstractObsTransport(
           case Right(_)    => readMessage(assembler = assembler)
       case Right(TransportFrame.Pong)              => readMessage(assembler = assembler)
       case Right(TransportFrame.Close(statusCode)) =>
-        Left(ObsError.Transport(message = "WebSocket closed", closeCode = Some(statusCode)))
+        Left(TransportErrors.closed(closeCode = Some(statusCode)))
       case Right(TransportFrame.Binary) =>
         Left(ObsError.UnsupportedMessage(message = "Binary messages are unsupported; use OBS JSON encoding"))
 

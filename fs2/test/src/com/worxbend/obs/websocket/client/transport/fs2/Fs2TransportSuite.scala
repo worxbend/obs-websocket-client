@@ -232,11 +232,12 @@ class Fs2TransportSuite extends FunSuite:
 
   test("caller interruption aborts an in-progress write before the scope can join it"):
     val peer = new BlockedPeer(frames = Nil)
-    ox.supervised:
-      val sending = ox.forkCancellable(blockedTransport(peer = peer).send(text = "{}"))
-      peer.awaitWrite()
-      val _ = sending.cancel()
-      assert(peer.finished.await(10, java.util.concurrent.TimeUnit.SECONDS))
+    ox.timeout(2.seconds):
+      ox.supervised:
+        val sending = ox.forkCancellable(blockedTransport(peer = peer).send(text = "{}"))
+        peer.awaitWrite()
+        val _ = sending.cancel()
+    assert(peer.finished.await(10, java.util.concurrent.TimeUnit.SECONDS))
 
   /** Models a foreign backend whose read blocks indefinitely until its socket is aborted. */
   final private class SilentPeer(frames: List[WebSocketFrame] = Nil) extends FakeSocket(frames = frames):
@@ -307,10 +308,11 @@ class Fs2TransportSuite extends FunSuite:
   test("caller interruption aborts a receive waiting inside the idle deadline"):
     val peer = new SilentPeer
     val idle = idleTransport(peer = peer, deadline = 10.seconds)
-    ox.supervised:
-      val receiving = ox.forkCancellable(idle.receive())
-      peer.awaitRead()
-      val _ = receiving.cancel()
+    ox.timeout(2.seconds):
+      ox.supervised:
+        val receiving = ox.forkCancellable(idle.receive())
+        peer.awaitRead()
+        val _ = receiving.cancel()
     assert(peer.aborted)
 
   /** Models a backend operation that fails with an unmapped exception type once the abort lands. */
@@ -323,7 +325,7 @@ class Fs2TransportSuite extends FunSuite:
         started.release()
         released.acquireUninterruptibly()
         throw new java.util.concurrent.CancellationException("pool cancelled after abort")
-    def awaitSend(): Unit = started.acquire()
+    def awaitSend(): Unit = assert(started.tryAcquire(2, java.util.concurrent.TimeUnit.SECONDS))
     def abort(): Unit     = released.release(10)
 
   test("a post-abort write failure maps to a transport error instead of a foreign defect"):
@@ -333,10 +335,15 @@ class Fs2TransportSuite extends FunSuite:
       transport(peer = peer, abort = () => peer.abort(), shutdownTimeout = 40.millis, writeTimeout = 10.seconds)
     val sending = new Thread(() => result.put(guarded.send(text = "{}")))
     sending.start()
-    peer.awaitSend()
-    guarded.close()
-    sending.join(5000)
-    assert(!sending.isAlive, "The guarded send must finish promptly")
-    val sent = result.poll(5, java.util.concurrent.TimeUnit.SECONDS)
-    assert(sent != null, "The send must produce a result instead of dying with the foreign exception")
-    assertEquals(sent, Left(ObsError.Transport(message = "WebSocket closed", closeCode = None)))
+    try
+      peer.awaitSend()
+      guarded.close()
+      sending.join(5000)
+      assert(!sending.isAlive, "The guarded send must finish promptly")
+      val sent = result.poll(5, java.util.concurrent.TimeUnit.SECONDS)
+      assert(sent != null, "The send must produce a result instead of dying with the foreign exception")
+      assertEquals(sent, Left(ObsError.Transport(message = "WebSocket closed", closeCode = None)))
+    finally
+      peer.abort()
+      sending.interrupt()
+      sending.join(2000)

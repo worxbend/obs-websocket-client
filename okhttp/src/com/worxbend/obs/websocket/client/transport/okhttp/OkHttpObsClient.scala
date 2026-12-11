@@ -23,29 +23,32 @@ import sttp.client4.okhttp.OkHttpSyncBackend
   */
 object OkHttpObsClient:
   /** Create and close a private OkHttp client together with the OBS connection. Validates `config`, then `options`,
-    * then `clientOptions` before allocating anything; each failure is `InvalidConfiguration`. Blocks until `use`
-    * returns, then returns its result, or the `ObsError` that ended the connection.
+    * then `clientOptions`, then parses the URI, before allocating anything; each failure is `InvalidConfiguration`.
+    * Blocks until `use` returns, then returns its result, or the `ObsError` that ended the connection.
     */
   def connect[A](
     config:        ObsConfig,
     options:       OkHttpOptions = OkHttpOptions(),
     clientOptions: OkHttpClientOptions = OkHttpClientOptions(),
   )(use: ObsSession => A): Either[ObsError, A] =
-    config.validate.flatMap: valid =>
-      options.validate.flatMap: validOptions =>
-        clientOptions.validate.flatMap: validClientOptions =>
-          resourceScope:
-            // The upgrade request reuses connectionTimeout as its OkHttp read timeout, so clamp it once for both.
-            val connectionTimeout = OkHttpClientOptions.okHttpDeadline(duration = valid.connectionTimeout)
-            val client            = useInScope(validClientOptions.build(connectionTimeout = connectionTimeout))(release)
-            SttpObsClient.withBackend(
-              backend         = OkHttpSyncBackend.usingClient(client = client),
-              config          = valid.copy(connectionTimeout = connectionTimeout),
-              abortConnection = () => abort(client = client),
-              options         = validOptions,
-            )(
-              use = use
-            )
+    for
+      valid              <- config.validate
+      validOptions       <- options.validate
+      validClientOptions <- clientOptions.validate
+      _                  <- SttpObsClient.websocketUri(config = valid)
+      result             <- resourceScope:
+                  // The upgrade request reuses connectionTimeout as its OkHttp read timeout, so clamp it once for both.
+                  val connectionTimeout = OkHttpClientOptions.okHttpDeadline(duration = valid.connectionTimeout)
+                  val client = useInScope(validClientOptions.build(connectionTimeout = connectionTimeout))(release)
+                  SttpObsClient.withBackend(
+                    backend         = OkHttpSyncBackend.usingClient(client = client),
+                    config          = valid.copy(connectionTimeout = connectionTimeout),
+                    abortConnection = () => abort(client = client),
+                    options         = validOptions,
+                  )(
+                    use = use
+                  )
+    yield result
 
   /** OkHttp's `close()` only queues the graceful Close frame on a writer thread, so an immediate force-close would
     * race the frame off the wire. Abortion therefore waits up to `AbortGrace` while the WebSocket reader still holds

@@ -1,6 +1,6 @@
 package com.worxbend.obs.websocket.client.transport.zio
 
-import com.worxbend.obs.websocket.client.transport.{JdkClientOptions, ShieldedAcquisition}
+import com.worxbend.obs.websocket.client.transport.{JdkClientOptions, ShieldedAcquisition, TransportErrors}
 import com.worxbend.obs.websocket.client.{ObsClient, ObsConfig, ObsError, ObsSession}
 import _root_.zio.Task
 import ox.either.catching
@@ -38,17 +38,17 @@ object ZioObsClient:
       validOptions <- options.validate
       uri          <- websocketUri(config = valid)
       result       <- resourceScope:
-                  val client =
-                    useInScope(clientOptions.build(connectionTimeout = valid.connectionTimeout))(_.shutdownNow())
-                  connectValidated(
-                    backend         = HttpClientZioBackend.usingClient(client = client),
-                    config          = valid,
-                    uri             = uri,
-                    abortConnection = () => client.shutdownNow(),
-                    options         = validOptions,
-                  )(
-                    use = use
-                  )
+                  clientOptions.buildChecked(connectionTimeout = valid.connectionTimeout).flatMap: built =>
+                    val client = useInScope(built)(_.shutdownNow())
+                    connectValidated(
+                      backend         = HttpClientZioBackend.usingClient(client = client),
+                      config          = valid,
+                      uri             = uri,
+                      abortConnection = () => client.shutdownNow(),
+                      options         = validOptions,
+                    )(
+                      use = use
+                    )
     yield result
 
   /** The caller retains ownership of the injected backend, including on failure. The backend must enforce its own
@@ -107,7 +107,7 @@ object ZioObsClient:
     * residual failure is reported as configuration rather than as a retryable transport fault.
     */
   private[zio] def websocketUri(config: ObsConfig): Either[ObsError, Uri] =
-    Uri.parse(config.uri).left.map(_ => ObsError.InvalidConfiguration(message = "Invalid WebSocket URI"))
+    Uri.parse(config.uri).left.map(_ => TransportErrors.InvalidUri)
 
   private def open(
     backend:         WebSocketStreamBackend[Task, ZioStreams],
@@ -141,7 +141,7 @@ object ZioObsClient:
     config:  ObsConfig,
     options: ZioOptions,
   ): Either[ObsError, WebSocket[Task]] =
-    ZioRunner
+    val attempt = ZioRunner
       .await(effect =
         basicRequest
           .get(uri)
@@ -155,9 +155,8 @@ object ZioObsClient:
           .send(backend)
           .map(_.body)
       )
-      .left
-      .map(_ => ObsError.Transport(message = "WebSocket upgrade rejected"))
       .catching[SttpClientException]
-      .left
-      .map(_ => ObsError.Transport(message = "WebSocket connection failed"))
-      .flatten
+    attempt match
+      case Left(_)              => Left(TransportErrors.ConnectionFailed)
+      case Right(Left(_))       => Left(TransportErrors.UpgradeRejected)
+      case Right(Right(socket)) => Right(socket)

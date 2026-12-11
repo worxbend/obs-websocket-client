@@ -33,7 +33,12 @@ class SttpTransportSuite extends FunSuite:
     implicit override val monad: MonadError[Identity] = IdentityMonad
 
   private def transport(peer: Peer, limit: Int = 1024): SttpTransport =
-    new SttpTransport(socket = new SyncWebSocket(peer), maxMessageBytes = limit, shutdownTimeout = 1.second, () => ())
+    new SttpTransport(
+      socket          = new SyncWebSocket(peer),
+      maxMessageBytes = limit,
+      shutdownTimeout = 1.second,
+      abortConnection = () => (),
+    )
 
   test("fragmented text is reassembled across ping and pong control frames"):
     val ping = Array[Byte](1, 2, 3)

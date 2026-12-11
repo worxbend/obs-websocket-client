@@ -4,8 +4,6 @@ import com.worxbend.obs.websocket.client.protocol.TestFixtures.orFail
 import munit.FunSuite
 
 class RequestApiSuite extends FunSuite:
-  private val fixtures = TestFixtures.catalog
-
   test("every category method submits the independent catalog fixture with all named arguments"):
     var submitted = Vector.empty[Request[?]]
     val api       = new RequestApi[String]:
@@ -35,8 +33,7 @@ class RequestApiSuite extends FunSuite:
     assertEquals(submitted.map(_.requestType).sorted, Catalog.requestNames.toVector.sorted)
 
   test("every event selector selects its decoded subtype and rejects an unrelated event"):
-    fixtures
-      .filter(_.string(name = "kind").contains("event"))
+    TestFixtures.catalogOf(kind = "event")
       .foreach: fixture =>
         val name      = fixture.string(name = "name").orFail
         val companion = Class.forName(s"com.worxbend.obs.websocket.client.protocol.events.$name$$")

@@ -1,6 +1,6 @@
 package com.worxbend.obs.websocket.client.transport.sttp
 
-import com.worxbend.obs.websocket.client.transport.{AbstractObsTransport, TransportFrame}
+import com.worxbend.obs.websocket.client.transport.{AbstractObsTransport, TransportErrors, TransportFrame}
 import com.worxbend.obs.websocket.client.ObsError
 import _root_.sttp.client4.ws.SyncWebSocket
 import _root_.sttp.ws.{WebSocketClosed, WebSocketException, WebSocketFrame}
@@ -55,18 +55,15 @@ final private[sttp] class SttpTransport(
 
   // sttp sync backend blocks via cf.get(): JDK send failure arrives as ExecutionException(cause). Unwrap so it maps
   // like the async adapters; other causes stay "WebSocket operation failed". Other WebSocketException subclasses
-  // (OkHttp's SendMessageException when the backend rejects a send) are retryable transport failures, not defects;
-  // WebSocketClosed is matched first so its close code survives.
+  // (OkHttp's SendMessageException when the backend rejects a send) are retryable transport failures, not defects.
+  // transportError keeps the close code by matching WebSocketClosed before the generic cases.
   private def socketBoundary[A](operation: => A): Either[ObsError, A] =
     try Right(operation)
     catch
       case failure: ExecutionException => Left(transportError(failure = Option(failure.getCause).getOrElse(failure)))
-      case failure: WebSocketClosed    => Left(transportError(failure = failure))
-      case failure: IOException        => Left(transportError(failure = failure))
-      case failure: WebSocketException => Left(transportError(failure = failure))
+      case failure @ (_: IOException | _: WebSocketException) => Left(transportError(failure = failure))
 
   private def transportError(failure: Throwable): ObsError = failure match
-    case closed: WebSocketClosed =>
-      ObsError.Transport(message = "WebSocket closed", closeCode = closed.frame.map(_.statusCode))
-    case _: IOException => ObsError.Transport(message = "WebSocket I/O failed")
-    case _              => ObsError.Transport(message = "WebSocket operation failed")
+    case closed: WebSocketClosed => TransportErrors.closed(closeCode = closed.frame.map(_.statusCode))
+    case _: IOException          => TransportErrors.IoFailed
+    case _                       => ObsError.Transport(message = "WebSocket operation failed")

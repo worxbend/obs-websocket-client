@@ -9,7 +9,7 @@ import scala.concurrent.duration.*
 class SttpOptionsSuite extends FunSuite:
   test("write deadline validates before backend acquisition and renders no header values"):
     val options =
-      SttpOptions(headers = HandshakeHeaders.create(entries = Vector("Authorization" -> "secret")).toOption.get)
+      SttpOptions(headers = HandshakeHeaders.create(entries = Vector("Authorization" -> "secret")).rightValue)
     assertEquals(options.validate, Right(options))
     assertEquals(options.toString, "SttpOptions(writeTimeout=10 seconds, headers=<redacted>, readIdleTimeout=None)")
     val invalid = SttpOptions(writeTimeout = Duration.Zero)
@@ -18,17 +18,17 @@ class SttpOptionsSuite extends FunSuite:
     assertEquals(SttpObsClient.connect(config = ObsConfig(), options = invalid)(_ => ()), error)
     assertEquals(
       SttpObsClient.withBackend(
-        backend = _root_.sttp.client4.testing.WebSocketSyncBackendStub,
-        config  = ObsConfig(),
-        () => (),
-        options = invalid,
+        backend         = _root_.sttp.client4.testing.WebSocketSyncBackendStub,
+        config          = ObsConfig(),
+        abortConnection = () => (),
+        options         = invalid,
       )(_ => ()),
       error,
     )
     assertEquals(
       ReconnectingObsClient.run(
         config  = ObsConfig(),
-        policy  = ReconnectPolicy.create().toOption.get,
+        policy  = ReconnectPolicy.create().rightValue,
         options = invalid,
       )((_, _) => ReconnectDecision.Complete(value = ())),
       error,
@@ -48,7 +48,7 @@ class SttpOptionsSuite extends FunSuite:
       val headers = LocalWebSocketPeer.rejectUpgrade(socket = socket, status = "403 Forbidden")
       assert(headers.toLowerCase.contains("authorization: bearer secret\r\n"))
     val options =
-      SttpOptions(headers = HandshakeHeaders.create(entries = Vector("Authorization" -> "Bearer secret")).toOption.get)
+      SttpOptions(headers = HandshakeHeaders.create(entries = Vector("Authorization" -> "Bearer secret")).rightValue)
     val result = LocalWebSocketPeer.run(server = reject): uri =>
       SttpObsClient.connect(config = ObsConfig(uri = uri), options = options)(_ => ())
     assertEquals(result, Left(ObsError.Transport(message = "WebSocket upgrade rejected")))
@@ -58,11 +58,11 @@ class SttpOptionsSuite extends FunSuite:
       val headers = LocalWebSocketPeer.rejectUpgrade(socket = socket, status = "403 Forbidden")
       assert(headers.toLowerCase.contains("x-reconnect: retained\r\n"))
     val options =
-      SttpOptions(headers = HandshakeHeaders.create(entries = Vector("X-Reconnect" -> "retained")).toOption.get)
+      SttpOptions(headers = HandshakeHeaders.create(entries = Vector("X-Reconnect" -> "retained")).rightValue)
     val result = LocalWebSocketPeer.run(server = reject): uri =>
       ReconnectingObsClient.run(
         config  = ObsConfig(uri = uri),
-        policy  = ReconnectPolicy.create(maxRetries = 0).toOption.get,
+        policy  = ReconnectPolicy.create(maxRetries = 0).rightValue,
         options = options,
       )((_, _) => ReconnectDecision.Complete(value = ()))
     assertEquals(result, Left(ObsError.Transport(message = "WebSocket upgrade rejected")))

@@ -2,7 +2,7 @@ package com.worxbend.obs.websocket.client.transport.fs2
 
 import cats.effect.IO
 import cats.effect.std.Dispatcher
-import com.worxbend.obs.websocket.client.transport.{JdkClientOptions, ShieldedAcquisition}
+import com.worxbend.obs.websocket.client.transport.{JdkClientOptions, ShieldedAcquisition, TransportErrors}
 import com.worxbend.obs.websocket.client.{ObsClient, ObsConfig, ObsError, ObsSession}
 import Fs2Runner.given
 import ox.either.catching
@@ -26,8 +26,12 @@ import sttp.ws.WebSocket
   * rejection always surfaces as "WebSocket upgrade rejected" through the response-body path; a thrown backend exception
   * means the connection itself failed and maps to "WebSocket connection failed".
   *
-  * An acquisition that outlasts `ObsConfig.connectionTimeout` surfaces as `Timeout("connection")`, and an invalid
-  * config, invalid options or an unparseable URI surfaces as `InvalidConfiguration` before any socket opens.
+  * Acquisition runs shielded until it finishes. A result it produces after `ObsConfig.connectionTimeout` (an upgrade
+  * rejection or a connection failure, including the owned JDK client's own handshake timeout) is kept.
+  * `Timeout("connection")` is returned only when the deadline passes and acquisition publishes no outcome. [[connect]]
+  * bounds wall-clock time through the owned client's connect timeout; [[withBackend]] relies on the backend's own
+  * deadline. An invalid config, invalid options, an uninitialized SSL context or an unparseable URI surfaces as
+  * `InvalidConfiguration` before any socket opens.
   */
 object Fs2ObsClient:
   /** Create and close a private JDK client, dispatcher, and fs2 backend together with the OBS connection. Errors follow
@@ -47,17 +51,18 @@ object Fs2ObsClient:
       result       <-
         try
           resourceScope:
-            val client = useInScope(clientOptions.build(connectionTimeout = valid.connectionTimeout))(_.shutdownNow())
-            val ownedDispatcher = allocateDispatcher()
-            connectValidated(
-              backend         = HttpClientFs2Backend.usingClient[IO](client = client, dispatcher = ownedDispatcher),
-              config          = valid,
-              uri             = uri,
-              abortConnection = () => client.shutdownNow(),
-              options         = validOptions,
-            )(
-              use = use
-            )
+            clientOptions.buildChecked(connectionTimeout = valid.connectionTimeout).flatMap: built =>
+              val client          = useInScope(built)(_.shutdownNow())
+              val ownedDispatcher = allocateDispatcher()
+              connectValidated(
+                backend         = HttpClientFs2Backend.usingClient[IO](client = client, dispatcher = ownedDispatcher),
+                config          = valid,
+                uri             = uri,
+                abortConnection = () => client.shutdownNow(),
+                options         = validOptions,
+              )(
+                use = use
+              )
         catch
           case interrupted: InterruptedException =>
             // Scope finalizers join uninterruptibly and clear the flag set at the allocation boundary.
@@ -121,7 +126,7 @@ object Fs2ObsClient:
     * residual failure is reported as configuration rather than as a retryable transport fault.
     */
   private[fs2] def websocketUri(config: ObsConfig): Either[ObsError, Uri] =
-    Uri.parse(config.uri).left.map(_ => ObsError.InvalidConfiguration(message = "Invalid WebSocket URI"))
+    Uri.parse(config.uri).left.map(_ => TransportErrors.InvalidUri)
 
   private def open(
     backend:         WebSocketStreamBackend[IO, Fs2Streams[IO]],
@@ -168,8 +173,8 @@ object Fs2ObsClient:
       )
       .catching[SttpClientException]
     response match
-      case Left(_)              => Left(ObsError.Transport(message = "WebSocket connection failed"))
-      case Right(Left(_))       => Left(ObsError.Transport(message = "WebSocket upgrade rejected"))
+      case Left(_)              => Left(TransportErrors.ConnectionFailed)
+      case Right(Left(_))       => Left(TransportErrors.UpgradeRejected)
       case Right(Right(socket)) => Right(socket)
 
   /** `unsafeRunSync` is `unsafeRunTimed(...).get`. On `InterruptedException` that path cancels without waiting, returns

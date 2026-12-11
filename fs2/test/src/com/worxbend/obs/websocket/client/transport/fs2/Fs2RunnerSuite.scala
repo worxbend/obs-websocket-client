@@ -85,15 +85,13 @@ class Fs2RunnerSuite extends FunSuite:
 
   test("interruption cancels the fiber and propagates promptly"):
     val started   = new CountDownLatch(1)
-    val cancelled = new AtomicBoolean(false)
-    val effect    = (IO(started.countDown()) *> IO.never[Unit]).onCancel(IO(cancelled.set(true)).void)
+    val cancelled = new CountDownLatch(1)
+    val effect    = (IO(started.countDown()) *> IO.never[Unit]).onCancel(IO(cancelled.countDown()))
     assert(
       interruptWaiter(effect = effect, started = started, joinMillis = 5000),
       "Interrupted wait must finish promptly",
     )
-    val deadline = 2.seconds.fromNow
-    while !cancelled.get() && deadline.hasTimeLeft() do Thread.sleep(5)
-    assert(cancelled.get(), "Interruption must cancel the underlying cats-effect fiber")
+    assert(cancelled.await(2, TimeUnit.SECONDS), "Interruption must cancel the underlying cats-effect fiber")
 
   /** Runs `Fs2Runner.await(effect)` on a fresh thread, interrupts it once `started` opens, and reports whether the
     * waiter finished within `joinMillis` by throwing InterruptedException. The thread never outlives the call.

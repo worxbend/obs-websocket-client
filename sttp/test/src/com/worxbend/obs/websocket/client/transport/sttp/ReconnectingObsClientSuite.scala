@@ -16,10 +16,10 @@ class ReconnectingObsClientSuite extends FunSuite:
     def serve(socket: java.net.Socket): Unit =
       LocalWebSocketPeer.upgrade(socket = socket)
       LocalWebSocketPeer.send(socket = socket, text = """{"op":0,"d":{"obsWebSocketVersion":"5.7.0","rpcVersion":1}}""")
-      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get.op, 1)
+      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue.op, 1)
       LocalWebSocketPeer.send(socket = socket, text = """{"op":2,"d":{"negotiatedRpcVersion":1}}""")
-      val request = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get
-      val id      = request.data.string(name = "requestId").toOption.get
+      val request = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue
+      val id      = request.data.string(name = "requestId").rightValue
       LocalWebSocketPeer.send(
         socket = socket,
         text   =

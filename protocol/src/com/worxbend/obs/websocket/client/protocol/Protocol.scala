@@ -8,6 +8,12 @@ object Protocol:
     */
   val defaultMaxBytes: Int = 16 * 1024 * 1024
 
+  /** Parses one obs-websocket frame into its `op` code and `d` payload.
+    *
+    * Returns `ProtocolError.SizeLimit` when `text` exceeds `maxBytes` UTF-8 bytes or `maxBytes < 1`. Other failures
+    * carry a structural path: `$` for malformed JSON or a non-object root, `$.op` for a missing or non-Int32 `op`,
+    * and `$.d` for a missing or non-object `d`. Messages never echo the input.
+    */
   def decode(text: String, maxBytes: Int = defaultMaxBytes): Either[ProtocolError, WireMessage] =
     for
       json     <- JsonValue.parse(text = text, maxBytes = maxBytes)

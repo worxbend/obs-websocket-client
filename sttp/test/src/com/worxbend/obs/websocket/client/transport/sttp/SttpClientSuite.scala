@@ -1,6 +1,7 @@
 package com.worxbend.obs.websocket.client.transport.sttp
 
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
+import com.worxbend.obs.websocket.client.transport.JdkClientOptions
 import com.worxbend.obs.websocket.client.protocol.Protocol
 import munit.FunSuite
 import scala.concurrent.duration.*
@@ -18,10 +19,10 @@ class SttpClientSuite extends FunSuite:
       LocalWebSocketPeer.send(socket    = socket, text = hello.take(10), finalFragment = false)
       LocalWebSocketPeer.send(socket    = socket, text = hello.drop(10), opcode        = 0)
       val identify = LocalWebSocketPeer.receive(socket = socket)
-      assertEquals(Protocol.decode(text = identify._2).toOption.get.op, 1)
+      assertEquals(Protocol.decode(text = identify._2).rightValue.op, 1)
       LocalWebSocketPeer.send(socket = socket, text = identified)
-      val version = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get
-      val id      = version.data.string(name = "requestId").toOption.get
+      val version = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue
+      val id      = version.data.string(name = "requestId").rightValue
       LocalWebSocketPeer.send(
         socket = socket,
         text   =
@@ -59,14 +60,29 @@ class SttpClientSuite extends FunSuite:
     val config = ObsConfig(uri = "https://localhost")
     assertEquals(
       SttpObsClient.connectWithin(config = config, budget = 1.nanosecond)(_ => fail(noConnectionMessage)),
-      Left(config.validate.swap.toOption.get),
+      Left(config.validate.leftValue),
     )
     val options = SttpOptions(writeTimeout = Duration.Zero)
     assertEquals(
       SttpObsClient.connectWithin(config = ObsConfig(), budget = 1.nanosecond, options = options)(_ =>
         fail(noConnectionMessage)
       ),
-      Left(options.validate.swap.toOption.get),
+      Left(options.validate.leftValue),
+    )
+
+  test("uninitialized SSL context is invalid configuration, not a thrown exception"):
+    val clientOptions =
+      JdkClientOptions(sslContext = Some(javax.net.ssl.SSLContext.getInstance("TLS")))
+    val expected = Left(ObsError.InvalidConfiguration(message = "SSL context is not initialized"))
+    assertEquals(
+      SttpObsClient.connect(config = ObsConfig(), clientOptions = clientOptions)(_ => fail(noConnectionMessage)),
+      expected,
+    )
+    assertEquals(
+      SttpObsClient.connectWithin(config = ObsConfig(), budget = 1.minute, clientOptions = clientOptions)(_ =>
+        fail(noConnectionMessage)
+      ),
+      expected,
     )
 
   test("total budget entrypoint rejects nonpositive budget before runtime allocation"):
@@ -86,11 +102,11 @@ class SttpClientSuite extends FunSuite:
   private def discover(socket: java.net.Socket): Unit =
     LocalWebSocketPeer.upgrade(socket = socket)
     LocalWebSocketPeer.send(socket    = socket, text = hello)
-    assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get.op, 1)
+    assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue.op, 1)
     LocalWebSocketPeer.send(socket = socket, text = identified)
-    val request = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get
+    val request = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue
     assertEquals(request.data.string(name = "requestType"), Right("GetVersion"))
-    val id = request.data.string(name = "requestId").toOption.get
+    val id = request.data.string(name = "requestId").rightValue
     LocalWebSocketPeer.send(
       socket = socket,
       text   =
@@ -142,7 +158,7 @@ class SttpClientSuite extends FunSuite:
     )
 
   test("remaining operation budget retains a future deadline without renewing it"):
-    val remaining = SttpObsClient.remaining(deadline = Deadline.now + 1.minute).toOption.get
+    val remaining = SttpObsClient.remaining(deadline = Deadline.now + 1.minute).rightValue
     assert(remaining > Duration.Zero)
     assert(remaining <= 1.minute)
 
@@ -171,9 +187,9 @@ class SttpClientSuite extends FunSuite:
 
   test("injected backend entrypoint rejects malformed URI as configuration"):
     val result = SttpObsClient.withBackend(
-      backend = WebSocketSyncBackendStub,
-      config  = ObsConfig(uri = "ws://localhost:invalid"),
-      () => fail(noConnectionMessage),
+      backend         = WebSocketSyncBackendStub,
+      config          = ObsConfig(uri = "ws://localhost:invalid"),
+      abortConnection = () => fail(noConnectionMessage),
     )(_ => ())
     assertEquals(
       result,
@@ -194,16 +210,20 @@ class SttpClientSuite extends FunSuite:
       ox.sleep(50.millis)
       _root_.sttp.client4.testing.ResponseStub.exact(Left("late rejection"))
     val result = SttpObsClient.withBackend(
-      backend = backend,
-      config  = ObsConfig(connectionTimeout = 10.millis),
-      () => fail(noConnectionMessage),
+      backend         = backend,
+      config          = ObsConfig(connectionTimeout = 10.millis),
+      abortConnection = () => fail(noConnectionMessage),
     )(_ => ())
     assertEquals(result, Left(ObsError.Timeout(operation = "connection")))
 
   test("non-handshake connection errors are typed and redacted"):
     val backend = WebSocketSyncBackendStub.whenAnyRequest.thenThrow(new java.net.ConnectException("secret"))
     val result  =
-      SttpObsClient.withBackend(backend = backend, config = ObsConfig(), () => fail(noConnectionMessage))(_ => ())
+      SttpObsClient.withBackend(
+        backend         = backend,
+        config          = ObsConfig(),
+        abortConnection = () => fail(noConnectionMessage),
+      )(_ => ())
     assertEquals(result, Left(ObsError.Transport(message = "WebSocket connection failed")))
 
   test("injected backend remains usable after a rejected connection"):
@@ -213,7 +233,9 @@ class SttpClientSuite extends FunSuite:
         val _ = LocalWebSocketPeer.rejectUpgrade(socket = socket, status = "403 Forbidden")
       for _ <- 1 to 2 do
         val result = LocalWebSocketPeer.run(server = reject): uri =>
-          SttpObsClient.withBackend(backend = backend, config = ObsConfig(uri = uri), () => fail(noConnectionMessage))(
-            _ => ()
-          )
+          SttpObsClient.withBackend(
+            backend         = backend,
+            config          = ObsConfig(uri = uri),
+            abortConnection = () => fail(noConnectionMessage),
+          )(_ => ())
         assertEquals(result, Left(ObsError.Transport(message = "WebSocket upgrade rejected")))

@@ -80,6 +80,10 @@ trait ProjectModule extends Java25Module with ScoverageModule with ScalafmtModul
   trait Tests extends ScoverageTests with TestModule.Munit with ScalafmtModule with ScalafixModule:
     def mvnDeps = Seq(mvn"org.scalameta::munit:${Versions.munit}")
 
+  /** Tests that use the shared LocalWebSocketPeer and BackendContractSuite from sttp.test. */
+  trait PeerTests extends Tests:
+    def moduleDeps = super.moduleDeps ++ Seq(build.sttp.test)
+
 /** The one place the build reads OBS_RELEASE_VERSION, so every consumer sees the same validated value. */
 object releaseVersion extends Module:
   def value = Task.Input:
@@ -280,8 +284,7 @@ object okhttp extends LibraryModule:
     // Direct import (okhttp3.*).
     mvn"com.squareup.okhttp3:okhttp:${Versions.okhttp}",
   )
-  object test extends Tests:
-    def moduleDeps = super.moduleDeps ++ Seq(build.sttp.test)
+  object test extends PeerTests
 
 object zio extends LibraryModule:
   def artifactName = "obs-websocket-client-zio"
@@ -292,8 +295,7 @@ object zio extends LibraryModule:
     // Direct import (_root_.zio.*).
     mvn"dev.zio::zio:${Versions.zio}",
   )
-  object test extends Tests:
-    def moduleDeps = super.moduleDeps ++ Seq(build.sttp.test)
+  object test extends PeerTests
 
 object fs2 extends LibraryModule:
   def artifactName = "obs-websocket-client-fs2"
@@ -304,8 +306,7 @@ object fs2 extends LibraryModule:
     // Direct import (cats.effect.*).
     mvn"org.typelevel::cats-effect:${Versions.catsEffect}",
   )
-  object test extends Tests:
-    def moduleDeps = super.moduleDeps ++ Seq(build.sttp.test)
+  object test extends PeerTests
 
 object pekko extends LibraryModule:
   def artifactName = "obs-websocket-client-pekko"
@@ -316,15 +317,13 @@ object pekko extends LibraryModule:
     mvn"com.softwaremill.sttp.client4::pekko-http-backend:${Versions.sttp}",
     mvn"org.apache.pekko::pekko-stream:${Versions.pekkoStream}",
   )
-  object test extends Tests:
-    def moduleDeps = super.moduleDeps ++ Seq(build.sttp.test)
+  object test extends PeerTests
 
 object examples extends ProjectModule:
   def moduleDeps = Seq(sttp)
   // Keeps `./mill examples.run` unambiguous; StudioMonitor runs via `examples.runMain`.
   def mainClass = Some("com.worxbend.obs.websocket.client.examples.Quickstart")
-  object test extends Tests:
-    def moduleDeps = super.moduleDeps ++ Seq(build.sttp.test)
+  object test extends PeerTests
 
 object server extends ProjectModule:
   def moduleDeps = Seq(sttp)
@@ -347,9 +346,8 @@ object server extends ProjectModule:
          |""".stripMargin,
     )
     super.generatedSources() ++ Seq(PathRef(Task.dest))
-  object test extends Tests:
-    def moduleDeps = super.moduleDeps ++ Seq(build.sttp.test)
-    def mvnDeps    = super.mvnDeps() ++ Seq(
+  object test extends PeerTests:
+    def mvnDeps = super.mvnDeps() ++ Seq(
       mvn"com.softwaremill.sttp.tapir::tapir-sttp-stub4-server:${Versions.tapir}",
       mvn"com.softwaremill.sttp.tapir::tapir-sttp-client4:${Versions.tapir}",
     )
@@ -382,6 +380,20 @@ object Modules:
   /** Handwritten production modules: libraries plus unpublished samples. */
   val production: Seq[ProjectModule] = libraries ++ Seq(examples, server)
 
+  /** Handwritten test modules. */
+  val tests: Seq[ScalaModule] = Seq(
+    protocol.test,
+    core.test,
+    sttp.test,
+    okhttp.test,
+    zio.test,
+    fs2.test,
+    pekko.test,
+    examples.test,
+    server.test,
+    integration.test,
+  )
+
   def name(module: Module): String = module.moduleSegments.render
 
 object scoverage extends ScoverageReport:
@@ -399,19 +411,7 @@ object site extends Module:
 
 /** Runs built-in Scalafix rules on handwritten sources, preserving generated output and the frozen benchmark. */
 object sourceStyle extends Module:
-  val modules: Seq[ScalaModule] = Modules.production ++ Seq(
-    protocol.test,
-    core.test,
-    sttp.test,
-    okhttp.test,
-    zio.test,
-    fs2.test,
-    pekko.test,
-    examples.test,
-    server.test,
-    integration.test,
-    bench,
-  )
+  val modules: Seq[ScalaModule] = Modules.production ++ Modules.tests :+ bench
 
   def config = Task.Source(mill.api.BuildCtx.workspaceRoot / ".scalafix.conf")
 

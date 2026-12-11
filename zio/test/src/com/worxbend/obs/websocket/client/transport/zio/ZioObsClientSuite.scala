@@ -60,6 +60,15 @@ class ZioObsClientSuite extends FunSuite:
     assert(selected.get(), "The owned JDK client must consult the configured proxy selector")
     assertEquals(result, Left(ObsError.Transport(message = "WebSocket connection failed")))
 
+  test("an uninitialized SSL context is a configuration error, not a thrown exception"):
+    val clientOptions = com.worxbend.obs.websocket.client.transport.JdkClientOptions(
+      sslContext = Some(javax.net.ssl.SSLContext.getInstance("TLS"))
+    )
+    assertEquals(
+      ZioObsClient.connect(config = ObsConfig(uri = "ws://127.0.0.1:1"), clientOptions = clientOptions)(_ => ()),
+      Left(ObsError.InvalidConfiguration(message = "SSL context is not initialized")),
+    )
+
   test("connection deadline keeps a finished upgrade rejection"):
     val backend = HttpClientZioBackend.stub.whenAnyRequest
       .thenRespondF: (_: GenericRequest[?, ?]) =>

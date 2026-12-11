@@ -40,6 +40,15 @@ class ZioRunnerSuite extends FunSuite:
       catch case error: InterruptedException => Some(error)
     assertEquals(thrown, Some(interrupted))
 
+  test("completed unwraps a non-fatal Error cause boxed by Promise"):
+    val error  = new AssertionError("x")
+    val thrown =
+      try
+        ZioRunner.completed(outcome = scala.util.Failure(new java.util.concurrent.ExecutionException(error)))
+        None
+      catch case caught: AssertionError => Some(caught)
+    assertEquals(thrown, Some(error))
+
   test("interruption cancels the fiber and propagates promptly"):
     val started     = new CountDownLatch(1)
     val cancelled   = new AtomicBoolean(false)

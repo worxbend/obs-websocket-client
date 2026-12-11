@@ -47,6 +47,7 @@ class ProtocolSuite extends FunSuite:
 
   test("structural limits accept values exactly at their boundary"):
     assert(JsonValue.parse(text = "[" * 64 + "0" + "]" * 64).isRight)
+    assert(JsonValue.parse(text = "[" * 65 + "]" * 65).isRight)
     assertEquals(
       JsonValue.parse(text = "[" * 65 + "0" + "]" * 65),
       Left(ProtocolError(path = "$", message = "JSON nesting exceeds 64")),

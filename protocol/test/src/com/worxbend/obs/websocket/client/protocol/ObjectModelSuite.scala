@@ -23,6 +23,9 @@ class ObjectModelSuite extends FunSuite:
     "Canvas"             -> Canvas.codec,
   )
 
+  test("every model fixture has a codec under test"):
+    assertEquals(codecs.map(_._1).toSet, fixtures.fields.keySet)
+
   codecs.foreach: (name, existentialCodec) =>
     val codec   = existentialCodec.asInstanceOf[ValueCodec[ObjectModel]]
     val fixture = fixtures.obj(name = name).orFail
@@ -54,8 +57,13 @@ class ObjectModelSuite extends FunSuite:
         val decoded =
           codec.decode(value = valid.copy(fields = valid.fields.updated(key, JsonValue.Null)), path = "payload")
         assertEquals(decoded.isRight, optional || field.boolean(name = "any").orFail)
-        if optional then
-          assertEquals(decoded.orFail.getClass.getMethod(key).invoke(decoded.orFail), Field.Null)
+        decoded match
+          case Right(model) =>
+            assertEquals(model.raw.fields(key), JsonValue.Null)
+            if optional then assertEquals(model.getClass.getMethod(key).invoke(model), Field.Null)
+          case Left(error) =>
+            val path = s"payload.$key"
+            assert(error.path == path || error.path.startsWith(s"$path.") || error.path.startsWith(s"$path["), error)
       if !field.boolean(name = "any").orFail then
         test(s"$name.$key malformed value is never treated as absent"):
           val wrong = JsonValue.Arr(value = Vector(JsonValue.Str(value = "wrong")))
@@ -117,29 +125,37 @@ class ObjectModelSuite extends FunSuite:
       ("SceneItemTransformChanged", "sceneItemTransform", "SceneItemTransform", false),
       ("SceneListChanged", "scenes", "Scene", true),
     )
+    val extensions = TypedPayloads.getClass.getDeclaredMethods.toVector
+      .filter(m => java.lang.reflect.Modifier.isPublic(m.getModifiers) && m.getParameterCount == 1)
+    assertEquals(extensions.map(_.getParameterTypes.head.getSimpleName).toSet, views.map(_._1).toSet)
     views.foreach: (owner, field, model, array) =>
       val response = owner.endsWith("Response")
       val name     = owner.stripSuffix("Response")
       val fixture  = TestFixtures.catalogFixture(kind = if response then "response" else "event", name = name)
       val raw      = fixtures.obj(name = model).orFail.obj(name = "valid").orFail
-      val value    = if array then JsonValue.Arr(value = Vector(raw)) else raw
       val data     = fixture.obj(name = "valid").orFail
-      val payload  = data.copy(fields = data.fields.updated(field, value))
-      val decoded  = if response then
-        val requestFixture = TestFixtures.catalogFixture(kind = "request", name = name)
-        Catalog
-          .decodeRequest(name = name, data = requestFixture.obj(name = "valid").orFail)
-          .orFail
-          .decodeResponse(data = payload)
-          .orFail
-      else Event.decode(eventType = name, data = payload).orFail
-      val method = TypedPayloads.getClass.getDeclaredMethods
-        .find(m => m.getParameterCount == 1 && m.getParameterTypes.head.getSimpleName == owner)
-        .get
-      val result = method.invoke(TypedPayloads, decoded.asInstanceOf[Object]).asInstanceOf[Either[ProtocolError, Any]]
+      def project(value: JsonValue): Either[ProtocolError, Any] =
+        val payload = data.copy(fields = data.fields.updated(field, value))
+        val decoded = if response then
+          val requestFixture = TestFixtures.catalogFixture(kind = "request", name = name)
+          Catalog
+            .decodeRequest(name = name, data = requestFixture.obj(name = "valid").orFail)
+            .orFail
+            .decodeResponse(data = payload)
+            .orFail
+        else Event.decode(eventType = name, data = payload).orFail
+        val method = extensions
+          .find(_.getParameterTypes.head.getSimpleName == owner)
+          .getOrElse(fail(message = s"No TypedPayloads extension for $owner"))
+        method.invoke(TypedPayloads, decoded.asInstanceOf[Object]).asInstanceOf[Either[ProtocolError, Any]]
+      val result    = project(value = if array then JsonValue.Arr(value = Vector(raw)) else raw)
       val projected = if array then result.orFail.asInstanceOf[Vector[ObjectModel]].head
       else result.orFail.asInstanceOf[ObjectModel]
       assertEquals(projected.raw, raw)
+      val broken      = if array then JsonValue.Arr(value = Vector(raw, JsonObject.empty)) else JsonObject.empty
+      val brokenPath  = if array then s"$field[1]." else s"$field."
+      val brokenError = project(value = broken).swap.getOrElse(fail(message = s"Broken $owner.$field was accepted"))
+      assert(brokenError.path.startsWith(brokenPath), brokenError)
 
   test("name and UUID references select exactly one field and retain names verbatim"):
     assertEquals(

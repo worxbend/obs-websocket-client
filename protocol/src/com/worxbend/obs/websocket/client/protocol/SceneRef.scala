@@ -9,11 +9,19 @@ final class SceneRef private (val name: Field[String], val uuid: Field[String]):
 
   /** Builds a request to select this scene for preview output; sending it is the caller's responsibility. */
   def setPreview(): SetCurrentPreviewScene = SetCurrentPreviewScene(sceneName = name, sceneUuid = uuid)
-  def items: GetSceneItemList              = GetSceneItemList(sceneName = name, sceneUuid = uuid)
+
+  /** Builds a request listing this scene's items; sending it is the caller's responsibility. */
+  def items: GetSceneItemList = GetSceneItemList(sceneName = name, sceneUuid = uuid)
+
+  /** Builds a request to look up `sourceName` in this scene; sending it is the caller's responsibility. */
   def findItem(sourceName: String, searchOffset: Field[BigDecimal] = Field.Missing): GetSceneItemId =
     GetSceneItemId(sceneName = name, sceneUuid = uuid, sourceName = sourceName, searchOffset = searchOffset)
+
+  /** Builds a request to enable `item` in this scene; sending it is the caller's responsibility. */
   def show(item: SceneItemId): SetSceneItemEnabled =
     SetSceneItemEnabled(sceneName = name, sceneUuid = uuid, sceneItemId = item.value, sceneItemEnabled = true)
+
+  /** Builds a request to disable `item` in this scene; sending it is the caller's responsibility. */
   def hide(item: SceneItemId): SetSceneItemEnabled =
     SetSceneItemEnabled(sceneName = name, sceneUuid = uuid, sceneItemId = item.value, sceneItemEnabled = false)
 

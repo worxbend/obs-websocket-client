@@ -65,13 +65,20 @@ class Fs2ObsClientSuite extends FunSuite:
     assertEquals(result, Left(ObsError.Transport(message = "WebSocket connection failed")))
     assert(selections.get() > 0, "The owned JDK client must consult the configured proxy selector")
 
+  test("an uninitialized SSL context is a configuration error, not a thrown exception"):
+    val clientOptions = JdkClientOptions(sslContext = Some(SSLContext.getInstance("TLS")))
+    assertEquals(
+      Fs2ObsClient.connect(config = ObsConfig(uri = "ws://127.0.0.1:1"), clientOptions = clientOptions)(_ => ()),
+      Left(ObsError.InvalidConfiguration(message = "SSL context is not initialized")),
+    )
+
   test("caller-owned backend and dispatcher remain usable after a rejected connection"):
     ox.resourceScope:
-      val client                        = ox.useInScope(java.net.http.HttpClient.newHttpClient())(_.shutdownNow())
-      val (dispatcher, releaseDispatch) = Dispatcher.parallel[IO].allocated.unsafeRunSync()
-      val backend                       = ox.useInScope(
-        HttpClientFs2Backend.usingClient[IO](client = client, dispatcher = dispatcher)
-      )(_ => releaseDispatch.unsafeRunSync())
+      val client     = ox.useInScope(java.net.http.HttpClient.newHttpClient())(_.shutdownNow())
+      val dispatcher = ox.useInScope(Dispatcher.parallel[IO].allocated.unsafeRunSync())((_, release) =>
+        release.unsafeRunSync()
+      )._1
+      val backend = HttpClientFs2Backend.usingClient[IO](client = client, dispatcher = dispatcher)
       def reject(socket: java.net.Socket): Unit =
         val _ = LocalWebSocketPeer.rejectUpgrade(socket = socket, status = "403 Forbidden")
       for _ <- 1 to 2 do

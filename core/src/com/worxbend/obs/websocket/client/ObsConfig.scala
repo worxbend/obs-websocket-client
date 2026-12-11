@@ -4,6 +4,7 @@ import java.net.{URI, URISyntaxException}
 import scala.concurrent.duration.*
 import com.worxbend.obs.websocket.client.protocol.Protocol
 import com.worxbend.obs.websocket.client.protocol.enums.EventSubscription
+import com.worxbend.obs.websocket.client.transport.TransportErrors
 import ox.either.catching
 
 /** Supplies credentials at connection time. Rendering never evaluates or exposes the secret. */
@@ -82,7 +83,7 @@ final case class ObsConfig(
       .create(uri)
       .catching[IllegalArgumentException]
       .left
-      .map(_ => ObsError.InvalidConfiguration(message = "Invalid WebSocket URI"))
+      .map(_ => TransportErrors.InvalidUri)
       .flatMap: parsed =>
         if !hasWebSocketAddress(parsed = parsed) || hasPrivateComponents(parsed = parsed) then
           Left(
@@ -117,8 +118,9 @@ final case class ObsConfig(
   private def hasPrivateComponents(parsed: URI): Boolean =
     Option(parsed.getUserInfo).nonEmpty || Option(parsed.getQuery).nonEmpty || Option(parsed.getFragment).nonEmpty
 
-  /** Validation forbids credentials, queries and fragments, so a valid URI never carries secrets and renders as-is.
-    * Unvalidated copies still have those components stripped defensively; passwords never render.
+  /** Userinfo, query and fragment are rejected by validation and stripped here defensively; the path is rendered
+    * verbatim, so put secrets in the PasswordProvider or validated handshake headers, never in the URI path. Passwords
+    * never render.
     */
   override def toString: String =
     s"ObsConfig(uri=${ObsConfig.redactedUri(uri = uri)}, passwordProvider=<redacted>, maxInFlight=$maxInFlight, outgoingCapacity=$outgoingCapacity)"

@@ -86,7 +86,25 @@ class PekkoObsClientSuite extends FunSuite:
       config = ObsConfig(uri = "ws://localhost:invalid"),
       policy = ReconnectPolicy.create(maxRetries = 0).toOption.get,
     )((_, _) => ReconnectDecision.Complete(value = ()))
-    assert(result.left.exists(_.isInstanceOf[ObsError.InvalidConfiguration]), s"$result")
+    assertEquals(
+      result,
+      Left(
+        ObsError.InvalidConfiguration(message =
+          "Expected ws/wss URI with host, without credentials, query or fragment"
+        )
+      ),
+    )
+    val after = PekkoObsClient.newSystemName()
+    assertEquals(systemId(name = after), systemId(name = before) + 1)
+
+  test("reconnect with invalid options builds no actor system"):
+    val before = PekkoObsClient.newSystemName()
+    val result = PekkoReconnectingObsClient.run(
+      config  = ObsConfig(),
+      policy  = ReconnectPolicy.create(maxRetries = 0).toOption.get,
+      options = PekkoOptions(writeTimeout = Duration.Zero),
+    )((_, _) => ReconnectDecision.Complete(value = ()))
+    assertEquals(result, Left(ObsError.InvalidConfiguration(message = "Write deadline must be positive")))
     val after = PekkoObsClient.newSystemName()
     assertEquals(systemId(name = after), systemId(name = before) + 1)
 

@@ -12,10 +12,20 @@ object JsonValue:
   final case class Arr(value: Vector[JsonValue]) extends JsonValue
   case object Null                               extends JsonValue
 
-  /** Nesting budget shared by objects and arrays; the reasons below are whitelisted in [[structuralReasons]]. */
+  /** Bounds the depth of any value read, with the root at depth 0, for objects and arrays alike. A value at depth 65
+    * is rejected, so an empty container may sit at depth 64 (65 nested empty arrays parse). The reasons below are
+    * whitelisted in [[structuralReasons]].
+    */
   private val MaxDepth           = 64
   private val NestingReason      = s"JSON nesting exceeds $MaxDepth"
   private val DuplicateKeyReason = "duplicate JSON key"
+
+  /** Exclusive jsoniter bounds for numbers (jsoniter's `bigDecimalScaleLimit` and `bigDecimalDigitsLimit` defaults):
+    * the effective maximum is |scale| 6177 and 307 digits. They bound allocation and must stay in step with
+    * [[structuralReasons]] and the ProtocolSuite boundary tests.
+    */
+  private val ScaleLimit: Int  = 6178
+  private val DigitsLimit: Int = 308
 
   given codec: JsonValueCodec[JsonValue] with
     def nullValue: JsonValue                                       = Null
@@ -34,8 +44,8 @@ object JsonValue:
         case 'n' => in.readNullOrError(Null, "expected JSON value")
         case _   =>
           in.rollbackToken()
-          // Reject excessive numbers rather than silently rounding beyond DECIMAL128 precision.
-          Num(value = in.readBigDecimal(null, java.math.MathContext.UNLIMITED, 6178, 308))
+          // UNLIMITED keeps every digit (no rounding); the limits reject oversized numbers.
+          Num(value = in.readBigDecimal(null, java.math.MathContext.UNLIMITED, ScaleLimit, DigitsLimit))
 
     /** Reads fields after the opening token, rejecting duplicates before decoding their values. */
     private def readObject(in: JsonReader, depth: Int): JsonObject =
@@ -144,27 +154,47 @@ final case class JsonObject(fields: Map[String, JsonValue])(private val parent: 
   def copy(): JsonObject                                             = new JsonObject(fields = fields)(parent = parent)
   private[protocol] def at(path: String): JsonObject                 = new JsonObject(fields = fields)(parent = path)
   private def child(name:        String): String                     = if parent.isEmpty then name else s"$parent.$name"
+
+  // Accessor errors use the dotted (or `[i]`-indexed) path of this object, from the decoding codec, as a prefix.
+
+  /** Reads a required string field; a missing field and `null` are both errors. */
   def string(name: String): Either[ProtocolError, String] = required(name = name, codec = ValueCodec.string)
-  def int(name: String): Either[ProtocolError, Int]       =
+
+  /** Reads a required number that is a whole value within `Int` range. */
+  def int(name: String): Either[ProtocolError, Int] =
     required(name = name, codec = ValueCodec.number).flatMap: value =>
       value.toBigIntExact
         .filter(_.isValidInt)
         .map(_.intValue)
         .toRight(ProtocolError(path = child(name = name), message = "Expected 32-bit integer"))
-  def obj(name: String): Either[ProtocolError, JsonObject]          = required(name = name, codec = ValueCodec.obj)
+
+  /** Reads a required object field; the result carries this field's path for nested errors. */
+  def obj(name: String): Either[ProtocolError, JsonObject] = required(name = name, codec = ValueCodec.obj)
+
+  /** Reads a required array field with elements left undecoded. */
   def array(name: String): Either[ProtocolError, Vector[JsonValue]] =
     required(name = name, codec = ValueCodec.array(element = ValueCodec.json))
+
+  /** Reads a required boolean field. */
   def boolean(name: String): Either[ProtocolError, Boolean] = required(name = name, codec = ValueCodec.boolean)
+
+  /** Reads a string that may be absent (`None`); an explicit `null` is rejected. */
   def optionalString(name: String): Either[ProtocolError, Option[String]] =
     fields.get(name) match
       case None        => Right(None)
       case Some(value) => ValueCodec.string.decode(value = value, path = child(name = name)).map(Some(_))
+
+  /** Reads a present field through `codec`; absence yields "Required field is missing". */
   def required[A](name: String, codec: ValueCodec[A]): Either[ProtocolError, A] =
     val path = child(name = name)
     fields
       .get(name)
       .toRight(ProtocolError(path = path, message = "Required field is missing"))
       .flatMap(codec.decode(_, path = path))
+
+  /** Reads a three-state field: absent is `Field.Missing`, `null` is `Field.Null` only when `nullable`, otherwise the
+    * value goes through `codec` (so `null` on a non-nullable field is a codec error).
+    */
   def field[A](name: String, codec: ValueCodec[A], nullable: Boolean): Either[ProtocolError, Field[A]] =
     fields.get(name) match
       case None                             => Right(Field.Missing)

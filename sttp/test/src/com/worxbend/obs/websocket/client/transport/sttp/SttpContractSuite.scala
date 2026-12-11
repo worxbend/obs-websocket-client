@@ -16,7 +16,7 @@ class SttpContractSuite extends BackendContractSuite:
   override protected def defaultOptions: Options      = SttpOptions()
   override protected def invalidWriteOptions: Options = SttpOptions(writeTimeout = Duration.Zero)
   override protected def headerOptions(entries: Vector[(String, String)]): Options =
-    SttpOptions(headers = HandshakeHeaders.create(entries = entries).toOption.get)
+    SttpOptions(headers = HandshakeHeaders.create(entries = entries).rightValue)
   override protected def connect[A](config: ObsConfig, options: Options)(
     use: ObsSession => A
   ): Either[ObsError, A] =

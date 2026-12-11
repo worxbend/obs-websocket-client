@@ -1,15 +1,15 @@
 package com.worxbend.obs.websocket.client.transport.fs2
 
 import cats.effect.IO
-import com.worxbend.obs.websocket.client.transport.{AbstractObsTransport, TransportFrame}
+import com.worxbend.obs.websocket.client.transport.{AbstractObsTransport, TransportErrors, TransportFrame}
 import com.worxbend.obs.websocket.client.ObsError
 import java.io.IOException
 import scala.concurrent.duration.*
 import sttp.ws.{WebSocket, WebSocketClosed, WebSocketFrame}
 
 /** fs2 adapter over the shared transport loop; keeps only the effect runner invocation, frame mapping, and error
-  * boundary. Each backend effect is driven through [[Fs2Runner]], so every blocking wait is interruptible and cancels
-  * the underlying cats-effect fiber.
+  * boundary. Each backend effect is driven through [[Fs2Runner]], so every blocking wait is interruptible; interruption
+  * requests cancellation of the underlying cats-effect fiber without waiting for its finalizers (see [[Fs2Runner]]).
   *
   * The fs2 backend delivers decoded strings over the same JDK WebSocket as the sync backend, so original UTF-8 bytes
   * are unavailable here. Strict rejection of malformed wire UTF-8 therefore depends on the backend's decoding, exactly
@@ -53,6 +53,5 @@ final private[fs2] class Fs2Transport(
   private def socketBoundary[A](operation: => A): Either[ObsError, A] =
     try Right(operation)
     catch
-      case closed: WebSocketClosed =>
-        Left(ObsError.Transport(message = "WebSocket closed", closeCode = closed.frame.map(_.statusCode)))
-      case _: IOException => Left(ObsError.Transport(message = "WebSocket I/O failed"))
+      case closed: WebSocketClosed => Left(TransportErrors.closed(closeCode = closed.frame.map(_.statusCode)))
+      case _: IOException          => Left(TransportErrors.IoFailed)

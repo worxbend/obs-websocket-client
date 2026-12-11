@@ -21,8 +21,9 @@ object ValueCodec:
       case obj: JsonObject => Right(obj.at(path = path))
       case _               => Left(ProtocolError(path = path, message = "Expected object"))
     def encode(value: JsonObject): JsonValue = value
-  val json: ValueCodec[JsonValue] = simple[JsonValue](expected = "JSON value")(write = identity):
-    case v => v
+  val json: ValueCodec[JsonValue] = new ValueCodec[JsonValue]:
+    def decode(value: JsonValue, path: String): Either[ProtocolError, JsonValue] = Right(value)
+    def encode(value: JsonValue): JsonValue                                      = value
 
   private def simple[A](expected: String)(write: A => JsonValue)(read: PartialFunction[JsonValue, A]): ValueCodec[A] =
     new ValueCodec[A]:
@@ -30,6 +31,7 @@ object ValueCodec:
         read.lift(value).toRight(ProtocolError(path = path, message = s"Expected $expected"))
       def encode(value: A): JsonValue = write(value)
 
+  /** Decodes a JSON array element-wise, stopping at the first failure; element paths are `path[i]`. */
   def array[A](element: ValueCodec[A]): ValueCodec[Vector[A]] = new ValueCodec[Vector[A]]:
     def decode(value: JsonValue, path: String): Either[ProtocolError, Vector[A]] = value match
       case JsonValue.Arr(values) =>
@@ -49,12 +51,14 @@ object ValueCodec:
       case _ => Left(ProtocolError(path = path, message = "Expected array"))
     def encode(value: Vector[A]): JsonValue = JsonValue.Arr(value = value.map(element.encode))
 
+  /** Maps JSON `null` to `None` in both directions; other values go through `element`. */
   def nullable[A](element: ValueCodec[A]): ValueCodec[Option[A]] = new ValueCodec[Option[A]]:
     def decode(value: JsonValue, path: String): Either[ProtocolError, Option[A]] = value match
       case JsonValue.Null => Right(None)
       case other          => element.decode(value = other, path = path).map(Some(_))
     def encode(value: Option[A]): JsonValue = value.fold[JsonValue](JsonValue.Null)(element.encode)
 
+  /** Encodes one request field: `Missing` omits `name`, `Null` writes JSON `null`, `Value` writes the encoded value. */
   def put[A](name: String, field: Field[A], codec: ValueCodec[A]): Map[String, JsonValue] = field match
     case Field.Missing      => Map.empty
     case Field.Null         => Map(name -> JsonValue.Null)

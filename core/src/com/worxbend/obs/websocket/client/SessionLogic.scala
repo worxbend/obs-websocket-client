@@ -36,6 +36,10 @@ final private[client] class SessionLogic(
     diagnostics:    DiagnosticRegistry = DiagnosticRegistry(),
   )
   private var state = State()
+  // Only field initializers read authenticationPassword, so the constructor parameter is not retained as a field. The
+  // copy below lives until the Identify message is built and then drops, keeping the plaintext out of long-lived state.
+  private val credentialsExposed: Boolean      = config.plaintextCredentialsExposed(password = authenticationPassword)
+  private var identifyPassword: Option[String] = authenticationPassword
   // Own var, off State: per-frame counters must not copy State.
   private var stats = SessionStats()
 
@@ -137,7 +141,7 @@ final private[client] class SessionLogic(
     * channels handed out by ObsSession.withDiagnostics always accept it.
     */
   private def greetPlaintextCredentials(channel: Channel[SessionDiagnostic]): Unit =
-    if config.plaintextCredentialsExposed(password = authenticationPassword) then
+    if credentialsExposed then
       channel.trySendOrClosed(SessionDiagnostic.PlaintextCredentials).discard
 
   def diagnosticLosses(id: String): Long = state.diagnostics.losses(id = id)
@@ -273,13 +277,15 @@ final private[client] class SessionLogic(
     state.phase != ConnectionState.Failed && state.phase != ConnectionState.Closed
 
   private def hello(data: JsonObject): Either[ObsError, Unit] =
+    val handshake = SessionHandshake.identify(
+      hello         = data,
+      password      = identifyPassword,
+      subscriptions = config.eventSubscriptions,
+    )
+    identifyPassword = None
     for
-      (version, identify) <- SessionHandshake.identify(
-                               hello         = data,
-                               password      = authenticationPassword,
-                               subscriptions = config.eventSubscriptions,
-                             )
-      _ <- queue(message = identify)
+      (version, identify) <- handshake
+      _                   <- queue(message = identify)
     yield
       state = state.copy(version = version)
       transition(to = ConnectionState.Identifying)

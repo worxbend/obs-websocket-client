@@ -1,5 +1,6 @@
 package com.worxbend.obs.websocket.client.transport.pekko
 
+import com.worxbend.obs.websocket.client.transport.TransportErrors
 import com.worxbend.obs.websocket.client.{ObsClient, ObsConfig, ObsError, ObsSession}
 import org.apache.pekko.actor.ActorSystem
 
@@ -24,13 +25,17 @@ import sttp.ws.WebSocket
   * sttp's Pekko backend reports a failed upgrade handshake as a delivered response, so an HTTP upgrade rejection
   * always surfaces as "WebSocket upgrade rejected" through the response-body path; a thrown backend exception means
   * the connection itself failed and maps to "WebSocket connection failed".
+  *
+  * An acquisition that outlasts `ObsConfig.connectionTimeout` surfaces as `Timeout("connection")`, and an invalid
+  * config, invalid options or an unparseable URI surfaces as `InvalidConfiguration` before any socket opens (and, for
+  * [[connect]], before any actor system is created).
   */
 object PekkoObsClient:
   /** Create and terminate a private actor system and Pekko backend together with the OBS connection. Abortion fails
     * this connection's byte transport, promptly unblocking reads/writes without relying on connection pools or a
     * peer Close reply. The finite acquisition deadline does not become live TCP idle policy. Scope exit waits
-    * for `whenTerminated` with a bounded wait (see [[shutdownSystem]]) before returning; after expiry termination
-    * continues in the background.
+    * for `whenTerminated` with a bounded wait before returning; after expiry termination continues in the
+    * background. Errors follow the object contract above.
     */
   def connect[A](
     config:  ObsConfig,
@@ -76,7 +81,7 @@ object PekkoObsClient:
     * write timeout/interruption and after the bounded Close attempt, including late acquisition and callback failure.
     * Repeated invocations must be harmless. Library does not wait for native stream termination on a caller backend:
     * `abortConnection` runs right after the Close frame is enqueued, so it must not discard queued outbound frames
-    * (or must delay until the stream completes).
+    * (or must delay until the stream completes). Errors follow the object contract above.
     */
   def withBackend[A](
     backend:         WebSocketStreamBackend[Future, PekkoStreams],
@@ -134,7 +139,7 @@ object PekkoObsClient:
     * residual failure is reported as configuration rather than as a retryable transport fault.
     */
   private[pekko] def websocketUri(config: ObsConfig): Either[ObsError, Uri] =
-    Uri.parse(config.uri).left.map(_ => ObsError.InvalidConfiguration(message = "Invalid WebSocket URI"))
+    Uri.parse(config.uri).left.map(_ => TransportErrors.InvalidUri)
 
   private def open(
     backend:         WebSocketStreamBackend[Future, PekkoStreams],
@@ -184,8 +189,8 @@ object PekkoObsClient:
       )
       .catching[SttpClientException]
     response match
-      case Left(_)              => Left(ObsError.Transport(message = "WebSocket connection failed"))
-      case Right(Left(_))       => Left(ObsError.Transport(message = "WebSocket upgrade rejected"))
+      case Left(_)              => Left(TransportErrors.ConnectionFailed)
+      case Right(Left(_))       => Left(TransportErrors.UpgradeRejected)
       case Right(Right(socket)) => Right(socket)
 
   /** Registration happens inside acquisition, before the timeout can discard its result. The outer resource scope

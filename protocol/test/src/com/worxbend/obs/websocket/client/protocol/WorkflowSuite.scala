@@ -105,6 +105,8 @@ class WorkflowSuite extends FunSuite:
     assertEquals(window(x = Int.MaxValue, width = 2), overflow)
     assertEquals(window(y = Int.MaxValue, height = 2), overflow)
     assert(window(x = Int.MinValue, y = Int.MinValue).isRight)
+    assert(window(x = Int.MaxValue, width = 1).isRight)
+    assert(window(y = Int.MaxValue - 1, height = 2).isRight)
 
   test("volume units convert amplitude with 20 log10 and choose exactly one wire unit"):
     val input = InputRef.byName(value = "Mic").orFail
@@ -139,7 +141,12 @@ class WorkflowSuite extends FunSuite:
       VolumeMultiplier(value = BigDecimal("1e-1000")).orFail.decibels,
       Left(ProtocolError(path = "inputVolumeMul", message = "Volume is below the supported decibel range")),
     )
-    assert(VolumeMultiplier(value = BigDecimal(20)).orFail.decibels.isRight)
+    assertEquals(VolumeMultiplier(value = BigDecimal("0.00001")).orFail.decibels.orFail.value, BigDecimal(-100))
+    assertEquals(
+      VolumeMultiplier(value = BigDecimal("0.0000099")).orFail.decibels,
+      Left(ProtocolError(path = "inputVolumeMul", message = "Volume is below the supported decibel range")),
+    )
+    assertEquals(Decibels(value = BigDecimal(-100)).orFail.multiplier.decibels.orFail.value, BigDecimal(-100))
 
   test("multiplier conversion saturates at the documented 26 dB ceiling at the top of its range"):
     val ceiling = VolumeMultiplier(value = BigDecimal(20)).orFail.decibels.orFail

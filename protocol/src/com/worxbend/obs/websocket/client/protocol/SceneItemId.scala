@@ -4,6 +4,7 @@ package com.worxbend.obs.websocket.client.protocol
 opaque type SceneItemId = BigDecimal
 
 object SceneItemId:
+  /** Accepts a nonnegative whole number; otherwise returns a `ProtocolError` at path `sceneItemId`. */
   def from(value: BigDecimal): Either[ProtocolError, SceneItemId] =
     if value < 0 || !value.isWhole then
       Left(ProtocolError(path = "sceneItemId", message = "Expected a nonnegative integer"))

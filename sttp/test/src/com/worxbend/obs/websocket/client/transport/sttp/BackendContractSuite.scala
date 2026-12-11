@@ -82,12 +82,12 @@ abstract class BackendContractSuite extends FunSuite:
   private def respondIdentify(socket: java.net.Socket): Unit =
     var frame = LocalWebSocketPeer.receive(socket = socket)
     while frame._1 == 10 do frame = LocalWebSocketPeer.receive(socket = socket)
-    assertEquals(Protocol.decode(text = frame._2).toOption.get.op, 1)
+    assertEquals(Protocol.decode(text = frame._2).rightValue.op, 1)
     LocalWebSocketPeer.send(socket = socket, text = identified)
 
   private def respondDiscovery(socket: java.net.Socket, availableRequests: Vector[String] = Vector.empty): Unit =
-    val request  = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get
-    val id       = request.data.string(name = "requestId").toOption.get
+    val request  = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue
+    val id       = request.data.string(name = "requestId").rightValue
     val requests = availableRequests.map(name => s""""$name"""").mkString(",")
     LocalWebSocketPeer.send(
       socket = socket,
@@ -126,7 +126,7 @@ abstract class BackendContractSuite extends FunSuite:
       LocalWebSocketPeer.upgrade(socket = socket)
       LocalWebSocketPeer.send(socket    = socket, text = hello)
       respondIdentify(socket            = socket)
-      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get.op, 6)
+      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue.op, 6)
       // Code 3328 = 0x0D00; LocalWebSocketPeer payloads are UTF-8, so both bytes must stay ASCII.
       LocalWebSocketPeer.send(socket = socket, text = "\r\u0000", opcode = 8)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
@@ -138,7 +138,7 @@ abstract class BackendContractSuite extends FunSuite:
       LocalWebSocketPeer.upgrade(socket = socket)
       LocalWebSocketPeer.send(socket    = socket, text = hello)
       respondIdentify(socket            = socket)
-      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get.op, 6)
+      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue.op, 6)
       LocalWebSocketPeer.send(socket = socket, text = "x" * 512)
       assertAbortedConnection(socket = socket)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
@@ -189,7 +189,7 @@ abstract class BackendContractSuite extends FunSuite:
     val config = ObsConfig(uri = "https://localhost")
     assertEquals(
       connect(config = config, options = defaultOptions)(_ => ()),
-      Left(config.validate.swap.toOption.get),
+      Left(config.validate.leftValue),
     )
 
   test(s"$backendName: invalid transport options are rejected before any backend resources are built"):
@@ -217,7 +217,7 @@ abstract class BackendContractSuite extends FunSuite:
       case other => fail(s"expected a connection timeout or connection failure, got $other")
 
   test(s"$backendName: reconnect entrypoint validates transport options before connecting"):
-    val policy = ReconnectPolicy.create(maxRetries = 0).toOption.get
+    val policy = ReconnectPolicy.create(maxRetries = 0).rightValue
     assertEquals(
       reconnectWithOptions(config = ObsConfig(), policy = policy, options = invalidWriteOptions)((_, _) =>
         ReconnectDecision.Complete(value = ())
@@ -246,7 +246,7 @@ abstract class BackendContractSuite extends FunSuite:
       LocalWebSocketPeer.upgrade(socket = socket)
       LocalWebSocketPeer.send(socket    = socket, text = hello)
       respondIdentify(socket            = socket)
-      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get.op, 6)
+      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue.op, 6)
       LocalWebSocketPeer.send(socket = socket, text = "", opcode = 8)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
       connect(config = ObsConfig(uri = uri), options = defaultOptions)(use = _.rawRequest(requestType = "GetVersion"))
@@ -263,7 +263,7 @@ abstract class BackendContractSuite extends FunSuite:
       respondDiscovery(socket           = socket)
       // The callback's request lands; the server then drops the connection with a retryable shutdown code
       // (1011: valid per pekko-http's CloseCodes and retryable per ReconnectPolicy).
-      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get.op, 6)
+      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue.op, 6)
       LocalWebSocketPeer.sendClose(socket = socket, statusCode = 1011)
     def secondConnection(socket: java.net.Socket): Unit =
       LocalWebSocketPeer.upgrade(socket = socket)
@@ -282,7 +282,7 @@ abstract class BackendContractSuite extends FunSuite:
         (generation, session) =>
           if generation.value == 1 then
             ReconnectDecision.Retry(
-              cause                = session.rawRequest(requestType = "GetVersion").swap.toOption.get,
+              cause                = session.rawRequest(requestType = "GetVersion").leftValue,
               desiredSubscriptions = config.eventSubscriptions,
             )
           else ReconnectDecision.Complete(value = generation.value)
@@ -304,7 +304,7 @@ abstract class BackendContractSuite extends FunSuite:
       LocalWebSocketPeer.send(socket    = socket, text = hello)
       respondIdentify(socket            = socket)
       respondDiscovery(socket           = socket)
-      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get.op, 6)
+      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue.op, 6)
       inFlight.countDown()
       // Response withheld. Scope exit must still send Close and free the socket.
       assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
@@ -333,10 +333,10 @@ abstract class BackendContractSuite extends FunSuite:
       respondIdentify(socket            = socket)
       respondDiscovery(socket           = socket)
       val requests =
-        Vector.fill(count)(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get)
+        Vector.fill(count)(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue)
       requests.reverse.foreach: request =>
-        val id          = request.data.string(name = "requestId").toOption.get
-        val requestType = request.data.string(name = "requestType").toOption.get
+        val id          = request.data.string(name = "requestId").rightValue
+        val requestType = request.data.string(name = "requestType").rightValue
         LocalWebSocketPeer.send(
           socket = socket,
           text   =

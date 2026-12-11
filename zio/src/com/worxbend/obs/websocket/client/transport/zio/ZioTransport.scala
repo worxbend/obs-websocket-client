@@ -1,6 +1,6 @@
 package com.worxbend.obs.websocket.client.transport.zio
 
-import com.worxbend.obs.websocket.client.transport.{AbstractObsTransport, TransportFrame}
+import com.worxbend.obs.websocket.client.transport.{AbstractObsTransport, TransportErrors, TransportFrame}
 import com.worxbend.obs.websocket.client.ObsError
 import _root_.zio.Task
 import java.io.IOException
@@ -54,5 +54,5 @@ final private[zio] class ZioTransport(
     try Right(operation)
     catch
       case closed: WebSocketClosed =>
-        Left(ObsError.Transport(message = "WebSocket closed", closeCode = closed.frame.map(_.statusCode)))
-      case _: IOException => Left(ObsError.Transport(message = "WebSocket I/O failed"))
+        Left(TransportErrors.closed(closeCode = closed.frame.map(_.statusCode)))
+      case _: IOException => Left(TransportErrors.IoFailed)

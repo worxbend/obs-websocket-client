@@ -7,7 +7,7 @@ import com.worxbend.obs.websocket.client.reconnect.{
   ReconnectPolicy,
 }
 import com.worxbend.obs.websocket.client.transport.HandshakeHeaders
-import com.worxbend.obs.websocket.client.transport.sttp.BackendContractSuite
+import com.worxbend.obs.websocket.client.transport.sttp.{rightValue, BackendContractSuite}
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError, ObsSession}
 import scala.concurrent.duration.*
 
@@ -17,7 +17,7 @@ class OkHttpContractSuite extends BackendContractSuite:
   override protected def defaultOptions: Options      = OkHttpOptions()
   override protected def invalidWriteOptions: Options = OkHttpOptions(writeTimeout = Duration.Zero)
   override protected def headerOptions(entries: Vector[(String, String)]): Options =
-    OkHttpOptions(headers = HandshakeHeaders.create(entries = entries).toOption.get)
+    OkHttpOptions(headers = HandshakeHeaders.create(entries = entries).rightValue)
   override protected def connect[A](config: ObsConfig, options: Options)(
     use: ObsSession => A
   ): Either[ObsError, A] =

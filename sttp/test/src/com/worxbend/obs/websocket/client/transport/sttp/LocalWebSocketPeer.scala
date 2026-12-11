@@ -119,11 +119,11 @@ private[client] object LocalWebSocketPeer:
 
   /** Reads the client's GetVersion discovery request and answers it with an empty request catalog. */
   def answerDiscovery(socket: Socket): Unit =
-    val id = decode(socket = socket).data.string(name = "requestId").toOption.get
+    val id = decode(socket = socket).data.string(name = "requestId").rightValue
     send(
       socket = socket,
       text   =
         s"""{"op":7,"d":{"requestType":"GetVersion","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":{"availableRequests":[]}}}""",
     )
 
-  private def decode(socket: Socket): WireMessage = Protocol.decode(text = receive(socket = socket)._2).toOption.get
+  private def decode(socket: Socket): WireMessage = Protocol.decode(text = receive(socket = socket)._2).rightValue
