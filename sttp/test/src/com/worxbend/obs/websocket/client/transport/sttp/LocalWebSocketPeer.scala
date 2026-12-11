@@ -46,13 +46,20 @@ private[client] object LocalWebSocketPeer:
     socket.getOutputStream.write(response.getBytes(UTF_8))
     socket.getOutputStream.flush()
 
-  /** Reads the upgrade request, answers with a bodiless HTTP `status` that closes the connection, and returns the
-    * request headers.
+  /** Reads the upgrade request, answers with HTTP `status`, `extraHeaders` lines and `body` on a connection it closes,
+    * and returns the request headers.
     */
-  def rejectUpgrade(socket: Socket, status: String): String =
-    val headers  = readHeaders(socket = socket)
-    val response = s"HTTP/1.1 $status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    socket.getOutputStream.write(response.getBytes(UTF_8))
+  def rejectUpgrade(
+    socket:       Socket,
+    status:       String,
+    extraHeaders: Vector[String] = Vector.empty,
+    body:         String = "",
+  ): String =
+    val headers     = readHeaders(socket = socket)
+    val bodyBytes   = body.getBytes(UTF_8)
+    val headerLines = (s"Content-Length: ${bodyBytes.length}" +: extraHeaders :+ "Connection: close").map(_ + "\r\n")
+    val response    = s"HTTP/1.1 $status\r\n${headerLines.mkString}\r\n"
+    socket.getOutputStream.write(response.getBytes(UTF_8) ++ bodyBytes)
     socket.getOutputStream.flush()
     headers
 
@@ -159,17 +166,35 @@ private[client] object LocalWebSocketPeer:
 
   /** Upgrades, sends `hello`, expects Identify, and answers Identified. */
   def identify(socket: Socket, hello: String = Hello): Unit =
-    upgrade(socket = socket)
-    send(socket    = socket, text = hello)
-    require(receiveMessage(socket = socket).op == ObsOp.Identify, "Expected Identify")
+    upgrade(socket             = socket)
+    send(socket                = socket, text = hello)
+    acknowledgeIdentify(socket = socket)
+
+  /** Reads the client's Identify and answers Identified. Pong frames before it are skipped: JDK-backed adapters can
+    * legitimately emit two pongs for one ping (the JDK client answers at the protocol layer and the transport loop
+    * answers through its frame mapping).
+    */
+  def acknowledgeIdentify(socket: Socket): Unit =
+    var frame = receive(socket = socket)
+    while frame._1 == Opcode.Pong do frame = receive(socket = socket)
+    require(Protocol.decode(text = frame._2).rightValue.op == ObsOp.Identify, "Expected Identify")
     send(socket = socket, text = Identified)
 
-  /** Reads the client's GetVersion discovery request and answers it with `availableRequests` as the catalog. */
-  def answerDiscovery(socket: Socket, availableRequests: Vector[String] = Vector.empty): Unit =
-    val id       = receiveMessage(socket = socket).data.string(name = "requestId").rightValue
-    val requests = availableRequests.map(name => s""""$name"""").mkString(",")
+  /** Answers `request` with a successful RequestResponse (op 7) carrying the raw JSON `responseData`. */
+  def respond(socket: Socket, request: WireMessage, responseData: String): Unit =
+    val id          = request.data.string(name = "requestId").rightValue
+    val requestType = request.data.string(name = "requestType").rightValue
     send(
       socket = socket,
       text   =
-        s"""{"op":7,"d":{"requestType":"GetVersion","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":{"availableRequests":[$requests]}}}""",
+        s"""{"op":${ObsOp.RequestResponse},"d":{"requestType":"$requestType","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":$responseData}}""",
+    )
+
+  /** Reads the client's GetVersion discovery request and answers it with `availableRequests` as the catalog. */
+  def answerDiscovery(socket: Socket, availableRequests: Vector[String] = Vector.empty): Unit =
+    val requests = availableRequests.map(name => s""""$name"""").mkString(",")
+    respond(
+      socket       = socket,
+      request      = receiveMessage(socket = socket),
+      responseData = s"""{"availableRequests":[$requests]}""",
     )

@@ -10,7 +10,7 @@ private[examples] object CliConfiguration:
     ObsConfig(
       uri = args.headOption.getOrElse(DefaultUri),
       // A blank password (e.g. an empty OBS_WS_PASSWORD) means no authentication, matching ObsSettings.
-      passwordProvider = PasswordProvider.fixed(value = environment.get("OBS_WS_PASSWORD").filter(_.trim.nonEmpty)),
+      passwordProvider = PasswordProvider.fixedNonBlank(value = environment.get("OBS_WS_PASSWORD")),
     )
 
   /** Exits only on failure, so embedders and tests keep the JVM on success. */

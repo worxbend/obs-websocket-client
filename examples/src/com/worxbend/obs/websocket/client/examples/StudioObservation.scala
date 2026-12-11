@@ -3,7 +3,7 @@ package com.worxbend.obs.websocket.client.examples
 import com.worxbend.obs.websocket.client.{Next, ObsError, OverflowPolicy}
 import com.worxbend.obs.websocket.client.util.Defect
 import com.worxbend.obs.websocket.client.protocol.Event
-import com.worxbend.obs.websocket.client.protocol.events.{ExitStarted, StreamStateChanged}
+import com.worxbend.obs.websocket.client.protocol.events.ExitStarted
 import java.util.concurrent.atomic.AtomicReference
 import ox.*
 import ox.channels.{Channel, ChannelClosed}
@@ -21,6 +21,14 @@ private[examples] object StudioObservation:
     def withEvents[A](use: (() => Next[Event]) => A): Either[ObsError, A]
     def snapshot(kind: SnapshotKind): Either[ObsError, Vector[String]]
 
+  /** What the monitor reports per event and which events request a health snapshot. */
+  trait Policy:
+    /** One operator-log line per event; `None` means the event needs no line. */
+    def describe(event: Event): Option[String]
+
+    /** Whether the event requests a coalesced health snapshot after its batch. */
+    def triggersSnapshot(event: Event): Boolean
+
   private enum Phase:
     case Refreshing, Observing
 
@@ -31,15 +39,12 @@ private[examples] object StudioObservation:
     phase:           Phase,
     goodbye:         Option[String] = None,
   ):
-    def add(event: Event, capacity: Int): Pending =
+    def add(event: Event, capacity: Int, policy: Policy): Pending =
       // A state change can follow the stream read while the recording read is still pending.
       // Keep one invalidation, not a replayable history, across the multi-request refresh.
       if phase == Phase.Refreshing then copy(healthRequested = true)
       else
-        val requestHealth = healthRequested ||
-          (event match
-            case stream: StreamStateChanged => StudioMonitor.snapshotWorthy(stream.outputState)
-            case _                          => false)
+        val requestHealth = healthRequested || policy.triggersSnapshot(event)
         if events.size < capacity then copy(events = events :+ event, healthRequested = requestHealth)
         else
           // Replace the oldest state of the same kind, retaining the chronological order of retained lines.
@@ -48,12 +53,12 @@ private[examples] object StudioObservation:
           val kept  = if index >= 0 then events.patch(index, Nil, 1) else events.tail
           copy(events = kept :+ event, coalesced = coalesced + 1, healthRequested = requestHealth)
 
-  final private class Mailbox(capacity: Int, initialPhase: Phase):
+  final private class Mailbox(capacity: Int, initialPhase: Phase, policy: Policy):
     private val pending = new AtomicReference(Pending(phase = initialPhase))
     private val wake    = Channel.buffered[Unit](1)
 
     def offer(event: Event): Unit =
-      pending.updateAndGet(_.add(event, capacity)).discard
+      pending.updateAndGet(_.add(event, capacity, policy)).discard
       wake.trySendOrClosed(()).discard
 
     def refreshed(): Unit =
@@ -79,12 +84,17 @@ private[examples] object StudioObservation:
     * monitor invocation: repeated overflow cannot become an endless resubscribe/request loop. No time-based
     * application refresh or retry task is installed.
     */
-  def run(source: Source, report: String => Unit, options: StudioMonitor.MonitorOptions): Either[ObsError, Unit] =
+  def run(
+    source:  Source,
+    report:  String => Unit,
+    options: MonitorOptions,
+    policy:  Policy,
+  ): Either[ObsError, Unit] =
     options.validate.flatMap: _ =>
       try
         @tailrec
         def loop(recoveries: Int): Either[ObsError, Unit] =
-          source.withEvents(read => observe(read, source, report, options, recoveries)).flatten match
+          source.withEvents(read => observe(read, source, report, options, policy, recoveries)).flatten match
             case Left(OverflowPolicy.SubscriptionOverflow) if recoveries < options.maxOverflowRecoveries =>
               loop(recoveries + 1)
             case terminal => terminal
@@ -97,16 +107,23 @@ private[examples] object StudioObservation:
     read:       () => Next[Event],
     source:     Source,
     report:     String => Unit,
-    options:    StudioMonitor.MonitorOptions,
+    options:    MonitorOptions,
+    policy:     Policy,
     recoveries: Int,
   ): Either[ObsError, Unit] = supervised:
     val kind         = if recoveries > 0 then SnapshotKind.Recovery else SnapshotKind.Baseline
     val initialPhase = kind match
       case SnapshotKind.Recovery                           => Phase.Refreshing
       case SnapshotKind.Baseline | SnapshotKind.Transition => Phase.Observing
-    val mailbox    = new Mailbox(capacity = options.pendingCapacity, initialPhase = initialPhase)
-    val generation =
-      new Generation(source = source, report = report, mailbox = mailbox, kind = kind, recoveries = recoveries)
+    val mailbox    = new Mailbox(capacity = options.pendingCapacity, initialPhase = initialPhase, policy = policy)
+    val generation = new Generation(
+      source     = source,
+      report     = report,
+      policy     = policy,
+      mailbox    = mailbox,
+      kind       = kind,
+      recoveries = recoveries,
+    )
     val terminal = Channel.buffered[Next[Event]](2)
     val worker   = fork:
       val result = generation.work()
@@ -117,13 +134,13 @@ private[examples] object StudioObservation:
     terminal.receive() match
       case Next.Failed(error) => Left(error) // scope cancellation discards this generation's pending work
       case end                =>
-        mailbox.finish(goodbye = goodbye(end = end))
+        mailbox.finish(goodbye = goodbye(end = end, policy = policy))
         timeoutOption(options.shutdownTimeout)(worker.join())
           .getOrElse(Left(ObsError.Timeout(operation = "studio monitor shutdown")))
 
   /** The farewell line for the event that ended the stream, if it has one. */
-  private def goodbye(end: Next[Event]): Option[String] = end match
-    case Next.Item(event) => StudioMonitor.describe(event)
+  private def goodbye(end: Next[Event], policy: Policy): Option[String] = end match
+    case Next.Item(event) => policy.describe(event)
     case _                => None
 
   @tailrec
@@ -139,6 +156,7 @@ private[examples] object StudioObservation:
   final private class Generation(
     source:     Source,
     report:     String => Unit,
+    policy:     Policy,
     mailbox:    Mailbox,
     kind:       SnapshotKind,
     recoveries: Int,
@@ -174,7 +192,7 @@ private[examples] object StudioObservation:
         // subscription may predate the refresh. Treat it only as invalidation, never fold/report it as current state.
         source.snapshot(kind = SnapshotKind.Recovery).map(_.foreach(report))
       else
-        batch.events.foreach(event => StudioMonitor.describe(event).foreach(report))
+        batch.events.foreach(event => policy.describe(event).foreach(report))
         if batch.healthRequested then
           reportSnapshot(snapshot = source.snapshot(kind = SnapshotKind.Transition), report = report)
         Right(())

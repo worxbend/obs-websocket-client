@@ -2,6 +2,8 @@ package com.worxbend.obs.websocket.client.transport.sttp
 
 import com.worxbend.obs.websocket.client.reconnect.ReconnectPolicy
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
+import _root_.sttp.client4.GenericRequest
+import _root_.sttp.client4.testing.{ResponseStub, WebSocketSyncBackendStub}
 import _root_.sttp.client4.ws.SyncWebSocket
 import _root_.sttp.model.Headers
 import _root_.sttp.monad.{IdentityMonad, MonadError}
@@ -181,11 +183,10 @@ class SttpTransportSuite extends FunSuite:
 
   test("socket acquired after the deadline is still released by the enclosing scope"):
     val peer    = new Peer(frames = Nil)
-    val backend = _root_.sttp.client4.testing.WebSocketSyncBackendStub.whenAnyRequest.thenRespondF:
-      (_: _root_.sttp.client4.GenericRequest[?, ?]) =>
-        // Models a finite backend upgrade deadline exceeding the caller deadline.
-        ox.sleep(50.millis)
-        _root_.sttp.client4.testing.ResponseStub.exact(Right(new SyncWebSocket(peer)))
+    val backend = WebSocketSyncBackendStub.whenAnyRequest.thenRespondF: (_: GenericRequest[?, ?]) =>
+      // Models a finite backend upgrade deadline exceeding the caller deadline.
+      ox.sleep(50.millis)
+      ResponseStub.exact(Right(new SyncWebSocket(peer)))
     var aborted = false
     assertEquals(
       SttpObsClient.withBackend(

@@ -24,14 +24,8 @@ private[bench] object Payloads:
 
   /** Multi-byte-heavy text: CJK (3-byte UTF-8) and emoji (4-byte surrogate pairs). */
   val cjkEmoji: String =
-    val unit    = "配信シーン切替🎥録画開始🔴チャット通知💬"
-    val builder = new StringBuilder(unit.length * 64 + 32)
-    builder.append("{\"events\":\"")
-    var index = 0
-    while index < 64 do
-      builder.append(unit)
-      index += 1
-    builder.append("\"}").toString
+    val unit = "配信シーン切替🎥録画開始🔴チャット通知💬"
+    s"""{"events":"${unit * 64}"}"""
 
 /** Decodes a benchmark fixture, failing setup with the decode error instead of an opaque `None.get`. */
 private[bench] def decoded(text: String): WireMessage =
@@ -40,6 +34,12 @@ private[bench] def decoded(text: String): WireMessage =
 /** Unwraps a benchmark setup result, failing setup with the carried error instead of a bare `isRight` check. */
 private[bench] def required[E, A](result: Either[E, A], what: String): A =
   result.fold(error => throw new IllegalStateException(s"$what: $error"), identity)
+
+/** Resolves a JMH `@Param` value to its fixture, failing setup on a value with no fixture. */
+private[bench] def fixture[A](parameter: String, value: String)(choices: (String, A)*): A =
+  choices
+    .collectFirst { case (`value`, chosen) => chosen }
+    .getOrElse(throw new IllegalArgumentException(s"unknown $parameter: $value"))
 
 /** Deterministic obs-websocket 5.x frames. No randomness: every fork sees identical input. */
 private[bench] object Frames:
@@ -53,8 +53,6 @@ private[bench] object Frames:
   val meters: String =
     val input = (index: Int) =>
       val level = s"[0.${index % 10}25,0.${index % 10}5,0.${index % 10}75]"
-      s"""{"inputName":"mic-$index","inputUuid":"00000000-0000-4000-8000-${"%012d".format(
-          index
-        )}","inputLevelsMul":[$level,$level]}"""
+      f"""{"inputName":"mic-$index","inputUuid":"00000000-0000-4000-8000-$index%012d","inputLevelsMul":[$level,$level]}"""
     val inputs = (0 until 64).map(input).mkString("[", ",", "]")
     s"""{"op":5,"d":{"eventType":"InputVolumeMeters","eventIntent":65536,"eventData":{"inputs":$inputs}}}"""

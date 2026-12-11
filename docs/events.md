@@ -40,7 +40,7 @@ The default `OverflowPolicy.Fail` terminates only the affected subscription with
 
 `session.withEvents` decodes known event types into their generated classes; an event type the pinned catalog does not know arrives as `UnknownEvent(eventType, eventData)`. `session.withRawEvents` delivers every matching event — known or not — as `UnknownEvent` with the complete wire payload, preserving fields newer than the catalog. Known events are still validated on arrival; a malformed known event fails the session regardless of representation.
 
-Normal-volume event categories are enabled by default. High-volume meter events require an explicit `EventSubscriptions.fromLong` mask. `session.reidentify(mask)` queues a server mask change. Success means queued; the uncorrelated `Identified` acknowledgement is validated asynchronously.
+Normal-volume event categories are enabled by default. High-volume meter events require an explicit `EventSubscriptions.fromLong` mask; combine masks with `|`, for example `EventSubscriptions.normal | meters`. `session.reidentify(mask)` queues a server mask change. Success means queued; the uncorrelated `Identified` acknowledgement is validated asynchronously.
 
 ## Flows
 

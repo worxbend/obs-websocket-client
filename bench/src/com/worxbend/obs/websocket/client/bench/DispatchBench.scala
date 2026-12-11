@@ -3,7 +3,7 @@ package com.worxbend.obs.websocket.client.bench
 import com.worxbend.obs.websocket.client.*
 import com.worxbend.obs.websocket.client.protocol.*
 import com.worxbend.obs.websocket.client.util.Utf8
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import org.openjdk.jmh.annotations.*
 import org.openjdk.jmh.infra.Blackhole
 import ox.channels.{Channel, ChannelClosed}
@@ -11,13 +11,7 @@ import ox.channels.{Channel, ChannelClosed}
 /** One decoded event frame through `SessionLogic.received`, no actor: stats, diagnostics, typed decode, fan-out.
   * Subscriber and diagnostic channels are drained every op, so no buffer ever fills.
   */
-@State(Scope.Benchmark)
-@BenchmarkMode(Array(Mode.Throughput))
-@OutputTimeUnit(TimeUnit.SECONDS)
-@Fork(3)
-@Warmup(iterations = 3, time = 1)
-@Measurement(iterations = 5, time = 1)
-class DispatchBench:
+class DispatchBench extends ThroughputBench:
   @Param(Array("0", "1", "8"))
   var subscribers: Int = 0
 
@@ -48,14 +42,21 @@ class DispatchBench:
     events = Array.tabulate(subscribers): index =>
       val channel = Channel.buffered[Event](4)
       required(
-        result = logic.subscribe(id = s"e$index", channel = channel, types = Set.empty, policy = OverflowPolicy.Fail),
-        what   = "event subscription must register",
+        result = logic.subscribe(
+          id             = s"e$index",
+          channel        = channel,
+          types          = Set.empty,
+          policy         = OverflowPolicy.Fail,
+          representation = EventRepresentation.Typed,
+          dropped        = new AtomicLong(0L),
+        ),
+        what = "event subscription must register",
       )
       channel
     records = Array.tabulate(diagnostics): index =>
       val channel = Channel.buffered[SessionDiagnostic](4)
       required(
-        result = logic.subscribeDiagnostics(id = s"d$index", channel = channel),
+        result = logic.subscribeDiagnostics(id = s"d$index", channel = channel, dropped = new AtomicLong(0L)),
         what   = "diagnostic subscription must register",
       )
       channel

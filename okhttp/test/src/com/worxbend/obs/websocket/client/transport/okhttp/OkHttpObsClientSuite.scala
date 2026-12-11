@@ -32,11 +32,12 @@ class OkHttpObsClientSuite extends FunSuite:
     val target = new ServerSocket(0, 1, InetAddress.getLoopbackAddress)
     try
       def redirect(socket: java.net.Socket): Unit =
-        val _        = LocalWebSocketPeer.readHeaders(socket = socket)
         val location = s"http://localhost:${target.getLocalPort}/"
-        val response = s"HTTP/1.1 302 Found\r\nLocation: $location\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        socket.getOutputStream.write(response.getBytes(UTF_8))
-        socket.getOutputStream.flush()
+        val _        = LocalWebSocketPeer.rejectUpgrade(
+          socket       = socket,
+          status       = "302 Found",
+          extraHeaders = Vector(s"Location: $location"),
+        )
       val result = LocalWebSocketPeer.run(server = redirect): uri =>
         OkHttpObsClient.connect(config = ObsConfig(uri = uri))(_ => ())
       assertEquals(result, Left(ObsError.Transport(message = "WebSocket connection failed")))

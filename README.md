@@ -41,7 +41,7 @@ import com.worxbend.obs.websocket.client.protocol.requests.GetSceneList
 import com.worxbend.obs.websocket.client.transport.sttp.SttpObsClient
 
 val config = ObsConfig(
-  passwordProvider = PasswordProvider.fixed(sys.env.get("OBS_WS_PASSWORD"))
+  passwordProvider = PasswordProvider.fixedNonBlank(sys.env.get("OBS_WS_PASSWORD"))
 )
 val scenes = SttpObsClient.connect(config)(_.request(GetSceneList())).flatten
 ```

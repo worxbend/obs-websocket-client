@@ -32,28 +32,28 @@ object ZioReconnectingObsClient:
     clientOptions: JdkClientOptions = JdkClientOptions(),
   )(use: (ConnectionGeneration, ObsSession) => ReconnectDecision[A]): Either[ObsError, A] =
     runWith(
-      config        = config,
-      policy        = policy,
-      timing        = timing,
-      onNotice      = onNotice,
-      options       = options,
-      clientOptions = clientOptions,
-      factory       = live,
+      config          = config,
+      policy          = policy,
+      timing          = timing,
+      onNotice        = onNotice,
+      options         = options,
+      clientOptions   = clientOptions,
+      clientConnector = live,
     )(use = use)
 
   /** [[run]] with a substitutable per-attempt connector, so tests can observe what `run` forwards. */
   private[zio] def runWith[A](
-    config:        ObsConfig,
-    policy:        ReconnectPolicy,
-    timing:        ReconnectTiming,
-    onNotice:      ReconnectNotice => Unit,
-    options:       ZioOptions,
-    clientOptions: JdkClientOptions,
-    factory:       ClientConnector,
+    config:          ObsConfig,
+    policy:          ReconnectPolicy,
+    timing:          ReconnectTiming,
+    onNotice:        ReconnectNotice => Unit,
+    options:         ZioOptions,
+    clientOptions:   JdkClientOptions,
+    clientConnector: ClientConnector,
   )(use: (ConnectionGeneration, ObsSession) => ReconnectDecision[A]): Either[ObsError, A] =
     options.validate.flatMap: validOptions =>
       Reconnect.run(
-        connector = connector(options = validOptions, clientOptions = clientOptions, factory = factory),
+        connector = connector(options = validOptions, clientOptions = clientOptions, clientConnector = clientConnector),
         config    = config,
         policy    = policy,
         timing    = timing,
@@ -72,9 +72,9 @@ object ZioReconnectingObsClient:
       ZioObsClient.connect(config = config, options = options, clientOptions = clientOptions)(use = use)
 
   private[zio] def connector(
-    options:       ZioOptions,
-    clientOptions: JdkClientOptions,
-    factory:       ClientConnector = live,
+    options:         ZioOptions,
+    clientOptions:   JdkClientOptions,
+    clientConnector: ClientConnector = live,
   ): ReconnectConnector = new ReconnectConnector:
     def connect[A](attemptConfig: ObsConfig)(consume: ObsSession => A): Either[ObsError, A] =
-      factory.connect(config = attemptConfig, options = options, clientOptions = clientOptions)(use = consume)
+      clientConnector.connect(config = attemptConfig, options = options, clientOptions = clientOptions)(use = consume)

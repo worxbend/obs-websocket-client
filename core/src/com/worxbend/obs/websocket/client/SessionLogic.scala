@@ -131,7 +131,7 @@ final private[client] class SessionLogic(
   def subscribeDiagnostics(
     id:      String,
     channel: Channel[SessionDiagnostic],
-    dropped: AtomicLong = new AtomicLong(0L),
+    dropped: AtomicLong,
   ): Either[ObsError, Unit] =
     requireReady.flatMap: _ =>
       if state.diagnostics.contains(id = id) then
@@ -148,8 +148,6 @@ final private[client] class SessionLogic(
   private def greetPlaintextCredentials(channel: Channel[SessionDiagnostic]): Unit =
     if credentialsExposed then
       channel.trySendOrClosed(SessionDiagnostic.PlaintextCredentials).discard
-
-  def diagnosticLosses(id: String): Long = state.diagnostics.losses(id = id)
 
   def unsubscribeDiagnostics(id: String, owner: Channel[SessionDiagnostic]): Unit =
     state.diagnostics.removed(id = id, owner = owner).foreach: next =>
@@ -235,8 +233,8 @@ final private[client] class SessionLogic(
     channel:        Channel[Event],
     types:          Set[String],
     policy:         OverflowPolicy,
-    representation: EventRepresentation = EventRepresentation.Typed,
-    dropped:        AtomicLong = new AtomicLong(0L),
+    representation: EventRepresentation,
+    dropped:        AtomicLong,
   ): Either[ObsError, Unit] =
     requireReady.flatMap: _ =>
       if state.subscribers.contains(id) then Left(ObsError.InternalError(message = "Duplicate subscription ID"))
@@ -259,9 +257,6 @@ final private[client] class SessionLogic(
     if state.subscribers.get(id).exists(_.channel eq owner) then
       owner.doneOrClosed().discard
       state = state.copy(subscribers = state.subscribers - id)
-
-  /** Active registry observation only. A terminal subscription owns its own final counter. */
-  def losses(id: String): Long = state.subscribers.get(id).map(_.dropped.get()).getOrElse(0L)
 
   /** Returns whether the reader should keep consuming frames. */
   def incoming(message: WireMessage): Boolean =

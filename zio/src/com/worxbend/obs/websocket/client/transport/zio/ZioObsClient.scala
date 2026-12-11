@@ -18,11 +18,17 @@ import sttp.ws.WebSocket
   * JDK client live in [[com.worxbend.obs.websocket.client.transport.JdkClientOptions]].
   *
   * sttp's async HTTP-client backend recovers a failed upgrade handshake into a delivered response, so an HTTP upgrade
-  * rejection always surfaces as "WebSocket upgrade rejected" through the response-body path; a thrown backend exception
-  * means the connection itself failed and maps to "WebSocket connection failed".
+  * rejection always surfaces as "WebSocket upgrade rejected" through the response-body path. A thrown
+  * `SttpClientException` means the connection itself failed and maps to "WebSocket connection failed". Any other
+  * exception thrown by the backend is a defect: it propagates raw when raised within `connectionTimeout` and is
+  * reported as `Timeout("connection")` when raised after it.
   *
-  * An acquisition that outlasts `ObsConfig.connectionTimeout` surfaces as `Timeout("connection")`, and an invalid
-  * config, invalid options or an unparseable URI surfaces as `InvalidConfiguration` before any socket opens.
+  * Acquisition runs shielded until it finishes. A result it produces after `ObsConfig.connectionTimeout` (an upgrade
+  * rejection or a connection failure, including the owned JDK client's own handshake timeout) is kept.
+  * `Timeout("connection")` is returned only when the deadline passes and acquisition publishes no outcome. [[connect]]
+  * bounds wall-clock time through the owned client's connect timeout; [[withBackend]] relies on the backend's own
+  * deadline. An invalid config, invalid options, an uninitialized SSL context or an unparseable URI surfaces as
+  * `InvalidConfiguration` before any socket opens.
   */
 object ZioObsClient:
   /** Create and close a private JDK client and ZIO backend together with the OBS connection. Errors follow the object
@@ -51,9 +57,10 @@ object ZioObsClient:
                     )
     yield result
 
-  /** The caller retains ownership of the injected backend, including on failure. The backend must enforce its own
-    * finite connection/upgrade timeout. Acquisition is shielded because the underlying JDK client may otherwise leave
-    * a late upgrade future alive. `abortConnection` must promptly and idempotently force-close this connection,
+  /** The caller retains ownership of the injected backend, including on failure. Acquisition runs shielded until the
+    * backend finishes, because some backends (such as the JDK HttpClient) keep a late upgrade alive after the waiter
+    * is interrupted. Neither the deadline nor caller interruption cuts it short, so the backend must enforce its own
+    * finite connection/upgrade timeout. `abortConnection` must promptly and idempotently force-close this connection,
     * without closing a shared backend, and unblock any pending read/write. It runs on write timeout/interruption and
     * after the bounded Close attempt, including late acquisition and callback failure. Repeated invocations must be
     * harmless. Errors follow the object contract above.
@@ -67,15 +74,15 @@ object ZioObsClient:
     use: ObsSession => A
   ): Either[ObsError, A] =
     for
-      valid            <- config.validate
-      transportOptions <- options.validate
-      uri              <- websocketUri(config = valid)
-      result           <- connectValidated(
+      valid        <- config.validate
+      validOptions <- options.validate
+      uri          <- websocketUri(config = valid)
+      result       <- connectValidated(
                   backend         = backend,
                   config          = valid,
                   uri             = uri,
                   abortConnection = abortConnection,
-                  options         = transportOptions,
+                  options         = validOptions,
                 )(
                   use = use
                 )

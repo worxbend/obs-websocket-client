@@ -28,7 +28,7 @@ import scala.concurrent.duration.*
 import sttp.client4.httpclient.fs2.HttpClientFs2Backend
 import sttp.client4.testing.ResponseStub
 import sttp.capabilities.fs2.Fs2Streams
-import sttp.client4.{GenericRequest, SttpClientException, WebSocketStreamBackend}
+import sttp.client4.{GenericRequest, SttpClientException, UriContext, WebSocketStreamBackend}
 
 /** fs2-specific client cases; the cross-backend wire contract lives in [[Fs2ContractSuite]]. */
 class Fs2ObsClientSuite extends FunSuite:
@@ -61,16 +61,16 @@ class Fs2ObsClientSuite extends FunSuite:
       Fs2ObsClient.websocketUri(config = ObsConfig(uri = "ws://localhost:invalid")),
       Left(ObsError.InvalidConfiguration(message = "Invalid WebSocket URI")),
     )
-    assert(Fs2ObsClient.websocketUri(config = ObsConfig()).isRight)
+    assertEquals(Fs2ObsClient.websocketUri(config = ObsConfig()), Right(uri"ws://localhost:4455"))
 
-  test("client options apply proxy and TLS configuration to the owned JDK client"):
+  test("client options apply the proxy selector to the owned JDK client"):
     val selections = new AtomicInteger()
     val proxy      = new ProxySelector:
       def select(uri: URI): java.util.List[Proxy] =
         val _ = selections.incrementAndGet()
         java.util.List.of(new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", 1)))
       def connectFailed(uri: URI, address: SocketAddress, error: IOException): Unit = ()
-    val clientOptions = JdkClientOptions(proxy = Some(proxy), sslContext = Some(SSLContext.getDefault))
+    val clientOptions = JdkClientOptions(proxy = Some(proxy))
     val result        =
       Fs2ObsClient.connect(config = ObsConfig(uri = "ws://127.0.0.1:1"), clientOptions = clientOptions)(_ => ())
     assertEquals(result, Left(ObsError.Transport(message = "WebSocket connection failed")))

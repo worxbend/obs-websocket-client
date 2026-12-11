@@ -1,13 +1,19 @@
 package com.worxbend.obs.websocket.client.transport.pekko
 
-import org.apache.pekko.Done
+import org.apache.pekko.{Done, NotUsed}
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.http.scaladsl.{ClientTransport, Http}
 import org.apache.pekko.http.scaladsl.model.{HttpRequest, HttpResponse}
-import org.apache.pekko.http.scaladsl.model.ws.{Message, WebSocketRequest, WebSocketUpgradeResponse}
+import org.apache.pekko.http.scaladsl.model.ws.{
+  BinaryMessage,
+  Message,
+  TextMessage,
+  WebSocketRequest,
+  WebSocketUpgradeResponse,
+}
 import org.apache.pekko.http.scaladsl.settings.{ClientConnectionSettings, ConnectionPoolSettings}
 import org.apache.pekko.stream.{KillSwitches, Materializer, SharedKillSwitch}
-import org.apache.pekko.stream.scaladsl.{Flow, Keep}
+import org.apache.pekko.stream.scaladsl.{Flow, Keep, Sink, Source}
 import org.apache.pekko.util.ByteString
 import scala.concurrent.{ExecutionContext, Future, Promise}
 import scala.concurrent.duration.*
@@ -27,10 +33,11 @@ private[pekko] object PekkoConnectionFactory:
     awaitClosed: () => Unit,
   )
 
-  def create(system: ActorSystem, connectionTimeout: FiniteDuration): Connection =
+  /** `maxMessageBytes` bounds how much of each inbound streamed message is buffered before sttp aggregates it. */
+  def create(system: ActorSystem, connectionTimeout: FiniteDuration, maxMessageBytes: Int): Connection =
     val kill    = KillSwitches.shared("obs-websocket-connection")
     val closed  = Promise[Done]()
-    val http    = new AbortableClient(system = system, kill = kill, closed = closed)
+    val http    = new AbortableClient(system = system, kill = kill, closed = closed, maxMessageBytes = maxMessageBytes)
     val backend = PekkoHttpBackend.usingClient(
       actorSystem = system,
       options     = BackendOptions.Default.connectionTimeout(connectionTimeout),
@@ -42,6 +49,45 @@ private[pekko] object PekkoConnectionFactory:
       awaitClosed = () => awaitTermination(closed.future),
     )
 
+  /** Binary-compatibility forwarder: 0.3.0 published this package-private member as public bytecode. It keeps the
+    * 0.3.0 behavior of unbounded inbound buffering.
+    */
+  def create(system: ActorSystem, connectionTimeout: FiniteDuration): Connection =
+    create(system = system, connectionTimeout = connectionTimeout, maxMessageBytes = Int.MaxValue)
+
+  /** sttp aggregates each streamed message without a bound (a quadratic string fold), before the shared loop can check
+    * `maxMessageBytes`. This stage aggregates first and retains at most `maxMessageBytes + 1` chars, draining the rest
+    * unstored. Each char encodes to at least one UTF-8 byte (a split surrogate still counts as at least one), so a
+    * truncated message still exceeds the byte limit and fails exactly as the full one would; messages within the
+    * limit pass unchanged. A streamed binary message is drained to an empty one, which still fails as unsupported.
+    * `mapAsync(1)` consumes each substream before pulling the next message, as pekko-http requires.
+    */
+  private[pekko] def boundIncoming(maxMessageBytes: Int)(using Materializer): Flow[Message, Message, NotUsed] =
+    Flow[Message].mapAsync(parallelism = 1):
+      case strict: (TextMessage.Strict | BinaryMessage.Strict) => Future.successful(strict)
+      case text: TextMessage     => boundedText(chunks = text.textStream, maxMessageBytes = maxMessageBytes)
+      case binary: BinaryMessage => drainedBinary(chunks = binary.dataStream)
+
+  private def boundedText(chunks: Source[String, ?], maxMessageBytes: Int)(using Materializer): Future[Message] =
+    val retainedChars = maxMessageBytes.toLong + 1
+    chunks
+      .runFold(new java.lang.StringBuilder)((retained, chunk) =>
+        appendWithin(retained = retained, chunk = chunk, retainedChars = retainedChars)
+      )
+      .map(retained => TextMessage.Strict(retained.toString))(using ExecutionContext.parasitic)
+
+  /** Long arithmetic keeps the `Int.MaxValue` limit of the compatibility forwarder from overflowing. */
+  private def appendWithin(
+    retained:      java.lang.StringBuilder,
+    chunk:         String,
+    retainedChars: Long,
+  ): java.lang.StringBuilder =
+    val room = math.min(chunk.length.toLong, retainedChars - retained.length).toInt
+    retained.append(chunk, 0, room)
+
+  private def drainedBinary(chunks: Source[ByteString, ?])(using Materializer): Future[Message] =
+    chunks.runWith(Sink.ignore).map(_ => BinaryMessage.Strict(ByteString.empty))(using ExecutionContext.parasitic)
+
   /** Close needs termination, not its outcome: a failed stream must not escape Close as an unmapped exception. The
     * wait stays interruptible.
     */
@@ -49,10 +95,15 @@ private[pekko] object PekkoConnectionFactory:
     val _ = PekkoRunner.await(termination.transform(_ => Success(Done))(using ExecutionContext.parasitic))
 
   final private class AbortableClient(
-    system: ActorSystem,
-    kill:   SharedKillSwitch,
-    closed: Promise[Done],
+    system:          ActorSystem,
+    kill:            SharedKillSwitch,
+    closed:          Promise[Done],
+    maxMessageBytes: Int,
   ) extends PekkoHttpClient:
+    /** Binary-compatibility forwarder for the 0.3.0 constructor; keeps unbounded inbound buffering. */
+    def this(system: ActorSystem, kill: SharedKillSwitch, closed: Promise[Done]) =
+      this(system = system, kill = kill, closed = closed, maxMessageBytes = Int.MaxValue)
+
     private val delegate = PekkoHttpClient.default(system, None, None)
     private val http     = Http(system)
 
@@ -76,6 +127,7 @@ private[pekko] object PekkoConnectionFactory:
         .watchTermination(): (upgrade, done) =>
           val _ = closed.completeWith(done)
           upgrade
+        .via(boundIncoming(maxMessageBytes = maxMessageBytes))
         .joinMat(clientFlow)(Keep.both)
         .run()
       upgrade.map(response => (response, result))

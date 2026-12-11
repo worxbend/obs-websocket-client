@@ -11,6 +11,9 @@ object Protocol:
   private val OpKey: String   = "op"
   private val DataKey: String = "d"
 
+  private val UnpairedSurrogateReason: String = "String contains an unpaired UTF-16 surrogate"
+  private val UnencodableReason: String       = "JSON value cannot be encoded"
+
   /** Parses one obs-websocket frame into its `op` code and `d` payload.
     *
     * Returns `ProtocolError.SizeLimit` when `text` exceeds `maxBytes` UTF-8 bytes or `maxBytes < 1`. Other failures
@@ -41,7 +44,7 @@ object Protocol:
   )
 
   /** Internal: [[encode]] with an unpaired UTF-16 surrogate or nesting deeper than 1024 reported as an invalid
-    * request, not a transport defect.
+    * request, not a transport defect. Any other writer failure gets a fixed, payload-free reason.
     */
   private[client] def encodeChecked(message: WireMessage): Either[ProtocolError, String] =
     try Right(encode(message = message))
@@ -49,5 +52,6 @@ object Protocol:
       case error: JsonWriterException =>
         val reason =
           if JsonValue.isEncodeNesting(error = error) then JsonValue.EncodeNestingReason
-          else "String contains an unpaired UTF-16 surrogate"
+          else if JsonValue.isUnpairedSurrogate(error = error) then UnpairedSurrogateReason
+          else UnencodableReason
         Left(ProtocolError(path = "$", message = reason))

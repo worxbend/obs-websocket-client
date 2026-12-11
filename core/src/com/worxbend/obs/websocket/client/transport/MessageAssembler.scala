@@ -10,8 +10,9 @@ import com.worxbend.obs.websocket.client.util.Utf8
   * concern.
   */
 final private[client] class MessageAssembler(maxMessageBytes: Int):
-  private val text  = new java.lang.StringBuilder
-  private var bytes = 0L
+  // Allocated on the first fragment of a multi-fragment message; the lone-final-fragment shortcut never needs it.
+  private var text: java.lang.StringBuilder = null
+  private var bytes                         = 0L
 
   /** Feeds one decoded text fragment. `Right(None)` means more fragments are expected; `Right(Some(message))`
     * completes the aggregation. A fragment that pushes the running total past the byte limit fails the message.
@@ -24,5 +25,10 @@ final private[client] class MessageAssembler(maxMessageBytes: Int):
     else if bytes == 0 && finalFragment then Right(Some(payload))
     else
       bytes = total
-      val _ = text.append(payload)
-      if finalFragment then Right(Some(text.toString)) else Right(None)
+      val aggregated = builder(firstFragment = payload).append(payload)
+      if finalFragment then Right(Some(aggregated.toString)) else Right(None)
+
+  /** The aggregation buffer, sized from the first fragment on first use. */
+  private def builder(firstFragment: String): java.lang.StringBuilder =
+    if text eq null then text = new java.lang.StringBuilder(math.max(firstFragment.length * 2, 16))
+    text

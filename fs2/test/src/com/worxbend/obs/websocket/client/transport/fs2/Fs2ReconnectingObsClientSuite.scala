@@ -1,6 +1,5 @@
 package com.worxbend.obs.websocket.client.transport.fs2
 
-import com.worxbend.obs.websocket.client.protocol.Protocol
 import com.worxbend.obs.websocket.client.reconnect.{ReconnectDecision, ReconnectPolicy, ReconnectTiming}
 import com.worxbend.obs.websocket.client.transport.{HandshakeHeaders, JdkClientOptions}
 import com.worxbend.obs.websocket.client.transport.sttp.{rightValue, LocalWebSocketPeer}
@@ -26,9 +25,9 @@ class Fs2ReconnectingObsClientSuite extends FunSuite:
       writeTimeout = 2.seconds,
       headers      = HandshakeHeaders.create(entries = Vector("X-Reconnect" -> "retained")).rightValue,
     )
-    val transient = ObsError.Transport(message = "opening failed")
-    var calls     = Vector.empty[(ObsConfig, Fs2Options, JdkClientOptions)]
-    val factory   = new Fs2ReconnectingObsClient.ClientConnector:
+    val transient       = ObsError.Transport(message = "opening failed")
+    var calls           = Vector.empty[(ObsConfig, Fs2Options, JdkClientOptions)]
+    val clientConnector = new Fs2ReconnectingObsClient.ClientConnector:
       def connect[A](config: ObsConfig, options: Fs2Options, clientOptions: JdkClientOptions)(
         use: ObsSession => A
       ): Either[ObsError, A] =
@@ -37,29 +36,20 @@ class Fs2ReconnectingObsClientSuite extends FunSuite:
         else Fs2ObsClient.connect(config = config, options = options, clientOptions = clientOptions)(use = use)
 
     def serve(socket: java.net.Socket): Unit =
-      LocalWebSocketPeer.upgrade(socket = socket)
-      LocalWebSocketPeer.send(socket = socket, text = """{"op":0,"d":{"obsWebSocketVersion":"5.7.0","rpcVersion":1}}""")
-      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue.op, 1)
-      LocalWebSocketPeer.send(socket = socket, text = """{"op":2,"d":{"negotiatedRpcVersion":1}}""")
-      val request = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue
-      val id      = request.data.string(name = "requestId").rightValue
-      LocalWebSocketPeer.send(
-        socket = socket,
-        text   =
-          s"""{"op":7,"d":{"requestType":"GetVersion","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":{"availableRequests":[]}}}""",
-      )
-      assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
+      LocalWebSocketPeer.identify(socket        = socket)
+      LocalWebSocketPeer.answerDiscovery(socket = socket)
+      LocalWebSocketPeer.expectClose(socket     = socket)
 
     val desired = EventSubscriptions.fromLong(value = 65536).rightValue
     val result  = LocalWebSocketPeer.runAll(scripts = List(serve, serve)): uri =>
       Fs2ReconnectingObsClient.runWith(
-        config        = ObsConfig(uri = uri),
-        policy        = policy,
-        timing        = immediate,
-        onNotice      = _ => (),
-        options       = options,
-        clientOptions = clientOptions,
-        factory       = factory,
+        config          = ObsConfig(uri = uri),
+        policy          = policy,
+        timing          = immediate,
+        onNotice        = _ => (),
+        options         = options,
+        clientOptions   = clientOptions,
+        clientConnector = clientConnector,
       ): (generation, _) =>
         if generation.value == 2 then ReconnectDecision.Retry(cause = transient, desiredSubscriptions = desired)
         else ReconnectDecision.Complete(value                       = generation.value)

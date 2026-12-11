@@ -75,23 +75,24 @@ private[client] object SampledSubscription:
 
     /** A terminal source result discards the partial window, preserving immediate stream termination. */
     private def collectWindow(deadline: Long): Next[EventWindow[K]] =
+      val window = new WindowBuilder[K](maxKeys = maxKeys)
       @tailrec
-      def collect(window: EventWindow[K]): Next[EventWindow[K]] =
+      def collect(): Next[EventWindow[K]] =
         val remaining = deadline - nanoTime()
         val event = if remaining <= 0 then None else TimedTake.within(timeout = remaining.nanos)(take = source.next())
         event match
           case Some(Next.Item(value)) =>
             addEvent(window = window, value = value) match
-              case Right(updated) => collect(window = updated)
-              case Left(error)    => Next.Failed(error = error)
+              case Right(_)    => collect()
+              case Left(error) => Next.Failed(error = error)
           case Some(Next.Failed(error)) => Next.Failed(error = error)
           case Some(Next.Ended)         => Next.Ended
-          case None                     => Next.Item(value = window)
-      collect(window = EventWindow[K]())
+          case None                     => Next.Item(value = window.result())
+      collect()
 
     /** Contain key-function defects without swallowing interruption or terminating the owning scope. */
-    private def addEvent(window: EventWindow[K], value: Event): Either[ObsError, EventWindow[K]] =
-      try Right(window.add(key = key(value), event = value, maxKeys = maxKeys))
+    private def addEvent(window: WindowBuilder[K], value: Event): Either[ObsError, Unit] =
+      try Right(window.add(key = key(value), event = value))
       catch
         case NonFatal(cause) =>
           Left(ObsError.InternalError(message = s"Sampling key function failed: ${Defect.describe(cause = cause)}"))

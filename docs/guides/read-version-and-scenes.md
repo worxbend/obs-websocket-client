@@ -41,7 +41,7 @@ import com.worxbend.obs.websocket.client.protocol.requests.GetVersion
 import com.worxbend.obs.websocket.client.transport.sttp.SttpObsClient
 
 val config = ObsConfig(
-  passwordProvider = PasswordProvider.fixed(sys.env.get("OBS_WS_PASSWORD"))
+  passwordProvider = PasswordProvider.fixedNonBlank(sys.env.get("OBS_WS_PASSWORD"))
 )
 val result = SttpObsClient.connect(config): session =>
   session.request(GetVersion())

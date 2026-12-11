@@ -21,9 +21,9 @@ import sttp.ws.{WebSocket, WebSocketClosed, WebSocketFrame}
   *
   * Size enforcement: pekko-http's client `WebSocketSettings` (verified against pekko-http 1.4.0) exposes keep-alive
   * and frame logging only — no frame or message size cap — and sttp's aggregation (`runFold` over the message stream)
-  * is unbounded, so `maxMessageBytes` cannot be applied at the transport layer here. The shared loop therefore checks
-  * the delivered, already-materialized message and aborts the connection on breach: fail-fast, but one oversized
-  * allocation has already happened.
+  * is unbounded. The native connection (`PekkoConnectionFactory`) bounds each streamed message to `maxMessageBytes + 1`
+  * chars before sttp aggregates it; a caller backend from `PekkoObsClient.withBackend` keeps sttp's unbounded
+  * aggregation. Either way the shared loop checks the delivered message and aborts the connection on breach.
   */
 final private[pekko] class PekkoTransport(
   socket:          WebSocket[Future],

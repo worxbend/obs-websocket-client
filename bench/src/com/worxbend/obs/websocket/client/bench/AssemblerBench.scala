@@ -3,20 +3,13 @@ package com.worxbend.obs.websocket.client.bench
 import com.worxbend.obs.websocket.client.ObsError
 import com.worxbend.obs.websocket.client.protocol.Protocol
 import com.worxbend.obs.websocket.client.transport.MessageAssembler
-import java.util.concurrent.TimeUnit
 import org.openjdk.jmh.annotations.*
 import org.openjdk.jmh.infra.Blackhole
 
 /** One text message split into N fragments through a fresh `MessageAssembler`, as each transport read does; N = 1 hits
   * the lone-fragment shortcut.
   */
-@State(Scope.Benchmark)
-@BenchmarkMode(Array(Mode.Throughput))
-@OutputTimeUnit(TimeUnit.SECONDS)
-@Fork(3)
-@Warmup(iterations = 3, time = 1)
-@Measurement(iterations = 5, time = 1)
-class AssemblerBench:
+class AssemblerBench extends ThroughputBench:
   @Param(Array("1024", "4194304"))
   var size: Int = 0
 

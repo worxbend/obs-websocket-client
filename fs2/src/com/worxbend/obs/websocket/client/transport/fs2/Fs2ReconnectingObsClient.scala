@@ -15,8 +15,8 @@ import com.worxbend.obs.websocket.client.{ObsConfig, ObsError, ObsSession}
 /** Opt-in reconnect over the fs2 backend. Each successful attempt invokes a fresh, explicitly identified callback.
   * Requests from old generations are never retained or resubmitted. Applications must recreate their local event
   * subscriptions inside every generation callback. The retry budget and backoff restart only when a generation's
-  * callback lasts at least `policy.resetAfter`; see [[com.worxbend.obs.websocket.client.reconnect.Reconnect]]. The
-  * backend-agnostic loop lives in [[com.worxbend.obs.websocket.client.reconnect.Reconnect]].
+  * callback lasts at least `policy.resetAfter`. The backend-agnostic loop lives in
+  * [[com.worxbend.obs.websocket.client.reconnect.Reconnect]].
   */
 object Fs2ReconnectingObsClient:
   /** Owned-client settings (`clientOptions`, proxy/TLS) reused for every new connection generation. `options` is
@@ -32,28 +32,28 @@ object Fs2ReconnectingObsClient:
     clientOptions: JdkClientOptions = JdkClientOptions(),
   )(use: (ConnectionGeneration, ObsSession) => ReconnectDecision[A]): Either[ObsError, A] =
     runWith(
-      config        = config,
-      policy        = policy,
-      timing        = timing,
-      onNotice      = onNotice,
-      options       = options,
-      clientOptions = clientOptions,
-      factory       = live,
+      config          = config,
+      policy          = policy,
+      timing          = timing,
+      onNotice        = onNotice,
+      options         = options,
+      clientOptions   = clientOptions,
+      clientConnector = live,
     )(use = use)
 
   /** [[run]] with a substitutable per-attempt connector, so tests can observe what `run` forwards. */
   private[fs2] def runWith[A](
-    config:        ObsConfig,
-    policy:        ReconnectPolicy,
-    timing:        ReconnectTiming,
-    onNotice:      ReconnectNotice => Unit,
-    options:       Fs2Options,
-    clientOptions: JdkClientOptions,
-    factory:       ClientConnector,
+    config:          ObsConfig,
+    policy:          ReconnectPolicy,
+    timing:          ReconnectTiming,
+    onNotice:        ReconnectNotice => Unit,
+    options:         Fs2Options,
+    clientOptions:   JdkClientOptions,
+    clientConnector: ClientConnector,
   )(use: (ConnectionGeneration, ObsSession) => ReconnectDecision[A]): Either[ObsError, A] =
     options.validate.flatMap: validOptions =>
       Reconnect.run(
-        connector = connector(options = validOptions, clientOptions = clientOptions, factory = factory),
+        connector = connector(options = validOptions, clientOptions = clientOptions, clientConnector = clientConnector),
         config    = config,
         policy    = policy,
         timing    = timing,
@@ -72,9 +72,9 @@ object Fs2ReconnectingObsClient:
       Fs2ObsClient.connect(config = config, options = options, clientOptions = clientOptions)(use = use)
 
   private[fs2] def connector(
-    options:       Fs2Options,
-    clientOptions: JdkClientOptions,
-    factory:       ClientConnector = live,
+    options:         Fs2Options,
+    clientOptions:   JdkClientOptions,
+    clientConnector: ClientConnector = live,
   ): ReconnectConnector = new ReconnectConnector:
     def connect[A](attemptConfig: ObsConfig)(consume: ObsSession => A): Either[ObsError, A] =
-      factory.connect(config = attemptConfig, options = options, clientOptions = clientOptions)(use = consume)
+      clientConnector.connect(config = attemptConfig, options = options, clientOptions = clientOptions)(use = consume)

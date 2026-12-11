@@ -3,7 +3,6 @@ package com.worxbend.obs.websocket.client.bench
 import com.github.plokhotnyuk.jsoniter_scala.core.*
 import com.worxbend.obs.websocket.client.protocol.JsonValue
 import java.nio.charset.StandardCharsets.UTF_8
-import java.util.concurrent.TimeUnit
 import org.openjdk.jmh.annotations.*
 import org.openjdk.jmh.infra.Blackhole
 
@@ -11,13 +10,7 @@ import org.openjdk.jmh.infra.Blackhole
   * (per-key `Map.updated` + per-element `:+` decode, see [[LegacyJsonValue]]). Encoding is identical in both, so the
   * measured delta isolates the decode change.
   */
-@State(Scope.Benchmark)
-@BenchmarkMode(Array(Mode.Throughput))
-@OutputTimeUnit(TimeUnit.SECONDS)
-@Fork(3)
-@Warmup(iterations = 3, time = 1)
-@Measurement(iterations = 5, time = 1)
-class JsonValueBench:
+class JsonValueBench extends ThroughputBench:
   @Param(Array("small", "medium", "large"))
   var size: String = scala.compiletime.uninitialized
 
@@ -25,11 +18,11 @@ class JsonValueBench:
 
   @Setup(Level.Trial)
   def setup(): Unit =
-    val document = size match
-      case "small"  => JsonValueBench.smallDocument
-      case "medium" => JsonValueBench.mediumDocument
-      case "large"  => JsonValueBench.largeDocument
-      case other    => throw IllegalArgumentException(s"unknown size: $other")
+    val document = fixture(parameter = "size", value = size)(
+      "small"  -> JsonValueBench.smallDocument,
+      "medium" -> JsonValueBench.mediumDocument,
+      "large"  -> JsonValueBench.largeDocument,
+    )
     bytes = document.getBytes(UTF_8)
     // Sanity check: both codecs must decode and re-render to identical output before any timing happens.
     val current = writeToString(readFromArray[JsonValue](bytes))

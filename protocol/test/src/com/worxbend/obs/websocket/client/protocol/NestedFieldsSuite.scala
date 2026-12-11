@@ -35,13 +35,17 @@ class NestedFieldsSuite extends FunSuite:
 
   test("omitted hotkey parent stays absent and invalid parent or child is rejected"):
     assertEquals(TriggerHotkeyByKeySequence().requestData, JsonObject.empty)
-    assert(
+    assertEquals(
       TriggerHotkeyByKeySequence(
         keyModifiers         = Field.Null,
         `keyModifiers.shift` = Field.Value(value = true),
-      ).validate.isLeft
+      ).validate,
+      Left(ProtocolError(path = "keyModifiers", message = "Expected object")),
     )
-    assert(TriggerHotkeyByKeySequence(`keyModifiers.shift` = Field.Null).validate.isLeft)
+    assertEquals(
+      TriggerHotkeyByKeySequence(`keyModifiers.shift` = Field.Null).validate,
+      Left(ProtocolError(path = "keyModifiers.shift", message = "Expected boolean")),
+    )
     val wrong = JsonObject(fields = Map("keyModifiers" -> JsonValue.Str(value = "invalid")))
     assertEquals(
       TriggerHotkeyByKeySequence.decode(data = wrong),

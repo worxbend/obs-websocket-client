@@ -206,7 +206,11 @@ object codegen extends PinnedPython:
       ) ++ toolSources().map(_.path.toString))
       // Gate scripts: looser pass, own config (no strict). Bodies type-checked; annotations not required.
       val toolsConfig = Task.dest / "tools-mypy.ini"
-      os.write.over(toolsConfig, "[mypy]\npython_version = 3.14\ncheck_untyped_defs = True\nshow_error_codes = True\n")
+      val pythonMinor = os.read(interpreterVersion().path).trim.split('.').take(2).mkString(".")
+      os.write.over(
+        toolsConfig,
+        s"[mypy]\npython_version = $pythonMinor\ncheck_untyped_defs = True\nshow_error_codes = True\n",
+      )
       runner().run(Seq(
         "-m",
         "mypy",

@@ -29,9 +29,8 @@ class ProtocolSuite extends FunSuite:
       )
     )
 
-  /** `depth` arrays nested around an empty array; the innermost array sits at depth `depth`. */
-  private def nestedArrays(depth: Int): JsonValue =
-    val innermost: JsonValue = JsonValue.Arr(value = Vector.empty)
+  /** `depth` arrays nested around `innermost` (an empty array by default), which sits at depth `depth`. */
+  private def nestedArrays(depth: Int, innermost: JsonValue = JsonValue.Arr(value = Vector.empty)): JsonValue =
     (1 to depth).foldLeft(innermost)((inner, _) => JsonValue.Arr(value = Vector(inner)))
 
   test("encodeChecked rejects request data nested deeper than the encode limit"):
@@ -76,19 +75,22 @@ class ProtocolSuite extends FunSuite:
     )
 
   test("structural limits accept values exactly at their boundary"):
-    assert(JsonValue.parse(text = "[" * 64 + "0" + "]" * 64).isRight)
-    assert(JsonValue.parse(text = "[" * 65 + "]" * 65).isRight)
+    assertEquals(
+      JsonValue.parse(text = "[" * 64 + "0" + "]" * 64),
+      Right(nestedArrays(depth = 64, innermost = JsonValue.Num(value = BigDecimal(0)))),
+    )
+    assertEquals(JsonValue.parse(text = "[" * 65 + "]" * 65), Right(nestedArrays(depth = 64)))
     assertEquals(
       JsonValue.parse(text = "[" * 65 + "0" + "]" * 65),
       Left(ProtocolError(path = "$", message = "JSON nesting exceeds 64")),
     )
     // jsoniter's digit and scale limits are exclusive: 308 digits and scale 6178 are already rejected.
-    assert(JsonValue.parse(text = "9" * 307).isRight)
+    assertEquals(JsonValue.parse(text = "9" * 307), Right(JsonValue.Num(value = BigDecimal("9" * 307))))
     assertEquals(
       JsonValue.parse(text = "9" * 308),
       Left(ProtocolError(path = "$", message = "value exceeds limit for number of digits")),
     )
-    assert(JsonValue.parse(text = "1e6177").isRight)
+    assertEquals(JsonValue.parse(text = "1e6177"), Right(JsonValue.Num(value = BigDecimal("1e6177"))))
     assertEquals(
       JsonValue.parse(text = "1e6178"),
       Left(ProtocolError(path = "$", message = "value exceeds limit for scale")),
@@ -133,9 +135,9 @@ class ProtocolSuite extends FunSuite:
     assertEquals(JsonValue.parse(text = "0", maxBytes = 0), Left(ProtocolError.SizeLimit))
     assertEquals(JsonValue.parse(text = "", maxBytes = 0), Left(ProtocolError.SizeLimit))
     assertEquals(JsonValue.parse(text = "1234", maxBytes = 3), Left(ProtocolError.SizeLimit))
-    assert(JsonValue.parse(text = "1234", maxBytes = 4).isRight)
-    assert(JsonValue.parse(text = "\"α\"", maxBytes = 4).isRight)
-    assert(JsonValue.parse(text = "0", maxBytes = Int.MaxValue).isRight)
+    assertEquals(JsonValue.parse(text = "1234", maxBytes = 4), Right(JsonValue.Num(value = BigDecimal(1234))))
+    assertEquals(JsonValue.parse(text = "\"α\"", maxBytes = 4), Right(JsonValue.Str(value = "α")))
+    assertEquals(JsonValue.parse(text = "0", maxBytes = Int.MaxValue), Right(JsonValue.Num(value = BigDecimal(0))))
 
   test("a string past jsoniter's default char buffer parses under the frame byte limit"):
     val length = ReaderConfig.maxCharBufSize + 1
@@ -259,9 +261,11 @@ class ProtocolSuite extends FunSuite:
       "12345678901234567890123456789012345678901234567890e-100",
     )
     literals.foreach: literal =>
-      val decoded = JsonValue.parse(text = literal).orFail.asInstanceOf[JsonValue.Num]
-      assertEquals(decoded.value.bigDecimal.compareTo(new java.math.BigDecimal(literal)), 0)
-      assertEquals(JsonValue.parse(text = JsonValue.render(value = decoded)), Right(decoded))
+      JsonValue.parse(text = literal).orFail match
+        case decoded: JsonValue.Num =>
+          assertEquals(decoded.value.bigDecimal.compareTo(new java.math.BigDecimal(literal)), 0)
+          assertEquals(JsonValue.parse(text = JsonValue.render(value = decoded)), Right(decoded))
+        case other => fail(s"expected Num, got ${other.getClass.getSimpleName}")
 
   test("array decode keeps order and reports the first failing element"):
     val codec = ValueCodec.array(element = ValueCodec.string)

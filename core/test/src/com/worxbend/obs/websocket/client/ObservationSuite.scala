@@ -88,11 +88,12 @@ class ObservationSuite extends FunSuite:
     assertEquals(subscription.droppedEvents, 4L)
 
   test("coalescing bounds key cardinality and accounts overwritten and evicted values"):
-    val window = EventWindow[String]()
-      .add(key = "one", event = event(index = 1), maxKeys = 2)
-      .add(key = "two", event = event(index = 2), maxKeys = 2)
-      .add(key = "one", event = event(index = 3), maxKeys = 2)
-      .add(key = "three", event = event(index = 4), maxKeys = 2)
+    val builder   = new WindowBuilder[String](maxKeys = 2)
+    builder.add(key = "one", event   = event(index = 1))
+    builder.add(key = "two", event   = event(index = 2))
+    builder.add(key = "one", event   = event(index = 3))
+    builder.add(key = "three", event = event(index = 4))
+    val window    = builder.result()
     assertEquals(window.values, Vector("one" -> event(index = 3), "three" -> event(index = 4)))
     assertEquals(window.coalesced, 1L)
     assertEquals(window.evicted, 1L)

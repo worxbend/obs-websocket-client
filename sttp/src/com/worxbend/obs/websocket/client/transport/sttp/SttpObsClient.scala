@@ -9,7 +9,7 @@ import _root_.sttp.client4.ws.sync.asWebSocketUnsafe
 import _root_.sttp.model.{Header, Uri}
 import ox.{resourceScope, timeoutOption, uninterruptible, useInScope, ResourceScope}
 import ox.either.catching
-import java.net.http.WebSocketHandshakeException
+import java.net.http.{HttpClient, WebSocketHandshakeException}
 import scala.annotation.tailrec
 import scala.concurrent.duration.*
 
@@ -32,18 +32,19 @@ object SttpObsClient:
     for
       valid            <- config.validate
       transportOptions <- options.validate
-      _                <- websocketUri(config = valid)
+      uri              <- websocketUri(config = valid)
       result           <- resourceScope:
-                  clientOptions.buildChecked(connectionTimeout = valid.connectionTimeout).flatMap: built =>
-                    val client = useInScope(built)(_.shutdownNow())
-                    withBackend(
-                      backend         = HttpClientSyncBackend.usingClient(client),
-                      config          = valid,
-                      abortConnection = () => client.shutdownNow(),
-                      options         = transportOptions,
-                    )(
-                      use = use
-                    )
+                  ownedClient(clientOptions = clientOptions, connectionTimeout = valid.connectionTimeout).flatMap:
+                    client =>
+                      connectValidated(
+                        backend         = HttpClientSyncBackend.usingClient(client),
+                        uri             = uri,
+                        config          = valid,
+                        abortConnection = () => client.shutdownNow(),
+                        options         = transportOptions,
+                      )(
+                        use = use
+                      )
     yield result
 
   /** Internal total-operation budget for the HTTP sample. Validation precedes the clock and runtime allocation.
@@ -87,10 +88,10 @@ object SttpObsClient:
       resourceScope:
         for
           beforeConstruction <- remaining(deadline = deadline)
-          built              <- clientOptions.buildChecked(
-                     connectionTimeout = config.connectionTimeout.min(beforeConstruction)
-                   )
-          client             = useInScope(built)(_.shutdownNow())
+          client             <- ownedClient(
+                      clientOptions     = clientOptions,
+                      connectionTimeout = config.connectionTimeout.min(beforeConstruction),
+                    )
           acquisitionBudget <- remaining(deadline = deadline)
           acquisitionTimeout = config.connectionTimeout.min(acquisitionBudget)
           // readTimeout is ignored by sttp's JDK WebSocket path. Its native builder
@@ -133,20 +134,50 @@ object SttpObsClient:
   )(
     use: ObsSession => A
   ): Either[ObsError, A] =
+    for
+      valid            <- config.validate
+      transportOptions <- options.validate
+      uri              <- websocketUri(config = valid)
+      result           <- connectValidated(
+                  backend         = backend,
+                  uri             = uri,
+                  config          = valid,
+                  abortConnection = abortConnection,
+                  options         = transportOptions,
+                )(
+                  use = use
+                )
+    yield result
+
+  /** Opens and uses one connection from already validated inputs, in a scope of its own that closes the transport
+    * before returning. The caller keeps ownership of `backend` and of whatever `abortConnection` closes.
+    */
+  private[transport] def connectValidated[A](
+    backend:         WebSocketSyncBackend,
+    uri:             Uri,
+    config:          ObsConfig,
+    abortConnection: () => Unit,
+    options:         SttpOptions,
+  )(
+    use: ObsSession => A
+  ): Either[ObsError, A] =
     resourceScope:
-      for
-        valid            <- config.validate
-        transportOptions <- options.validate
-        uri              <- websocketUri(config = valid)
-        transport        <- open(
-                       backend         = backend,
-                       uri             = uri,
-                       config          = valid,
-                       abortConnection = abortConnection,
-                       options         = transportOptions,
-                     )
-        result <- ObsClient.withTransport(transport = transport, config = valid)(use = use)
-      yield result
+      open(
+        backend         = backend,
+        uri             = uri,
+        config          = config,
+        abortConnection = abortConnection,
+        options         = options,
+      ).flatMap(transport => ObsClient.withTransport(transport = transport, config = config)(use = use))
+
+  /** Builds the owned JDK client and registers its forced shutdown in the enclosing scope. */
+  private def ownedClient(
+    clientOptions:     JdkClientOptions,
+    connectionTimeout: FiniteDuration,
+  )(using ResourceScope): Either[ObsError, HttpClient] =
+    clientOptions
+      .buildChecked(connectionTimeout = connectionTimeout)
+      .map(built => useInScope(built)(_.shutdownNow()))
 
   /** java.net.URI and sttp tokenize URIs with different grammars, so a validated URI is parsed defensively and any
     * residual failure is reported as configuration rather than as a retryable transport fault.

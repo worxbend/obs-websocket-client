@@ -2,9 +2,14 @@ package com.worxbend.obs.websocket.client.transport.pekko
 
 import com.worxbend.obs.websocket.client.{ConnectionState, ObsConfig, ObsError}
 import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
+import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer.Opcode
 import java.net.{Socket, SocketException, SocketTimeoutException}
 import munit.FunSuite
 import org.apache.pekko.actor.ActorSystem
+import org.apache.pekko.http.scaladsl.model.ws.{BinaryMessage, Message, TextMessage}
+import org.apache.pekko.stream.Materializer
+import org.apache.pekko.stream.scaladsl.{Sink, Source}
+import org.apache.pekko.util.ByteString
 import ox.{sleep, timeout}
 import scala.concurrent.Promise
 import scala.concurrent.duration.*
@@ -214,6 +219,38 @@ class PekkoLifetimeSuite extends FunSuite:
     finally
       connection.abort()
       OwnedActorSystem.shutdown(system)
+
+  test("a native oversized message in many fragments fails as too large and releases TCP"):
+    val fragments = Vector.fill(64)("x" * 64) // 4096 chars against a 1024-byte limit
+    val result    = LocalWebSocketPeer.run(server = socket =>
+      LocalWebSocketPeer.identify(socket)
+      val _ = LocalWebSocketPeer.receive(socket) // discovery GetVersion, withheld
+      fragments.zipWithIndex.foreach: (fragment, index) =>
+        LocalWebSocketPeer.send(
+          socket        = socket,
+          text          = fragment,
+          opcode        = if index == 0 then Opcode.Text else Opcode.Continuation,
+          finalFragment = index == fragments.size - 1,
+        )
+      awaitRelease(socket)): uri =>
+      PekkoObsClient.connect(config = ObsConfig(uri = uri, maxMessageBytes = 1024))(use =
+        _ =>
+          fail(message = "discovery is withheld; the callback must not run")
+      )
+    assertEquals(result, Left(ObsError.MessageTooLarge(message = "Incoming message exceeds configured byte limit")))
+
+  test("native inbound bounding retains limit plus one char of a streamed message and passes small ones whole"):
+    val system = ActorSystem("pekko-native-inbound-bound")
+    try
+      given Materializer                     = Materializer(system)
+      def bounded(message: Message): Message =
+        PekkoRunner.await(future =
+          Source.single(message).via(PekkoConnectionFactory.boundIncoming(maxMessageBytes = 8)).runWith(Sink.head)
+        )
+      assertEquals(bounded(TextMessage(Source(List.fill(100)("abc")))), TextMessage.Strict("abcabcabc"))
+      assertEquals(bounded(TextMessage(Source(List("ab", "cd")))), TextMessage.Strict("abcd"))
+      assertEquals(bounded(BinaryMessage(Source.single(ByteString(1, 2)))), BinaryMessage.Strict(ByteString.empty))
+    finally OwnedActorSystem.shutdown(system = system)
 
   test("awaiting native termination ignores a failed stream outcome"):
     val failed = scala.concurrent.Future.failed(new java.io.IOException("stream failed"))

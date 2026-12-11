@@ -24,6 +24,9 @@ object JsonValue:
   private val MaxEncodeDepth                = 1024
   private[protocol] val EncodeNestingReason = s"JSON nesting exceeds $MaxEncodeDepth"
 
+  // jsoniter 2.41.x fixed message prefix for an unpaired UTF-16 surrogate in a string or key.
+  private val SurrogateMessagePrefix = "illegal char sequence of surrogate pair"
+
   /** Exclusive jsoniter bounds for numbers (jsoniter's `bigDecimalScaleLimit` and `bigDecimalDigitsLimit` defaults):
     * the effective maximum is |scale| 6177 and 307 digits. They bound allocation and must stay in step with
     * [[structuralReasons]] and the ProtocolSuite boundary tests.
@@ -157,6 +160,10 @@ object JsonValue:
   /** Whether a render failure is the encode nesting bound. Prefix match: jsoniter may append text to the message. */
   private[protocol] def isEncodeNesting(error: JsonWriterException): Boolean =
     Option(error.getMessage).exists(_.startsWith(EncodeNestingReason))
+
+  /** Whether a render failure is an unpaired UTF-16 surrogate. Prefix match: jsoniter appends the offset. */
+  private[protocol] def isUnpairedSurrogate(error: JsonWriterException): Boolean =
+    Option(error.getMessage).exists(_.startsWith(SurrogateMessagePrefix))
 
 /** The `parent` path tracks nesting for errors only and is excluded from equality. Single-list apply/copy remain
   * source-compatible.

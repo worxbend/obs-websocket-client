@@ -68,7 +68,13 @@ final class ObsSession private[client] (
     rawRequest(requestType = prepared.requestType, data = prepared.data, options = options).map: raw =>
       ResponseEnvelope(raw = raw, decoded = request.decodeResponse(data = raw).left.map(SessionWire.malformed))
 
-  /** Retry only explicit NotReady (207), only for the reviewed read catalog, within one total budget. */
+  /** Retry only explicit NotReady (207), only for the reviewed read catalog, within one total budget.
+    *
+    * Returns `Left(ObsError.InvalidConfiguration)` for a `RawRequest`, a request type outside
+    * [[ReadinessPolicy.supportedRequests]], an invalid `policy`, or a non-positive timeout; capability and payload
+    * checks run first, as for [[request]]. Exhausting the total budget returns `ObsError.Timeout` whose `operation` is
+    * the request type.
+    */
   def requestWhenReady[A](
     request: Request[A],
     policy:  ReadinessPolicy = ReadinessPolicy(),
@@ -144,7 +150,8 @@ final class ObsSession private[client] (
   private[client] def pendingReidentifyAcks: Either[ObsError, Int] = ask(s => Right(s.pendingReidentifyAcks))
 
   /** Each subscriber receives future matching events independently. The callback and all event consumption run on the
-    * calling thread.
+    * calling thread. An empty `eventTypes` set means every event type. Filtering is local: it only sees events the
+    * server sends under the Identify/[[reidentify]] [[EventSubscriptions]] mask.
     */
   def withEvents[A](eventTypes: Set[String] = Set.empty, policy: OverflowPolicy = OverflowPolicy.Fail)(
     use: ObsSubscription => A
@@ -164,7 +171,8 @@ final class ObsSession private[client] (
     )
 
   /** Preserve all event payload fields, including unknown additions to a known event type. Events arrive as
-    * `UnknownEvent`, the same representation unknown event types receive under [[withEvents]].
+    * `UnknownEvent`, the same representation unknown event types receive under [[withEvents]]. `eventTypes` and the
+    * subscription mask behave as in [[withEvents]].
     */
   def withRawEvents[A](eventTypes: Set[String] = Set.empty, policy: OverflowPolicy = OverflowPolicy.Fail)(
     use: ObsSubscription => A
@@ -202,6 +210,11 @@ final class ObsSession private[client] (
 
   /** Execute heterogeneous requests, preserving raw response data and each submitted position. Typed entries are
     * capability-checked like [[request]]; `RawRequest` entries bypass that check.
+    *
+    * Empty `requests` returns `Right(Vector.empty)` and sends nothing. The first preparation failure
+    * (`ObsError.UnsupportedRequest` or `ObsError.InvalidRequest`) rejects the whole batch before anything is sent. A
+    * transport failure, timeout or close after the batch may have been admitted surfaces as
+    * `ObsError.AmbiguousBatchOutcome`: the server may have run some entries.
     */
   def batch(
     requests:      Vector[Request[?]],
@@ -238,7 +251,10 @@ final class ObsSession private[client] (
             )
         response.flatMap(BatchWire.decode(_, requests = snapshots, policy = failurePolicy))
 
-  /** Example: typedBatch((BatchCall(GetVersion()), BatchCall(GetSceneList()))). */
+  /** Typed form of [[batch]] with the same error contract; results come back in tuple order.
+    *
+    * Example: typedBatch((BatchCall(GetVersion()), BatchCall(GetSceneList()))).
+    */
   def typedBatch[Calls <: Tuple](
     calls:         Calls,
     execution:     BatchExecution = BatchExecution.SerialRealtime,

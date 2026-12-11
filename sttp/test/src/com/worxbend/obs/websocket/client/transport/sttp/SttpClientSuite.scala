@@ -4,11 +4,22 @@ import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
 import com.worxbend.obs.websocket.client.transport.JdkClientOptions
 import munit.FunSuite
 import scala.concurrent.duration.*
+import _root_.sttp.client4.httpclient.HttpClientSyncBackend
 import _root_.sttp.client4.testing.{ResponseStub, WebSocketSyncBackendStub}
-import _root_.sttp.client4.UriContext
+import _root_.sttp.client4.{GenericRequest, UriContext, WebSocketSyncBackend}
 
 class SttpClientSuite extends FunSuite:
   private val noConnectionMessage: String = "No connection acquired"
+
+  /** Connects through an injected `backend` whose acquisition must never yield a connection to abort. */
+  private def connectInjected(backend: WebSocketSyncBackend, config: ObsConfig = ObsConfig()): Either[ObsError, Unit] =
+    SttpObsClient.withBackend(backend = backend, config = config, abortConnection = () => fail(noConnectionMessage))(
+      _ => ()
+    )
+
+  /** A stub backend that answers every upgrade with a non-101 response carrying `body`. */
+  private def rejectingUpgrade(body: => String): WebSocketSyncBackend =
+    WebSocketSyncBackendStub.whenAnyRequest.thenRespondF((_: GenericRequest[?, ?]) => ResponseStub.exact(Left(body)))
 
   test("silent peer cannot retain a reader after the handshake deadline"):
     def serve(socket: java.net.Socket): Unit =
@@ -120,7 +131,7 @@ class SttpClientSuite extends FunSuite:
       val client = ox.useInScope(
         java.net.http.HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(5)).build()
       )(_.shutdownNow())
-      val backend = _root_.sttp.client4.httpclient.HttpClientSyncBackend.usingClient(
+      val backend = HttpClientSyncBackend.usingClient(
         new AcquisitionHttpClient(delegate = client, acquisitionTimeout = 200.millis)
       )
       def serve(socket: java.net.Socket): Unit =
@@ -139,11 +150,7 @@ class SttpClientSuite extends FunSuite:
       assertEquals(result, Left(ObsError.Timeout(operation = "connection")))
 
   test("injected backend entrypoint rejects malformed URI as configuration"):
-    val result = SttpObsClient.withBackend(
-      backend         = WebSocketSyncBackendStub,
-      config          = ObsConfig(uri = "ws://localhost:invalid"),
-      abortConnection = () => fail(noConnectionMessage),
-    )(_ => ())
+    val result = connectInjected(backend = WebSocketSyncBackendStub, config = ObsConfig(uri = "ws://localhost:invalid"))
     assertEquals(
       result,
       Left(
@@ -159,46 +166,27 @@ class SttpClientSuite extends FunSuite:
     assertEquals(SttpObsClient.websocketUri(config = ObsConfig()), Right(uri"ws://localhost:4455"))
 
   test("connection deadline waits for bounded backend acquisition cleanup"):
-    val backend = WebSocketSyncBackendStub.whenAnyRequest.thenRespondF: (_: _root_.sttp.client4.GenericRequest[?, ?]) =>
+    val backend = rejectingUpgrade:
       ox.sleep(50.millis)
-      ResponseStub.exact(Left("late rejection"))
-    val result = SttpObsClient.withBackend(
-      backend         = backend,
-      config          = ObsConfig(connectionTimeout = 10.millis),
-      abortConnection = () => fail(noConnectionMessage),
-    )(_ => ())
+      "late rejection"
+    val result = connectInjected(backend = backend, config = ObsConfig(connectionTimeout = 10.millis))
     assertEquals(result, Left(ObsError.Timeout(operation = "connection")))
 
   test("a non-101 upgrade response maps to the redacted upgrade rejection"):
-    val backend = WebSocketSyncBackendStub.whenAnyRequest.thenRespondF: (_: _root_.sttp.client4.GenericRequest[?, ?]) =>
-      ResponseStub.exact(Left("secret"))
-    val result = SttpObsClient.withBackend(
-      backend         = backend,
-      config          = ObsConfig(),
-      abortConnection = () => fail(noConnectionMessage),
-    )(_ => ())
+    val result = connectInjected(backend = rejectingUpgrade(body = "secret"))
     assertEquals(result, Left(ObsError.Transport(message = "WebSocket upgrade rejected")))
 
   test("non-handshake connection errors are typed and redacted"):
     val backend = WebSocketSyncBackendStub.whenAnyRequest.thenThrow(new java.net.ConnectException("secret"))
-    val result  =
-      SttpObsClient.withBackend(
-        backend         = backend,
-        config          = ObsConfig(),
-        abortConnection = () => fail(noConnectionMessage),
-      )(_ => ())
+    val result  = connectInjected(backend = backend)
     assertEquals(result, Left(ObsError.Transport(message = "WebSocket connection failed")))
 
   test("injected backend remains usable after a rejected connection"):
     ox.resourceScope:
-      val backend = ox.useInScope(_root_.sttp.client4.httpclient.HttpClientSyncBackend())(_.close())
+      val backend                               = ox.useInScope(HttpClientSyncBackend())(_.close())
       def reject(socket: java.net.Socket): Unit =
         val _ = LocalWebSocketPeer.rejectUpgrade(socket = socket, status = "403 Forbidden")
       for _ <- 1 to 2 do
         val result = LocalWebSocketPeer.run(server = reject): uri =>
-          SttpObsClient.withBackend(
-            backend         = backend,
-            config          = ObsConfig(uri = uri),
-            abortConnection = () => fail(noConnectionMessage),
-          )(_ => ())
+          connectInjected(backend = backend, config = ObsConfig(uri = uri))
         assertEquals(result, Left(ObsError.Transport(message = "WebSocket upgrade rejected")))

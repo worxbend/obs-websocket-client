@@ -67,7 +67,8 @@ class StudioObservationSuite extends FunSuite:
                 reporting.countDown()
                 release.receive()
             ,
-            StudioMonitor.MonitorOptions(pendingCapacity = 2, shutdownTimeout = 3.seconds),
+            MonitorOptions(pendingCapacity = 2, shutdownTimeout = 3.seconds),
+            StudioMonitor.policy,
           )
         await(drained) // all events AND ExitStarted are read while the reporter is still blocked
         release.send(())
@@ -108,7 +109,12 @@ class StudioObservationSuite extends FunSuite:
             Right(Vector.empty),
         )
         val monitor = fork:
-          StudioObservation.run(source, line => lines += line, StudioMonitor.MonitorOptions(pendingCapacity = 2))
+          StudioObservation.run(
+            source,
+            line => lines += line,
+            MonitorOptions(pendingCapacity = 2),
+            StudioMonitor.policy,
+          )
         await(drained)
         release.send(())
         assertEquals(monitor.join(), Right(()))
@@ -152,7 +158,8 @@ class StudioObservationSuite extends FunSuite:
           StudioObservation.run(
             source,
             _ => (),
-            StudioMonitor.MonitorOptions(pendingCapacity = 2, shutdownTimeout = 3.seconds),
+            MonitorOptions(pendingCapacity = 2, shutdownTimeout = 3.seconds),
+            StudioMonitor.policy,
           )
         await(drained)
         assertEquals(calls.get(), 1) // requests did not fork per event while the baseline was stalled
@@ -176,7 +183,7 @@ class StudioObservationSuite extends FunSuite:
           Right(Vector.empty),
       )
       assertEquals(
-        StudioObservation.run(source, _ => (), StudioMonitor.MonitorOptions(shutdownTimeout = 100.millis)),
+        StudioObservation.run(source, _ => (), MonitorOptions(shutdownTimeout = 100.millis), StudioMonitor.policy),
         Left(ObsError.Timeout(operation = "studio monitor shutdown")),
       )
 
@@ -226,7 +233,8 @@ class StudioObservationSuite extends FunSuite:
           lines += line
           if line == "authoritative stream and record" then authoritativeReported.countDown()
         ,
-        StudioMonitor.MonitorOptions(),
+        MonitorOptions(),
+        StudioMonitor.policy,
       )
       assertEquals(result, Right(()))
       assertEquals(subscriptions.get(), 2)
@@ -287,7 +295,8 @@ class StudioObservationSuite extends FunSuite:
           lines += line
           if line == "fresh authoritative stream and recording" then freshReported.countDown()
         ,
-        StudioMonitor.MonitorOptions(),
+        MonitorOptions(),
+        StudioMonitor.policy,
       )
       assertEquals(result, Right(()))
       assertEquals(snapshots.get(), 2)
@@ -326,7 +335,8 @@ class StudioObservationSuite extends FunSuite:
         StudioObservation.run(
           persistentOverload(subscriptions),
           _ => (),
-          StudioMonitor.MonitorOptions(maxOverflowRecoveries = 2),
+          MonitorOptions(maxOverflowRecoveries = 2),
+          StudioMonitor.policy,
         ),
         Left(overflow),
       )
@@ -339,7 +349,8 @@ class StudioObservationSuite extends FunSuite:
         StudioObservation.run(
           persistentOverload(subscriptions),
           _ => (),
-          StudioMonitor.MonitorOptions(maxOverflowRecoveries = 0),
+          MonitorOptions(maxOverflowRecoveries = 0),
+          StudioMonitor.policy,
         ),
         Left(overflow),
       )
@@ -369,7 +380,7 @@ class StudioObservationSuite extends FunSuite:
           else Left(failure),
         subscriptions = subscriptions,
       )
-      assertEquals(StudioObservation.run(source, _ => (), StudioMonitor.MonitorOptions()), Left(failure))
+      assertEquals(StudioObservation.run(source, _ => (), MonitorOptions(), StudioMonitor.policy), Left(failure))
       assertEquals(subscriptions.get(), 2)
 
   test("failed follow-up recovery terminates without treating stale state as usable"):
@@ -408,7 +419,8 @@ class StudioObservationSuite extends FunSuite:
         source,
         line =>
           if line == "initial recovery" then recoveryReported.countDown(),
-        StudioMonitor.MonitorOptions(),
+        MonitorOptions(),
+        StudioMonitor.policy,
       )
       assertEquals(result, Left(failure))
       assertEquals(snapshots.get(), 2)
@@ -433,7 +445,7 @@ class StudioObservationSuite extends FunSuite:
         ,
         subscriptions = subscriptions,
       )
-      assertEquals(StudioObservation.run(source, _ => (), StudioMonitor.MonitorOptions()), Left(failure))
+      assertEquals(StudioObservation.run(source, _ => (), MonitorOptions(), StudioMonitor.policy), Left(failure))
       assertEquals(subscriptions.get(), 1)
 
   test("report defects cancel the control reader and surface as an internal failure"):
@@ -450,7 +462,8 @@ class StudioObservationSuite extends FunSuite:
       val result = StudioObservation.run(
         source,
         _ => throw new IllegalStateException("report defect"),
-        StudioMonitor.MonitorOptions(),
+        MonitorOptions(),
+        StudioMonitor.policy,
       )
       assertEquals(
         result,
@@ -462,13 +475,13 @@ class StudioObservationSuite extends FunSuite:
       def withEvents[A](use: (() => Next[Event]) => A): Either[ObsError, A] = fail("must not subscribe")
       def snapshot(kind: StudioObservation.SnapshotKind): Either[ObsError, Vector[String]] = fail("must not refresh")
     for options <- Vector(
-                     StudioMonitor.MonitorOptions(pendingCapacity       = 1),
-                     StudioMonitor.MonitorOptions(maxOverflowRecoveries = -1),
-                     StudioMonitor.MonitorOptions(shutdownTimeout       = Duration.Zero),
+                     MonitorOptions(pendingCapacity       = 1),
+                     MonitorOptions(maxOverflowRecoveries = -1),
+                     MonitorOptions(shutdownTimeout       = Duration.Zero),
                    )
     do
       assertEquals(
-        StudioObservation.run(source, _ => (), options),
+        StudioObservation.run(source, _ => (), options, StudioMonitor.policy),
         Left(ObsError.InvalidConfiguration(message =
           "Monitor needs capacity >= 2, nonnegative recoveries, and positive shutdown deadline"
         )),
@@ -476,4 +489,4 @@ class StudioObservationSuite extends FunSuite:
       )
 
   test("worker policy accepts its boundary values"):
-    assertEquals(StudioMonitor.MonitorOptions(pendingCapacity = 2, maxOverflowRecoveries = 0).validate, Right(()))
+    assertEquals(MonitorOptions(pendingCapacity = 2, maxOverflowRecoveries = 0).validate, Right(()))

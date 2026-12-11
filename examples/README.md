@@ -21,7 +21,7 @@ fails; this example does not claim otherwise.
 
 ## Bounded event-driven work
 
-`StudioMonitor.MonitorOptions` configures:
+`MonitorOptions` configures:
 
 - `pendingCapacity = 32`: maximum pending state event lines (minimum 2).
 - `maxOverflowRecoveries = 3`: cumulative local subscription recoveries for one

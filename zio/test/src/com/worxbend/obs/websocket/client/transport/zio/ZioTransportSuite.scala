@@ -13,6 +13,8 @@ import sttp.ws.{WebSocket, WebSocketClosed, WebSocketFrame}
 class ZioTransportSuite extends FunSuite:
   private val incomingSizeLimitMessage: String = "Incoming message exceeds configured byte limit"
   private val closedWebSocketMessage: String   = "WebSocket closed"
+  private val ioFailedMessage: String          = "WebSocket I/O failed"
+  private val outgoingSizeLimitMessage: String = "Outgoing message exceeds configured byte limit"
 
   /** Shared always-open socket plumbing for the hand-written backend doubles below; serves `frames` in order. */
   abstract private class FakeSocket(frames: List[WebSocketFrame]) extends WebSocket[Task]:
@@ -40,8 +42,23 @@ class ZioTransportSuite extends FunSuite:
         ZIO.succeed:
           sent = sent :+ frame
 
-  private def transport(peer: Peer, limit: Int = 1024, abort: () => Unit = () => ()): ZioTransport =
-    new ZioTransport(socket = peer, maxMessageBytes = limit, shutdownTimeout = 1.second, abortConnection = abort)
+  /** Single construction path for every transport under test; defaults mirror the `ZioTransport` constructor. */
+  private def transport(
+    peer:            WebSocket[Task],
+    limit:           Int = 1024,
+    abort:           () => Unit = () => (),
+    shutdownTimeout: FiniteDuration = 1.second,
+    writeTimeout:    FiniteDuration = ZioOptions.DefaultWriteTimeout,
+    readIdleTimeout: Option[FiniteDuration] = None,
+  ): ZioTransport =
+    new ZioTransport(
+      socket          = peer,
+      maxMessageBytes = limit,
+      shutdownTimeout = shutdownTimeout,
+      abortConnection = abort,
+      writeTimeout    = writeTimeout,
+      readIdleTimeout = readIdleTimeout,
+    )
 
   test("fragmented text is reassembled across ping and pong control frames"):
     val ping = Array[Byte](1, 2, 3)
@@ -101,14 +118,14 @@ class ZioTransportSuite extends FunSuite:
   test("I/O exception diagnostics are redacted"):
     assertEquals(
       transport(peer = new Peer(frames = Nil, failure = Some(new IOException("secret")))).receive(),
-      Left(ObsError.Transport(message = "WebSocket I/O failed")),
+      Left(ObsError.Transport(message = ioFailedMessage)),
     )
 
   test("outgoing byte limit rejects before sending"):
     val peer = new Peer(frames = Nil)
     assertEquals(
       transport(peer = peer, limit = 1).send(text = "é"),
-      Left(ObsError.MessageTooLarge(message = "Outgoing message exceeds configured byte limit")),
+      Left(ObsError.MessageTooLarge(message = outgoingSizeLimitMessage)),
     )
     assertEquals(peer.sent, Nil)
 
@@ -177,7 +194,7 @@ class ZioTransportSuite extends FunSuite:
     assertEquals(peer.sent, List(WebSocketFrame.text("é")))
     assertEquals(
       transport(peer = new Peer(frames = Nil), limit = 2).send(text = "€"),
-      Left(ObsError.MessageTooLarge(message = "Outgoing message exceeds configured byte limit")),
+      Left(ObsError.MessageTooLarge(message = outgoingSizeLimitMessage)),
     )
 
   /** Models a foreign backend whose write ignores interruption but unblocks when its socket is aborted. The foreign
@@ -198,13 +215,7 @@ class ZioTransportSuite extends FunSuite:
     def abort(): Unit = released.release(10)
 
   private def blockedTransport(peer: BlockedPeer): ZioTransport =
-    new ZioTransport(
-      socket          = peer,
-      maxMessageBytes = 1024,
-      shutdownTimeout = 40.millis,
-      abortConnection = () => peer.abort(),
-      writeTimeout    = 40.millis,
-    )
+    transport(peer = peer, abort = () => peer.abort(), shutdownTimeout = 40.millis, writeTimeout = 40.millis)
 
   test("write deadline aborts an uninterruptible foreign send before joining its worker"):
     val peer   = new BlockedPeer(frames = Nil)
@@ -258,11 +269,10 @@ class ZioTransportSuite extends FunSuite:
     deadline:        FiniteDuration,
     shutdownTimeout: FiniteDuration = 1.second,
   ): ZioTransport =
-    new ZioTransport(
-      socket          = peer,
-      maxMessageBytes = 1024,
+    transport(
+      peer            = peer,
+      abort           = () => peer.abort(),
       shutdownTimeout = shutdownTimeout,
-      abortConnection = () => peer.abort(),
       writeTimeout    = 1.second,
       readIdleTimeout = Some(deadline),
     )
@@ -299,7 +309,7 @@ class ZioTransportSuite extends FunSuite:
         val receiving = ox.fork(transport.receive())
         peer.awaitRead()
         transport.close()
-        assertEquals(receiving.join(), Left(ObsError.Transport(message = "WebSocket I/O failed")))
+        assertEquals(receiving.join(), Left(ObsError.Transport(message = ioFailedMessage)))
     assert(peer.aborted)
 
   test("caller interruption aborts a receive waiting inside the idle deadline"):
@@ -329,11 +339,10 @@ class ZioTransportSuite extends FunSuite:
   test("a post-abort write failure maps to a transport error instead of a foreign defect"):
     val peer      = new CancellingPeer
     val result    = new java.util.concurrent.LinkedBlockingQueue[Either[ObsError, Unit]]()
-    val transport = new ZioTransport(
-      socket          = peer,
-      maxMessageBytes = 1024,
+    val transport = this.transport(
+      peer            = peer,
+      abort           = () => peer.abort(),
       shutdownTimeout = 40.millis,
-      abortConnection = () => peer.abort(),
       writeTimeout    = 10.seconds,
     )
     val sending = new Thread(() => result.put(transport.send(text = "{}")))
@@ -345,4 +354,4 @@ class ZioTransportSuite extends FunSuite:
     assert(!sending.isAlive, "The guarded send must finish promptly")
     val sent = result.poll(5, java.util.concurrent.TimeUnit.SECONDS)
     assert(sent != null, "The send must produce a result instead of dying with the foreign exception")
-    assertEquals(sent, Left(ObsError.Transport(message = "WebSocket closed", closeCode = None)))
+    assertEquals(sent, Left(ObsError.Transport(message = closedWebSocketMessage, closeCode = None)))

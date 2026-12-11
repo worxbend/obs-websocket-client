@@ -25,9 +25,9 @@ class ZioReconnectingObsClientSuite extends FunSuite:
       writeTimeout = 2.seconds,
       headers      = HandshakeHeaders.create(entries = Vector("X-Reconnect" -> "retained")).toOption.get,
     )
-    val transient = ObsError.Transport(message = "opening failed")
-    var calls     = Vector.empty[(ObsConfig, ZioOptions, JdkClientOptions)]
-    val factory   = new ZioReconnectingObsClient.ClientConnector:
+    val transient       = ObsError.Transport(message = "opening failed")
+    var calls           = Vector.empty[(ObsConfig, ZioOptions, JdkClientOptions)]
+    val clientConnector = new ZioReconnectingObsClient.ClientConnector:
       def connect[A](config: ObsConfig, options: ZioOptions, clientOptions: JdkClientOptions)(
         use: ObsSession => A
       ): Either[ObsError, A] =
@@ -43,13 +43,13 @@ class ZioReconnectingObsClientSuite extends FunSuite:
     val desired = EventSubscriptions.fromLong(value = 65536).toOption.get
     val result  = LocalWebSocketPeer.runAll(scripts = List(serve, serve)): uri =>
       ZioReconnectingObsClient.runWith(
-        config        = ObsConfig(uri = uri),
-        policy        = policy,
-        timing        = immediate,
-        onNotice      = _ => (),
-        options       = options,
-        clientOptions = clientOptions,
-        factory       = factory,
+        config          = ObsConfig(uri = uri),
+        policy          = policy,
+        timing          = immediate,
+        onNotice        = _ => (),
+        options         = options,
+        clientOptions   = clientOptions,
+        clientConnector = clientConnector,
       ): (generation, _) =>
         if generation.value == 2 then ReconnectDecision.Retry(cause = transient, desiredSubscriptions = desired)
         else ReconnectDecision.Complete(value                       = generation.value)

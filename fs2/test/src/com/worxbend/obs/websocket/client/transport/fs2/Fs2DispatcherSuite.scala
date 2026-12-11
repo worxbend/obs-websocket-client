@@ -3,11 +3,12 @@ package com.worxbend.obs.websocket.client.transport.fs2
 import cats.effect.IO
 import cats.effect.std.Dispatcher
 import Fs2Runner.given
+import java.io.IOException
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 import java.util.concurrent.atomic.AtomicInteger
 import munit.FunSuite
 import scala.concurrent.{Future, Promise}
-import scala.util.Success
+import scala.util.{Failure, Success, Try}
 
 /** Release of an owned dispatcher whose allocation an interrupt raced. */
 class Fs2DispatcherSuite extends FunSuite:
@@ -26,7 +27,7 @@ class Fs2DispatcherSuite extends FunSuite:
     val polls                 = new AtomicInteger()
     val firstPoll             = new CountDownLatch(1)
     val cancelGate            = Promise[Unit]()
-    val waiting               = new Thread(() =>
+    inBackground(gate = cancelGate)(
       Fs2Dispatcher.releaseInterruptedAllocation(
         pollPublished = () =>
           if polls.getAndIncrement() == 0 then
@@ -35,44 +36,74 @@ class Fs2DispatcherSuite extends FunSuite:
           else Some(Success((dispatcher, release))),
         cancel = () => cancelGate.future,
       )
-    )
-    waiting.start()
-    try
+    ): (waiting, outcome) =>
       assert(firstPoll.await(2, TimeUnit.SECONDS))
       assert(waiting.isAlive)
       assertDispatcherOpen(dispatcher)
-      assert(cancelGate.success(()).isCompleted)
+      val _ = cancelGate.success(())
       waiting.join(2000)
-      assert(!waiting.isAlive)
+      assertEquals(outcome.value, Some(Success(())))
       assertDispatcherClosed(dispatcher)
-    finally
-      val _ = cancelGate.trySuccess(())
-      waiting.interrupt()
-      waiting.join(2000)
 
   test("an interrupted allocation with no published dispatcher waits for cancellation"):
     val _          = Thread.interrupted()
     val cancelGate = Promise[Unit]()
     val started    = new CountDownLatch(1)
-    val waiting    = new Thread(() =>
+    inBackground(gate = cancelGate)(
       Fs2Dispatcher.releaseInterruptedAllocation(
         pollPublished = () => None,
         cancel        = () =>
           started.countDown()
           cancelGate.future,
       )
-    )
-    waiting.start()
-    try
+    ): (waiting, outcome) =>
       assert(started.await(2, TimeUnit.SECONDS))
       assert(waiting.isAlive)
-      assert(cancelGate.success(()).isCompleted)
+      val _ = cancelGate.success(())
       waiting.join(2000)
-      assert(!waiting.isAlive)
+      assertEquals(outcome.value, Some(Success(())))
+
+  test("a failing published release still waits for cancellation, then rethrows the release failure"):
+    val _                     = Thread.interrupted()
+    val (dispatcher, release) = Dispatcher.parallel[IO].allocated.unsafeRunSync()
+    val failure               = new IOException("release failed")
+    val cancelGate            = Promise[Unit]()
+    val started               = new CountDownLatch(1)
+    try inBackground(gate = cancelGate)(
+        Fs2Dispatcher.releaseInterruptedAllocation(
+          pollPublished = () => Some(Success((dispatcher, IO.raiseError(failure)))),
+          cancel        = () =>
+            started.countDown()
+            cancelGate.future,
+        )
+      ): (waiting, outcome) =>
+        assert(started.await(2, TimeUnit.SECONDS))
+        waiting.join(100)
+        assert(waiting.isAlive, "The release failure must not skip awaiting cancellation")
+        val _ = cancelGate.success(())
+        waiting.join(2000)
+        assertEquals(outcome.value, Some(Failure(failure)))
+    finally release.unsafeRunSync()
+
+  test("a failed allocation publishes nothing to release and returns once cancellation completes"):
+    val _ = Thread.interrupted()
+    Fs2Dispatcher.releaseInterruptedAllocation(
+      pollPublished = () => Some(Failure(new IllegalStateException("allocation failed"))),
+      cancel        = () => Future.successful(()),
+    )
+
+  /** Runs `body` on a background thread and records its outcome. Opens `gate` and stops the thread afterwards. */
+  private def inBackground(gate: Promise[Unit])(body: => Unit)(supervise: (Thread, Future[Unit]) => Unit): Unit =
+    val outcome = Promise[Unit]()
+    val thread  = new Thread(() =>
+      val _ = outcome.complete(Try(body))
+    )
+    thread.start()
+    try supervise(thread, outcome.future)
     finally
-      val _ = cancelGate.trySuccess(())
-      waiting.interrupt()
-      waiting.join(2000)
+      val _ = gate.trySuccess(())
+      thread.interrupt()
+      thread.join(2000)
 
   private def assertDispatcherOpen(dispatcher: Dispatcher[IO]): Unit =
     dispatcher.unsafeRunAndForget(IO.unit)

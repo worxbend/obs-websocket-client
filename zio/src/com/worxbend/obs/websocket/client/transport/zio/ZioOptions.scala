@@ -4,7 +4,11 @@ import com.worxbend.obs.websocket.client.transport.{HandshakeHeaders, TransportD
 import com.worxbend.obs.websocket.client.ObsError
 import scala.concurrent.duration.FiniteDuration
 
-/** Transport write deadline includes backend serialization; timing out destroys this connection. `readIdleTimeout` is
+/** Per-connection options for the ZIO transport.
+  *
+  * `headers` are sent on the WebSocket upgrade request; their values are never rendered by `toString`.
+  *
+  * Transport write deadline includes backend serialization; timing out destroys this connection. `readIdleTimeout` is
   * opt-in liveness detection: when set, any receive that waits longer than the deadline for wire traffic — including a
   * stall between the fragments of one message — fails with a retryable timeout and destroys the connection, so
   * half-open connections (lost FIN, NAT timeout) engage `ReconnectPolicy` classification instead of stalling forever.

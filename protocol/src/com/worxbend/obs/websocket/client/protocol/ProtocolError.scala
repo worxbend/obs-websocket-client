@@ -7,5 +7,7 @@ package com.worxbend.obs.websocket.client.protocol
 final case class ProtocolError(path: String, message: String)
 
 object ProtocolError:
-  /** Distinct instance for byte-limit rejections, so callers can classify oversize separately from malformed input. */
+  /** Canonical byte-limit rejection. Callers classify oversize input by equality (path `$` with this message), not by
+    * reference; decoders must not construct an equal value unless the input is oversized.
+    */
   val SizeLimit: ProtocolError = ProtocolError(path = "$", message = "JSON exceeds configured byte limit")

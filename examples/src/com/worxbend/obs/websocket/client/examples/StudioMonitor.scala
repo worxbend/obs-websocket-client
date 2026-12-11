@@ -6,7 +6,6 @@ import com.worxbend.obs.websocket.client.protocol.events.{ExitStarted, RecordSta
 import com.worxbend.obs.websocket.client.protocol.requests.{GetRecordStatus, GetStreamStatus, GetStreamStatusResponse}
 import com.worxbend.obs.websocket.client.transport.sttp.{SttpObsClient, SttpOptions}
 import com.worxbend.obs.websocket.client.{Next, ObsConfig, ObsError, ObsSession}
-import scala.concurrent.duration.*
 
 /** Event-driven studio monitor. Blocks on a subscription and reacts to each event; it never polls on a timer.
   *
@@ -57,21 +56,13 @@ object StudioMonitor:
     s"stream health: skipped ${dropped.bigDecimal.toPlainString} of ${total.bigDecimal.toPlainString} frames ($ratio%), " +
       s"congestion ${status.outputCongestion.bigDecimal.toPlainString}, ${status.outputBytes.bigDecimal.toPlainString} bytes sent"
 
-  /** Pending event lines are bounded; a full worker mailbox replaces older state lines and reports the loss.
-    * Snapshot triggers coalesce per drained batch, with at most one request in flight. Recovery is a cumulative
-    * lifetime budget, not an unbounded retry loop. Shutdown bounds cooperative request/report cancellation.
-    */
-  final case class MonitorOptions(
-    pendingCapacity:       Int = 32,
-    maxOverflowRecoveries: Int = 3,
-    shutdownTimeout:       FiniteDuration = 1.second,
-  ):
-    private[examples] def validate: Either[ObsError, Unit] =
-      if pendingCapacity < 2 || maxOverflowRecoveries < 0 || shutdownTimeout <= Duration.Zero then
-        Left(ObsError.InvalidConfiguration(message =
-          "Monitor needs capacity >= 2, nonnegative recoveries, and positive shutdown deadline"
-        ))
-      else Right(())
+  /** Describes watched events and requests a health snapshot on a [[snapshotWorthy]] stream transition. */
+  private[examples] val policy: StudioObservation.Policy = new StudioObservation.Policy:
+    def describe(event: Event): Option[String] = StudioMonitor.describe(event = event)
+
+    def triggersSnapshot(event: Event): Boolean = event match
+      case stream: StreamStateChanged => snapshotWorthy(state = stream.outputState)
+      case _                          => false
 
   /** React until OBS exits or the session ends. The fast control reader is independent of snapshot latency and
     * reporting. A baseline, meaningful stream transitions, and post-loss state invalidations cause reads.
@@ -90,7 +81,7 @@ object StudioMonitor:
     report:         String => Unit,
     monitorOptions: MonitorOptions = MonitorOptions(),
   ): Either[ObsError, Unit] =
-    StudioObservation.run(observationSource(session), report, monitorOptions)
+    StudioObservation.run(observationSource(session), report, monitorOptions, policy)
 
   private[examples] def observationSource(session: ObsSession): StudioObservation.Source =
     new StudioObservation.Source:

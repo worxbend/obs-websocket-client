@@ -2,15 +2,17 @@ package com.worxbend.obs.websocket.client.integration
 
 import com.worxbend.obs.websocket.client.{EventSubscriptions, Next, ObsConfig, ObsError, PasswordProvider}
 import com.worxbend.obs.websocket.client.protocol.events.CurrentProgramSceneChanged
-import com.worxbend.obs.websocket.client.protocol.requests.{GetSceneList, GetVersion}
 import com.worxbend.obs.websocket.client.protocol.requests.{
   CreateScene,
   GetInputList,
+  GetSceneList,
+  GetVersion,
   RemoveScene,
   SetCurrentProgramScene,
 }
 import com.worxbend.obs.websocket.client.protocol.Field
 import com.worxbend.obs.websocket.client.transport.sttp.SttpObsClient
+import java.util.UUID
 import munit.FunSuite
 import ox.timeoutOption
 import scala.util.Using
@@ -35,7 +37,7 @@ class RealObsSuite extends FunSuite:
     requireDisposable()
     val configured = disposableConfig()
     val config     = configured.copy(passwordProvider =
-      PasswordProvider.fixed(value = Some("deliberately-wrong-" + java.util.UUID.randomUUID().toString))
+      PasswordProvider.fixed(value = Some(s"deliberately-wrong-${UUID.randomUUID()}"))
     )
     SttpObsClient.connect(config = config)(_ => ()) match
       case Left(ObsError.Authentication(_, Some(4009))) => ()

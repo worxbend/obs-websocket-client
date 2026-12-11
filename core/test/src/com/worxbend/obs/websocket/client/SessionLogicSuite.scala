@@ -1,6 +1,7 @@
 package com.worxbend.obs.websocket.client
 
 import com.worxbend.obs.websocket.client.protocol.*
+import java.util.concurrent.atomic.AtomicLong
 import munit.FunSuite
 import ox.channels.{Channel, ChannelClosed}
 import ox.discard
@@ -72,11 +73,25 @@ class SessionLogicSuite extends FunSuite:
     val original  = Channel.buffered[Event](1)
     val duplicate = Channel.buffered[Event](1)
     assertEquals(
-      h.logic.subscribe(id = "same", channel = original, types = Set.empty, policy = OverflowPolicy.Fail),
+      h.logic.subscribe(
+        id             = "same",
+        channel        = original,
+        types          = Set.empty,
+        policy         = OverflowPolicy.Fail,
+        representation = EventRepresentation.Typed,
+        dropped        = new AtomicLong(0L),
+      ),
       Right(()),
     )
     assertEquals(
-      h.logic.subscribe(id = "same", channel = duplicate, types = Set.empty, policy = OverflowPolicy.Fail),
+      h.logic.subscribe(
+        id             = "same",
+        channel        = duplicate,
+        types          = Set.empty,
+        policy         = OverflowPolicy.Fail,
+        representation = EventRepresentation.Typed,
+        dropped        = new AtomicLong(0L),
+      ),
       Left(ObsError.InternalError(message = "Duplicate subscription ID")),
     )
     h.logic.unsubscribe(id = "same", owner = duplicate)
@@ -95,14 +110,20 @@ class SessionLogicSuite extends FunSuite:
     assertEquals(original.receive().eventType, "Future")
     h.logic.unsubscribe(id = "same", owner = original)
     assertEquals(new ObsSubscription(channel = original, () => 0L).next(), Next.Ended)
-    assertEquals(h.logic.losses(id = "missing"), 0L)
 
   test("closed subscriber is removed without poisoning response handling"):
     val h = new Harness
     h.ready()
     val events = Channel.buffered[Event](1)
     assertEquals(
-      h.logic.subscribe(id = "s", channel = events, types = Set.empty, policy = OverflowPolicy.Fail),
+      h.logic.subscribe(
+        id             = "s",
+        channel        = events,
+        types          = Set.empty,
+        policy         = OverflowPolicy.Fail,
+        representation = EventRepresentation.Typed,
+        dropped        = new AtomicLong(0L),
+      ),
       Right(()),
     )
     events.done()
@@ -124,14 +145,15 @@ class SessionLogicSuite extends FunSuite:
     val h = new Harness
     h.ready()
     val events  = Channel.buffered[Event](1)
-    val dropped = new java.util.concurrent.atomic.AtomicLong(0L)
+    val dropped = new AtomicLong(0L)
     assertEquals(
       h.logic.subscribe(
-        id      = "s",
-        channel = events,
-        types   = Set.empty,
-        policy  = OverflowPolicy.DropNewest,
-        dropped = dropped,
+        id             = "s",
+        channel        = events,
+        types          = Set.empty,
+        policy         = OverflowPolicy.DropNewest,
+        representation = EventRepresentation.Typed,
+        dropped        = dropped,
       ),
       Right(()),
     )
@@ -142,11 +164,9 @@ class SessionLogicSuite extends FunSuite:
     )
     assertEquals(h.logic.incoming(message = frame), true)
     assertEquals(h.logic.incoming(message = frame), true)
-    assertEquals(h.logic.losses(id = "s"), 1L)
+    assertEquals(dropped.get(), 1L)
     h.logic.fail(error = ObsError.Transport(message = "lost"))
     assertEquals(dropped.get(), 1L)
-    assertEquals(h.logic.losses(id = "s"), 0L)
-    assertEquals(h.logic.losses(id = "missing"), 0L)
 
   test("a hello missing every required field fails the handshake"):
     val h = new Harness
@@ -389,7 +409,14 @@ class SessionLogicSuite extends FunSuite:
     h.ready()
     val events = Channel.buffered[Event](1)
     assertEquals(
-      h.logic.subscribe(id = "s", channel = events, types = Set.empty, policy = OverflowPolicy.Fail),
+      h.logic.subscribe(
+        id             = "s",
+        channel        = events,
+        types          = Set.empty,
+        policy         = OverflowPolicy.Fail,
+        representation = EventRepresentation.Typed,
+        dropped        = new AtomicLong(0L),
+      ),
       Right(()),
     )
     h.logic
@@ -466,28 +493,32 @@ class SessionLogicSuite extends FunSuite:
       assertEquals(h.logic.phase, ConnectionState.Failed)
 
   test("diagnostic registration preserves ownership and closed sessions reject observers"):
-    val h      = new Harness
-    val events = Channel.buffered[SessionDiagnostic](1)
-    val other  = Channel.buffered[SessionDiagnostic](1)
-    assertEquals(h.logic.subscribeDiagnostics(id = "observer", channel = events), Left(ObsError.Closed))
-    h.ready()
-    assertEquals(h.logic.subscribeDiagnostics(id = "observer", channel = events), Right(()))
+    val h       = new Harness
+    val events  = Channel.buffered[SessionDiagnostic](1)
+    val other   = Channel.buffered[SessionDiagnostic](1)
+    val dropped = new AtomicLong(0L)
     assertEquals(
-      h.logic.subscribeDiagnostics(id = "observer", channel = other),
+      h.logic.subscribeDiagnostics(id = "observer", channel = events, dropped = dropped),
+      Left(ObsError.Closed),
+    )
+    h.ready()
+    assertEquals(h.logic.subscribeDiagnostics(id = "observer", channel = events, dropped = dropped), Right(()))
+    assertEquals(
+      h.logic.subscribeDiagnostics(id = "observer", channel = other, dropped = new AtomicLong(0L)),
       Left(ObsError.InternalError(message = "Duplicate diagnostic subscription ID")),
     )
     h.logic.unsubscribeDiagnostics(id = "observer", owner                = other)
     h.logic.traffic(direction         = TrafficDirection.Sent, bytes     = 7)
     h.logic.traffic(direction         = TrafficDirection.Received, bytes = 9)
-    assertEquals(h.logic.diagnosticLosses(id = "observer"), 1L)
-    assertEquals(h.logic.diagnosticLosses(id = "absent"), 0L)
+    assertEquals(dropped.get(), 1L)
     assertEquals(h.logic.statistics.sentBytes, 7L)
     assertEquals(h.logic.statistics.receivedBytes, 9L)
     h.logic.requestFinished(requestType = "Echo", id = "id", elapsedNanos = 12L, outcome = DiagnosticOutcome.Failed)
     assertEquals(h.logic.statistics.failedRequests, 1L)
     assertEquals(h.logic.statistics.requestElapsedNanos, 12L)
+    // The request record also hit the full buffer; the owned counter survives unsubscription.
     h.logic.unsubscribeDiagnostics(id = "observer", owner = events)
-    assertEquals(h.logic.diagnosticLosses(id = "observer"), 0L)
+    assertEquals(dropped.get(), 2L)
     h.logic.close()
 
   test("a password over plaintext ws to a remote host greets every diagnostic subscriber with a warning"):
@@ -496,8 +527,8 @@ class SessionLogicSuite extends FunSuite:
     h.ready()
     val first  = Channel.buffered[SessionDiagnostic](1)
     val second = Channel.buffered[SessionDiagnostic](1)
-    assertEquals(h.logic.subscribeDiagnostics(id = "one", channel = first), Right(()))
-    assertEquals(h.logic.subscribeDiagnostics(id = "two", channel = second), Right(()))
+    assertEquals(h.logic.subscribeDiagnostics(id = "one", channel = first, dropped = new AtomicLong(0L)), Right(()))
+    assertEquals(h.logic.subscribeDiagnostics(id = "two", channel = second, dropped = new AtomicLong(0L)), Right(()))
     assertEquals(first.tryReceive(), Some(SessionDiagnostic.PlaintextCredentials))
     assertEquals(second.tryReceive(), Some(SessionDiagnostic.PlaintextCredentials))
 
@@ -506,38 +537,48 @@ class SessionLogicSuite extends FunSuite:
       val h = new Harness(config = ObsConfig(uri = uri), password = Some(syntheticPassword))
       h.ready()
       val channel = Channel.buffered[SessionDiagnostic](1)
-      assertEquals(h.logic.subscribeDiagnostics(id = "observer", channel = channel), Right(()))
+      assertEquals(
+        h.logic.subscribeDiagnostics(id = "observer", channel = channel, dropped = new AtomicLong(0L)),
+        Right(()),
+      )
       assertEquals(channel.tryReceive(), None, s"$uri must not warn")
 
   test("a password over encrypted wss to a remote host does not warn"):
     val h = new Harness(config = ObsConfig(uri = "wss://obs.internal.example:4455"), password = Some(syntheticPassword))
     h.ready()
     val channel = Channel.buffered[SessionDiagnostic](1)
-    assertEquals(h.logic.subscribeDiagnostics(id = "observer", channel = channel), Right(()))
+    assertEquals(
+      h.logic.subscribeDiagnostics(id = "observer", channel = channel, dropped = new AtomicLong(0L)),
+      Right(()),
+    )
     assertEquals(channel.tryReceive(), None)
 
   test("plaintext ws to a remote host without a password does not warn"):
     val h = new Harness(config = ObsConfig(uri = "ws://obs.internal.example:4455"))
     h.ready()
     val channel = Channel.buffered[SessionDiagnostic](1)
-    assertEquals(h.logic.subscribeDiagnostics(id = "observer", channel = channel), Right(()))
+    assertEquals(
+      h.logic.subscribeDiagnostics(id = "observer", channel = channel, dropped = new AtomicLong(0L)),
+      Right(()),
+    )
     assertEquals(channel.tryReceive(), None)
 
   test("normal close reports Closed and keeps terminal diagnostic loss counts"):
     val h = new Harness
     h.ready()
-    val events = Channel.buffered[SessionDiagnostic](1)
-    h.logic.subscribeDiagnostics(id = "observer", channel = events).rightValue
+    val events  = Channel.buffered[SessionDiagnostic](1)
+    val dropped = new AtomicLong(0L)
+    h.logic.subscribeDiagnostics(id = "observer", channel = events, dropped = dropped).rightValue
     h.logic.traffic(direction = TrafficDirection.Sent, bytes = 1)
     h.logic.close()
-    assertEquals(h.logic.diagnosticLosses(id = "observer"), 1L)
+    assertEquals(dropped.get(), 1L)
     h.logic.requestFinished(requestType = "Echo", id = "id", elapsedNanos = 1L, outcome = DiagnosticOutcome.Cancelled)
-    assertEquals(h.logic.diagnosticLosses(id = "observer"), 1L)
+    assertEquals(dropped.get(), 1L)
     assertEquals(events.receive(), SessionDiagnostic.Traffic(direction = TrafficDirection.Sent, bytes = 1))
     val closed = new Harness
     closed.ready()
     val channel = Channel.buffered[SessionDiagnostic](1)
-    closed.logic.subscribeDiagnostics(id = "observer", channel = channel).rightValue
+    closed.logic.subscribeDiagnostics(id = "observer", channel = channel, dropped = new AtomicLong(0L)).rightValue
     closed.logic.close()
     assertEquals(channel.receive(), SessionDiagnostic.StateChanged(state = ConnectionState.Closed))
 
@@ -560,13 +601,19 @@ class SessionLogicSuite extends FunSuite:
     for index <- 1 to 100 do
       val id      = s"losses-$index"
       val events  = Channel.buffered[Event](1)
-      val dropped = new java.util.concurrent.atomic.AtomicLong(0L)
+      val dropped = new AtomicLong(0L)
       h.logic
-        .subscribe(id = id, channel = events, types = Set.empty, policy = OverflowPolicy.DropNewest, dropped = dropped)
+        .subscribe(
+          id             = id,
+          channel        = events,
+          types          = Set.empty,
+          policy         = OverflowPolicy.DropNewest,
+          representation = EventRepresentation.Typed,
+          dropped        = dropped,
+        )
         .toOption
         .get
       assert(h.logic.incoming(message = frame))
       assert(h.logic.incoming(message = frame))
       h.logic.unsubscribe(id = id, owner = events)
       assertEquals(dropped.get(), 1L)
-      assertEquals(h.logic.losses(id = id), 0L)

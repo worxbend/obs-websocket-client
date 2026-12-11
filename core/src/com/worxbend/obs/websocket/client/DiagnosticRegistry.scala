@@ -18,9 +18,6 @@ final private[client] case class DiagnosticRegistry(entries: Map[String, Diagnos
   def removed(id: String, owner: Channel[SessionDiagnostic]): Option[DiagnosticRegistry] =
     entries.get(id).filter(_.channel eq owner).map(_ => copy(entries = entries - id))
 
-  /** Drops counted for `id` while it is registered; zero for an unknown id. */
-  def losses(id: String): Long = entries.get(id).fold(0L)(_.dropped.get())
-
   /** Full buffer drops newest and counts it; a closed channel counts nothing. */
   def publish(event: SessionDiagnostic): Unit =
     entries.valuesIterator.foreach: entry =>

@@ -813,6 +813,24 @@ class SessionSuite extends FunSuite:
     }
     assertEquals(result, Right(()))
 
+  test("empty batches return no results without sending a frame"):
+    val result = connected()(_ => ()) { (session, peer) =>
+      assertEquals(session.batch(requests = Vector.empty), Right(Vector.empty))
+      assertEquals(session.typedBatch(calls = EmptyTuple), Right(EmptyTuple))
+      assertEquals(peer.sent.tryReceive(), None)
+    }
+    assertEquals(result, Right(()))
+
+  test("fixedNonBlank treats a blank or whitespace-only password as no password"):
+    for value <- Vector(None, Some(""), Some(" \t\n")) do
+      assertEquals(PasswordProvider.fixedNonBlank(value = value).password(), Right(None))
+    assertEquals(PasswordProvider.fixedNonBlank(value = Some(" secret ")).password(), Right(Some(" secret ")))
+
+  test("event subscription masks combine with a bitwise union"):
+    val meters = EventSubscriptions.fromLong(value = 1L << 16).toOption.get
+    assertEquals((EventSubscriptions.normal | meters).value, EventSubscriptions.normal.value | (1L << 16))
+    assertEquals(EventSubscriptions.none | EventSubscriptions.none, EventSubscriptions.none)
+
   test("explicit WebSocket ports must be within the TCP range"):
     for port <- Vector(0, 65536) do
       assertEquals(

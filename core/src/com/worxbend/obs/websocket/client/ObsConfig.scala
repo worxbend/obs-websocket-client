@@ -24,10 +24,18 @@ object PasswordProvider:
   def fixed(value: Option[String]): PasswordProvider = new PasswordProvider:
     def password(): Either[ObsError, Option[String]] = Right(value)
 
-/** OBS's normal-volume event categories; meter subscriptions must be explicit. To compose a custom mask, combine the
-  * category bits exposed as `EventSubscription.*.value` and pass the result to [[EventSubscriptions.fromLong]].
+  /** As [[fixed]], but a blank or whitespace-only value means no password. */
+  def fixedNonBlank(value: Option[String]): PasswordProvider = fixed(value = value.filter(_.trim.nonEmpty))
+
+/** Nonnegative event-category bitmask sent in Identify and [[ObsSession.reidentify]]. Build one from
+  * [[EventSubscriptions.none]], [[EventSubscriptions.normal]] or [[EventSubscriptions.fromLong]] over the category bits
+  * exposed as `EventSubscription.*.value`, and combine masks with `|`. High-volume meter categories are not part of
+  * `normal`; subscribe to them explicitly.
   */
-final case class EventSubscriptions private (value: Long)
+final case class EventSubscriptions private (value: Long):
+  /** Union of both masks. OR of two nonnegative masks is nonnegative, so no validation is needed. */
+  def |(other: EventSubscriptions): EventSubscriptions = new EventSubscriptions(value = value | other.value)
+
 object EventSubscriptions:
   /** Subscribes to no events. */
   val none: EventSubscriptions = new EventSubscriptions(value = 0L)

@@ -61,6 +61,7 @@ object PekkoObsClient:
       val connection = useInScope(PekkoConnectionFactory.create(
         system            = system,
         connectionTimeout = config.connectionTimeout,
+        maxMessageBytes   = config.maxMessageBytes,
       ))(_.abort())
       runSession(
         backend         = connection.backend,
@@ -85,7 +86,9 @@ object PekkoObsClient:
     * write timeout/interruption and after the bounded Close attempt, including late acquisition and callback failure.
     * Repeated invocations must be harmless. Library does not wait for native stream termination on a caller backend:
     * `abortConnection` runs right after the Close frame is enqueued, so it must not discard queued outbound frames
-    * (or must delay until the stream completes). Errors follow the object contract above.
+    * (or must delay until the stream completes). The library cannot bound inbound buffering inside a caller backend:
+    * sttp aggregates each streamed message in full before `ObsConfig.maxMessageBytes` is checked. Errors follow the
+    * object contract above.
     */
   def withBackend[A](
     backend:         WebSocketStreamBackend[Future, PekkoStreams],
