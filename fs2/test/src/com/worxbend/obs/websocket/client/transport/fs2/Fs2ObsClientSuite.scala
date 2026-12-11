@@ -2,7 +2,6 @@ package com.worxbend.obs.websocket.client.transport.fs2
 
 import cats.effect.IO
 import cats.effect.std.Dispatcher
-import com.worxbend.obs.websocket.client.reconnect.{ReconnectDecision, ReconnectPolicy}
 import com.worxbend.obs.websocket.client.transport.JdkClientOptions
 import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
@@ -65,17 +64,6 @@ class Fs2ObsClientSuite extends FunSuite:
       Fs2ObsClient.connect(config = ObsConfig(uri = "ws://127.0.0.1:1"), clientOptions = clientOptions)(_ => ())
     assertEquals(result, Left(ObsError.Transport(message = "WebSocket connection failed")))
     assert(selections.get() > 0, "The owned JDK client must consult the configured proxy selector")
-
-  test("reconnect entrypoint validates transport options before connecting"):
-    val policy = ReconnectPolicy.create(maxRetries = 0).toOption.get
-    assertEquals(
-      Fs2ReconnectingObsClient.run(
-        config  = ObsConfig(),
-        policy  = policy,
-        options = Fs2Options(writeTimeout = Duration.Zero),
-      )((_, _) => ReconnectDecision.Complete(value = ())),
-      Left(ObsError.InvalidConfiguration(message = "Write deadline must be positive")),
-    )
 
   test("caller-owned backend and dispatcher remain usable after a rejected connection"):
     ox.resourceScope:

@@ -14,6 +14,7 @@ final case class ZioOptions(
   headers:         HandshakeHeaders = HandshakeHeaders.empty,
   readIdleTimeout: Option[FiniteDuration] = None,
 ):
+  /** Returns `Right(this)`, or `InvalidConfiguration` when a configured deadline is not positive. */
   def validate: Either[ObsError, ZioOptions] =
     TransportDeadlines.validate(write = writeTimeout, readIdle = readIdleTimeout).map(_ => this)
 

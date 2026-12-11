@@ -22,6 +22,17 @@ class WorkflowSuite extends FunSuite:
       Vector[Byte](1),
     )
 
+  test("screenshot byte array accessor returns a defensive copy and decodes compare by value"):
+    val screenshot = Screenshot.decode(dataUri = threeByteScreenshot).toOption.get
+    val copy       = screenshot.toByteArray
+    assertEquals(screenshot.bytes, copy.toVector)
+    copy(0) = 9
+    assertEquals(screenshot.toByteArray.toVector, Vector[Byte](1, 2, 3))
+    val again = Screenshot.decode(dataUri = threeByteScreenshot).toOption.get
+    assertEquals(screenshot, again)
+    assertEquals(screenshot.hashCode, again.hashCode)
+    assertEquals(screenshot.toString, "Screenshot(image/png, 3 bytes)")
+
   test("screenshot decoding rejects malformed headers without echoing data"):
     Vector("secret", ("x" * 129) + ",secret", "data:text/plain;base64,c2VjcmV0", "data:image/png,c2VjcmV0").foreach:
       value =>

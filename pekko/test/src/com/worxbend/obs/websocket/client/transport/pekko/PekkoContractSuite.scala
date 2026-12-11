@@ -36,5 +36,9 @@ class PekkoContractSuite extends BackendContractSuite:
     use: (ConnectionGeneration, ObsSession) => ReconnectDecision[A]
   ): Either[ObsError, A] =
     PekkoReconnectingObsClient.run(config = config, policy = policy)(use = use)
+  override protected def reconnectWithOptions[A](config: ObsConfig, policy: ReconnectPolicy, options: Options)(
+    use: (ConnectionGeneration, ObsSession) => ReconnectDecision[A]
+  ): Either[ObsError, A] =
+    PekkoReconnectingObsClient.run(config = config, policy = policy, options = options)(use = use)
   override protected def expectedCleanCloseCode: Option[Int] =
     Some(1000) // pekko-http completes the flow; sttp synthesizes 1000

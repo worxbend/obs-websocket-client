@@ -43,11 +43,11 @@ object Fs2ObsClient:
             val client = useInScope(clientOptions.build(connectionTimeout = valid.connectionTimeout))(_.shutdownNow())
             val ownedDispatcher = allocateDispatcher()
             connectValidated(
-              backend = HttpClientFs2Backend.usingClient[IO](client = client, dispatcher = ownedDispatcher),
-              config  = valid,
-              uri     = uri,
-              () => client.shutdownNow(),
-              options = validOptions,
+              backend         = HttpClientFs2Backend.usingClient[IO](client = client, dispatcher = ownedDispatcher),
+              config          = valid,
+              uri             = uri,
+              abortConnection = () => client.shutdownNow(),
+              options         = validOptions,
             )(
               use = use
             )
@@ -78,11 +78,11 @@ object Fs2ObsClient:
       transportOptions <- options.validate
       uri              <- websocketUri(config = valid)
       result           <- connectValidated(
-                  backend = backend,
-                  config  = valid,
-                  uri     = uri,
-                  abortConnection,
-                  options = transportOptions,
+                  backend         = backend,
+                  config          = valid,
+                  uri             = uri,
+                  abortConnection = abortConnection,
+                  options         = transportOptions,
                 )(
                   use = use
                 )

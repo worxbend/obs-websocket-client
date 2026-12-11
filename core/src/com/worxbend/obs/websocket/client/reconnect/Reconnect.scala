@@ -21,7 +21,8 @@ object Reconnect:
     *   - `InvalidConfiguration` when `timing` yields an invalid jitter sample;
     *   - `InternalError` when `onNotice` throws a non-fatal exception.
     *
-    * Exceptions thrown by `use` propagate unchanged.
+    * Exceptions thrown by `use` or by the `timing` callbacks propagate unchanged; only `onNotice` failures are converted
+    * to `InternalError`.
     */
   def run[A](
     connector: ReconnectConnector,

@@ -14,6 +14,11 @@ object Protocol:
       data     <- envelope.obj(name = "d")
     yield WireMessage(op = op, data = data)
 
+  /** Renders `message` as an obs-websocket JSON frame.
+    *
+    * Throws `com.github.plokhotnyuk.jsoniter_scala.core.JsonWriterException` when a string value or key contains an
+    * unpaired UTF-16 surrogate; callers should treat this as an invalid request, not a transport defect.
+    */
   def encode(message: WireMessage): String = JsonValue.render(
     value = JsonObject(
       fields = Map(

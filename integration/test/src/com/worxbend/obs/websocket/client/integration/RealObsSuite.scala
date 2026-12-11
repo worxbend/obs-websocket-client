@@ -22,6 +22,9 @@ class RealObsSuite extends FunSuite:
   private def requireDisposable(): Unit =
     assume(sys.env.get("OBS_INTEGRATION_DISPOSABLE").contains("true"), disposableObsRequired)
 
+  extension [A](result: Either[ObsError, A])
+    private def orFail(step: String): A = result.fold(error => fail(s"$step failed: $error"), identity)
+
   private def disposableConfig(): ObsConfig =
     val url      = sys.env.get("OBS_WS_URL").filter(_.nonEmpty).getOrElse(fail("Explicit OBS_WS_URL is required"))
     val password =
@@ -46,9 +49,17 @@ class RealObsSuite extends FunSuite:
       for
         version <- session.request(request = GetVersion())
         scenes  <- session.request(request = GetSceneList())
-      yield (version.obsVersion, version.obsWebSocketVersion, scenes.scenes.size)
-    val actual = result.flatten.fold(error => fail(s"OBS verification failed: $error"), identity)
-    println(s"Verified read-only OBS ${actual._1}, WebSocket ${actual._2}, ${actual._3} scenes")
+      yield (version, scenes)
+    val (version, scenes) = result.flatten.orFail(step = "OBS verification")
+    assertEquals(version.rpcVersion, BigDecimal(1))
+    assert(
+      version.obsWebSocketVersion.startsWith("5."),
+      s"Expected obs-websocket 5.x, received ${version.obsWebSocketVersion}",
+    )
+    assert(scenes.scenes.nonEmpty, "Expected at least one scene")
+    println(
+      s"Verified read-only OBS ${version.obsVersion}, WebSocket ${version.obsWebSocketVersion}, ${scenes.scenes.size} scenes"
+    )
 
   test("disposable real OBS acknowledges subscription updates without disconnecting"):
     requireDisposable()
@@ -64,7 +75,7 @@ class RealObsSuite extends FunSuite:
         secondBacklog <- session.pendingReidentifyAcks
       yield (firstBacklog, secondBacklog, version.obsWebSocketVersion)
     val (firstBacklog, secondBacklog, _) =
-      result.flatten.fold(error => fail(s"Reidentify verification failed: $error"), identity)
+      result.flatten.orFail(step = "Reidentify verification")
     assertEquals(firstBacklog, 0, "Server never acknowledged the first Reidentify")
     assertEquals(secondBacklog, 0, "Server never acknowledged the second Reidentify")
     println("Verified Reidentify acknowledgements preserve the live OBS session")
@@ -78,9 +89,9 @@ class RealObsSuite extends FunSuite:
     val config = disposableConfig()
     val result = SttpObsClient.connect(config = config): session =>
       val before =
-        session.request(request = GetSceneList()).fold(error => fail(s"Scene discovery failed: $error"), identity)
+        session.request(request = GetSceneList()).orFail(step = "Scene discovery")
       val inputs =
-        session.request(request = GetInputList()).fold(error => fail(s"Input discovery failed: $error"), identity)
+        session.request(request = GetInputList()).orFail(step = "Input discovery")
       assertEquals(before.scenes.size, 1, "Mutating test requires exactly one disposable default scene")
       assert(inputs.inputs.isEmpty, "Mutating test requires a source-free disposable collection")
       val original  = before.currentProgramSceneName.getOrElse(fail("Expected a current program scene"))
@@ -88,7 +99,7 @@ class RealObsSuite extends FunSuite:
       assertNotEquals(original, temporary)
       val _ = session
         .request(request = CreateScene(sceneName = temporary))
-        .fold(error => fail(s"Scene creation failed: $error"), identity)
+        .orFail(step = "Scene creation")
       // Using.resource always runs this cleanup; when the scene checks already failed, a cleanup failure is attached
       // as suppressed instead of masking the primary failure.
       given Using.Releasable[String] = scene =>
@@ -98,7 +109,9 @@ class RealObsSuite extends FunSuite:
         assert(removed.isRight, s"Disposable scene removal failed: $removed")
       Using.resource(temporary): _ =>
         val observed = session.withEvents(eventTypes = Set("CurrentProgramSceneChanged")): events =>
-          assert(session.request(request = SetCurrentProgramScene(sceneName = Field.Value(value = temporary))).isRight)
+          val _ = session
+            .request(request = SetCurrentProgramScene(sceneName = Field.Value(value = temporary)))
+            .orFail(step = "Scene switch")
           val event = timeoutOption(config.requestTimeout)(events.next())
             .getOrElse(fail("Scene event deadline exceeded")) match
             case Next.Item(event)   => event
@@ -111,13 +124,13 @@ class RealObsSuite extends FunSuite:
           val switched =
             session
               .request(request = GetSceneList())
-              .fold(error => fail(s"Scene verification failed: $error"), identity)
+              .orFail(step = "Scene verification")
           assertEquals(switched.currentProgramSceneName, Some(temporary))
         assertEquals(observed, Right(()))
       val remaining =
         session
           .request(request = GetSceneList())
-          .fold(error => fail(s"Scene cleanup verification failed: $error"), identity)
+          .orFail(step = "Scene cleanup verification")
       assertEquals(remaining.scenes.size, 1)
       println("Verified disposable scene creation, switching, event delivery, restoration and removal")
     assertEquals(result, Right(()))

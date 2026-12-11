@@ -44,7 +44,7 @@ class RequestBoundarySuite extends FunSuite:
       identified.receive().discard
     def respond(message: WireMessage, code: Int = 100): Unit =
       val name     = message.data.string(name = "requestType").getOrElse("GetVersion")
-      val id       = message.data.string(name = "requestId").toOption.get
+      val id       = message.data.string(name = "requestId").rightValue
       val response = obj(
         "requestType"   -> str(name),
         "requestStatus" -> obj("result" -> JsonValue.Bool(code == 100), "code" -> num(code)),

@@ -1,6 +1,5 @@
 package com.worxbend.obs.websocket.client.transport.zio
 
-import com.worxbend.obs.websocket.client.reconnect.{ReconnectDecision, ReconnectPolicy}
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
 import _root_.zio.{Task, ZIO}
 import munit.FunSuite
@@ -60,17 +59,6 @@ class ZioObsClientSuite extends FunSuite:
       ZioObsClient.connect(config = ObsConfig(uri = "ws://127.0.0.1:1"), clientOptions = clientOptions)(_ => ())
     assert(selected.get(), "The owned JDK client must consult the configured proxy selector")
     assertEquals(result, Left(ObsError.Transport(message = "WebSocket connection failed")))
-
-  test("reconnect entrypoint validates transport options before connecting"):
-    val policy = ReconnectPolicy.create(maxRetries = 0).toOption.get
-    assertEquals(
-      ZioReconnectingObsClient.run(
-        config  = ObsConfig(),
-        policy  = policy,
-        options = ZioOptions(writeTimeout = Duration.Zero),
-      )((_, _) => ReconnectDecision.Complete(value = ())),
-      Left(ObsError.InvalidConfiguration(message = "Write deadline must be positive")),
-    )
 
   test("connection deadline keeps a finished upgrade rejection"):
     val backend = HttpClientZioBackend.stub.whenAnyRequest

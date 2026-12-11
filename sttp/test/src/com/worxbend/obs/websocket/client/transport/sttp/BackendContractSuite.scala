@@ -37,7 +37,12 @@ abstract class BackendContractSuite extends FunSuite:
     use: (ConnectionGeneration, ObsSession) => ReconnectDecision[A]
   ): Either[ObsError, A]
 
-  /** okkhttp maps handshake rejections differently; every other adapter shares the default. */
+  /** The reconnect form with explicit transport options, exercising option validation before any connection. */
+  protected def reconnectWithOptions[A](config: ObsConfig, policy: ReconnectPolicy, options: Options)(
+    use: (ConnectionGeneration, ObsSession) => ReconnectDecision[A]
+  ): Either[ObsError, A]
+
+  /** OkHttp maps handshake rejections differently; every other adapter shares the default. */
   protected def upgradeRejectionMessage: String = "WebSocket upgrade rejected"
 
   /** A shielded upgrade may finish as a transport failure after the deadline wins the race. */
@@ -178,10 +183,14 @@ abstract class BackendContractSuite extends FunSuite:
       assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
       connect(config = ObsConfig(uri = uri), options = defaultOptions)(_ => ())
-    assert(result.left.exists(_.isInstanceOf[ObsError.Authentication]))
+    assertEquals(result, Left(ObsError.Authentication(message = "Server requires a password")))
 
   test(s"$backendName: invalid configuration is rejected before any backend resources are built"):
-    assert(connect(config = ObsConfig(uri = "https://localhost"), options = defaultOptions)(_ => ()).isLeft)
+    val config = ObsConfig(uri = "https://localhost")
+    assertEquals(
+      connect(config = config, options = defaultOptions)(_ => ()),
+      Left(config.validate.swap.toOption.get),
+    )
 
   test(s"$backendName: invalid transport options are rejected before any backend resources are built"):
     assertEquals(
@@ -203,7 +212,18 @@ abstract class BackendContractSuite extends FunSuite:
       config  = ObsConfig(uri = "ws://127.0.0.1:1", connectionTimeout = 1.nanosecond),
       options = defaultOptions,
     )(_ => ())
-    assert(result.isLeft)
+    result match
+      case Left(ObsError.Timeout("connection")) | Left(ObsError.Transport("WebSocket connection failed", _)) => ()
+      case other => fail(s"expected a connection timeout or connection failure, got $other")
+
+  test(s"$backendName: reconnect entrypoint validates transport options before connecting"):
+    val policy = ReconnectPolicy.create(maxRetries = 0).toOption.get
+    assertEquals(
+      reconnectWithOptions(config = ObsConfig(), policy = policy, options = invalidWriteOptions)((_, _) =>
+        ReconnectDecision.Complete(value = ())
+      ),
+      Left(ObsError.InvalidConfiguration(message = "Write deadline must be positive")),
+    )
 
   test(s"$backendName: opt-in reconnect entrypoint owns a real connection with defaults"):
     def serve(socket: java.net.Socket): Unit =

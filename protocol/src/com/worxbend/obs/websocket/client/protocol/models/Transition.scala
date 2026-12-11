@@ -10,7 +10,10 @@ final class Transition private (
   val transitionConfigurable: Boolean,
   val transitionFixed:        Boolean,
   val transitionUuid:         Field[String],
-) extends ObjectModel
+) extends ObjectModel:
+  override def equals(other: Any): Boolean = ObjectModel.sameRaw(self = this, other = other)
+  override def hashCode: Int               = raw.hashCode
+  override def toString: String            = s"Transition($raw)"
 
 object Transition:
   /** Codec over a JSON object; a non-object value or a failing field yields Left at the caller's path. Encoding

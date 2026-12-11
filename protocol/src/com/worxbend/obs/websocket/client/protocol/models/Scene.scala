@@ -8,7 +8,10 @@ final class Scene private (
   val sceneName:  String,
   val sceneIndex: BigDecimal,
   val sceneUuid:  Field[String],
-) extends ObjectModel
+) extends ObjectModel:
+  override def equals(other: Any): Boolean = ObjectModel.sameRaw(self = this, other = other)
+  override def hashCode: Int               = raw.hashCode
+  override def toString: String            = s"Scene($raw)"
 
 object Scene:
   /** Codec over a JSON object; a non-object value or a failing field yields Left at the caller's path. Encoding

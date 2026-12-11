@@ -16,11 +16,11 @@ object Main extends OxApp:
 
   /** An optional first argument names a HOCON configuration file; the standard source applies otherwise. */
   def run(args: Vector[String])(using Ox): ExitCode =
-    serve(config = Configuration.read(source = configSource(args = args.toArray)))
+    serve(config = Configuration.read(source = configSource(args = args)))
     ExitCode.Success
 
-  private[server] def configSource(args: Array[String]): ConfigSource =
-    if args.isEmpty then ConfigSource.default else ConfigSource.file(Paths.get(args(0)))
+  private[server] def configSource(args: Seq[String]): ConfigSource =
+    args.headOption.fold(ConfigSource.default)(path => ConfigSource.file(Paths.get(path)))
 
   private[server] def serve(config: Configuration)(using Ox): Unit =
     val service = ObsReadService.live(config = config.obs.clientConfig)

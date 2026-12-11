@@ -11,7 +11,8 @@ import scala.util.control.NonFatal
 import java.util.concurrent.atomic.AtomicLong
 
 /** A bounded stream of latest-value windows. Intermediate windows may be replaced if the consumer is slow. A defect
-  * thrown by the key function terminates the stream with `Next.Failed(ObsError.InternalError)` carrying the cause.
+  * thrown by the key function terminates the stream with `Next.Failed(ObsError.InternalError)` naming the exception's
+  * class; its message is never included.
   */
 final class SampledSubscription[K] private[client] (
   channel: Channel[EventWindow[K]],

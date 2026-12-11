@@ -61,6 +61,14 @@ class ObjectModelSuite extends FunSuite:
           val wrong = JsonValue.Arr(value = Vector(JsonValue.Str(value = "wrong")))
           assert(codec.decode(value = valid.copy(fields = valid.fields.updated(key, wrong)), path = "payload").isLeft)
 
+  test("every view has value equality and hashing based on raw"):
+    codecs.foreach: (name, codec) =>
+      val valid  = fixtures.obj(name = name).toOption.get.obj(name = "valid").toOption.get
+      val first  = codec.decode(value = valid, path = "payload").toOption.get
+      val second = codec.decode(value = valid, path = "payload").toOption.get
+      assertEquals(first, second, name)
+      assertEquals(first.hashCode, second.hashCode, name)
+
   test("nested scene-item transform errors include the owning array index and field path"):
     val item      = fixtures.obj(name = "SceneItem").toOption.get.obj(name = "valid").toOption.get
     val malformed = item.copy(fields = item.fields.updated("sceneItemTransform", JsonObject.empty))

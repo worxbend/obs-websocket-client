@@ -78,13 +78,24 @@ class ReconnectSuite extends FunSuite:
           ObsClient.withTransport(transport = peer, config = config)(use = use)
 
   test("reconnect policy validates every bound and caps exponential jitter"):
-    assert(ReconnectPolicy.create(maxRetries = -1).isLeft)
-    assert(ReconnectPolicy.create(initialDelay = Duration.Zero).isLeft)
-    assert(ReconnectPolicy.create(initialDelay = 2.seconds, maxDelay = 1.second).isLeft)
-    assert(ReconnectPolicy.create(resetAfter = (-1L).nanos).isLeft)
+    def invalid(message: String): Either[ObsError, Nothing] = Left(ObsError.InvalidConfiguration(message = message))
+    val badDelays = invalid(message = "Reconnect delays must be positive and maximum must cover initial delay")
+    assertEquals(
+      ReconnectPolicy.create(maxRetries = -1),
+      invalid(message                   = "Reconnect retry count must be nonnegative"),
+    )
+    assertEquals(ReconnectPolicy.create(initialDelay = Duration.Zero), badDelays)
+    assertEquals(ReconnectPolicy.create(initialDelay = 2.seconds, maxDelay = 1.second), badDelays)
+    assertEquals(
+      ReconnectPolicy.create(resetAfter = (-1L).nanos),
+      invalid(message                   = "Reconnect stability duration must be nonnegative"),
+    )
     assertEquals(ReconnectPolicy.create(resetAfter = Duration.Zero).toOption.get.resetAfter, Duration.Zero)
     List(Double.NaN, Double.PositiveInfinity, -0.1, 1.1).foreach: fraction =>
-      assert(ReconnectPolicy.create(jitterFraction = fraction).isLeft)
+      assertEquals(
+        ReconnectPolicy.create(jitterFraction = fraction),
+        invalid(message                       = "Reconnect jitter fraction must be finite and between zero and one"),
+      )
     val defaults = ReconnectPolicy.create().toOption.get
     assertEquals(defaults.maxRetries, 5)
     assertEquals(defaults.initialDelay, 250.millis)
@@ -111,7 +122,11 @@ class ReconnectSuite extends FunSuite:
       .get
     assertEquals(fullJitter.delay(retry = 0, sample = 0.0), Right(Duration.Zero))
     assertEquals(fullJitter.delay(retry = 0, sample = 1.0), Right(2.millis))
-    List(Double.NaN, -0.1, 1.1).foreach(sample => assert(policy.delay(retry = 0, sample = sample).isLeft))
+    List(Double.NaN, -0.1, 1.1).foreach: sample =>
+      assertEquals(
+        policy.delay(retry = 0, sample = sample),
+        invalid(message    = "Reconnect jitter sample must be finite and between zero and one"),
+      )
 
   test("transient opening failures retry with bounded delays before first connected notice"):
     val connector = new Connector(failures = List(transient, ObsError.Timeout(operation = "connection")))
@@ -484,18 +499,17 @@ class ReconnectSuite extends FunSuite:
 
   test("invalid initial configuration never starts a connector"):
     val connector = new Connector
-    assert(
-      Reconnect
-        .run(
-          connector = connector,
-          config    = ObsConfig(maxInFlight = 0),
-          policy    = policy,
-          timing    = immediate,
-          _ => (),
-        ): (_, _) =>
-          ReconnectDecision.Complete(value = ())
-        .isLeft
-    )
+    val config    = ObsConfig(maxInFlight = 0)
+    val result    = Reconnect.run(
+      connector = connector,
+      config    = config,
+      policy    = policy,
+      timing    = immediate,
+      _ => (),
+    ): (_, _) =>
+      ReconnectDecision.Complete(value = ())
+    // Widened so a Right from either side cannot compare equal to the expected validation failure.
+    assertEquals[Either[ObsError, Any], Either[ObsError, Any]](result, config.validate)
     assertEquals(connector.calls, 0)
 
   test("live timing supplies valid randomness and interruptible sleep"):

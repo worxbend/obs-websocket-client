@@ -379,7 +379,7 @@ class SessionLogicSuite extends FunSuite:
     assertEquals(ready.logic.phase, ConnectionState.Failed)
 
   test("drop-oldest counts actual loss when consumer or shutdown wins the replacement race"):
-    val event = Event.decode(eventType = "Future", data = empty).toOption.get
+    val event = Event.decode(eventType = "Future", data = empty).rightValue
     assertEquals(SubscriptionDelivery.replaceOldest(() => Some(event), () => true), 1L)
     assertEquals(SubscriptionDelivery.replaceOldest(() => None, () => true), 0L)
     assertEquals(SubscriptionDelivery.replaceOldest(() => Some(event), () => false), 2L)
@@ -521,7 +521,7 @@ class SessionLogicSuite extends FunSuite:
     val h = new Harness
     h.ready()
     val events = Channel.buffered[SessionDiagnostic](1)
-    h.logic.subscribeDiagnostics(id = "observer", channel = events).toOption.get
+    h.logic.subscribeDiagnostics(id = "observer", channel = events).rightValue
     h.logic.traffic(direction = TrafficDirection.Sent, bytes = 1)
     h.logic.close()
     assertEquals(h.logic.diagnosticLosses(id = "observer"), 1L)
@@ -531,7 +531,7 @@ class SessionLogicSuite extends FunSuite:
     val closed = new Harness
     closed.ready()
     val channel = Channel.buffered[SessionDiagnostic](1)
-    closed.logic.subscribeDiagnostics(id = "observer", channel = channel).toOption.get
+    closed.logic.subscribeDiagnostics(id = "observer", channel = channel).rightValue
     closed.logic.close()
     assertEquals(channel.receive(), SessionDiagnostic.StateChanged(state = ConnectionState.Closed))
 

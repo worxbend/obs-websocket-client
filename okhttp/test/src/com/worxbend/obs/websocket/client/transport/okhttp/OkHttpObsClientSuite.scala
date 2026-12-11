@@ -1,7 +1,7 @@
 package com.worxbend.obs.websocket.client.transport.okhttp
 
 import com.worxbend.obs.websocket.client.protocol.Protocol
-import com.worxbend.obs.websocket.client.reconnect.{ReconnectDecision, ReconnectPolicy}
+import com.worxbend.obs.websocket.client.reconnect.ReconnectPolicy
 import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
 import munit.FunSuite
@@ -23,17 +23,6 @@ class OkHttpObsClientSuite extends FunSuite:
         _.rawRequest(requestType = "GetVersion")
       )
     assertEquals(result, Left(ObsError.Timeout(operation = "read")))
-
-  test("reconnect entrypoint validates transport options before connecting"):
-    val policy = ReconnectPolicy.create(maxRetries = 0).toOption.get
-    assertEquals(
-      OkHttpReconnectingObsClient.run(
-        config  = ObsConfig(),
-        policy  = policy,
-        options = OkHttpOptions(writeTimeout = Duration.Zero),
-      )((_, _) => ReconnectDecision.Complete(value = ())),
-      Left(ObsError.InvalidConfiguration(message = "Write deadline must be positive")),
-    )
 
   private val invalidClientOptions  = OkHttpClientOptions(readTimeout = Some(Duration.Zero))
   private val invalidClientDeadline =

@@ -130,6 +130,10 @@ object JsonValue:
           .getOrElse("Malformed JSON"),
       )
 
+  /** Renders `value` as compact JSON. Throws `com.github.plokhotnyuk.jsoniter_scala.core.JsonWriterException` when a
+    * string value or key contains an unpaired UTF-16 surrogate; callers should treat this as an invalid request, not a
+    * transport defect.
+    */
   def render(value: JsonValue): String = writeToString(value)
 
 /** The `parent` path tracks nesting for errors only and is excluded from equality. Single-list apply/copy remain

@@ -1,7 +1,7 @@
 package com.worxbend.obs.websocket.client.protocol
 
 import munit.FunSuite
-import com.github.plokhotnyuk.jsoniter_scala.core.ReaderConfig
+import com.github.plokhotnyuk.jsoniter_scala.core.{JsonWriterException, ReaderConfig}
 import com.worxbend.obs.websocket.client.protocol.requests.*
 import scala.language.implicitConversions
 
@@ -13,6 +13,13 @@ class ProtocolSuite extends FunSuite:
       """{"op":6,"d":{"requestId":"α","nested":{"fraction":0.123456789012345678901234567890,"huge":9223372036854775808},"list":[true,false,null,"x"]}}"""
     val decoded = Protocol.decode(text = text).toOption.get
     assertEquals(Protocol.decode(text = Protocol.encode(message = decoded)), Right(decoded))
+
+  test("encode throws JsonWriterException on an unpaired UTF-16 surrogate"):
+    val _ = intercept[JsonWriterException](
+      Protocol.encode(message =
+        WireMessage(op = 6, data = JsonObject(fields = Map("x" -> JsonValue.Str(value = "\uD800"))))
+      )
+    )
 
   test("malformed JSON never leaks its content"):
     List("secret", "{\"password\":\"secret\"", "[1,}").foreach: input =>

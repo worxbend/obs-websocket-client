@@ -24,7 +24,7 @@ class ObservationSuite extends FunSuite:
     val channel    = Channel.buffered[SessionDiagnostic](1)
     val diagnostic = SessionDiagnostic.StateChanged(state = ConnectionState.Ready)
     val dropped    = new java.util.concurrent.atomic.AtomicLong(0L)
-    val registry   = DiagnosticRegistry(entries = Map("id" -> (channel -> dropped)))
+    val registry   = DiagnosticRegistry(entries = Map("id" -> DiagnosticEntry(channel = channel, dropped = dropped)))
     registry.publish(event = diagnostic)
     registry.publish(event = diagnostic)
     assertEquals(dropped.get(), 1L)
@@ -100,10 +100,15 @@ class ObservationSuite extends FunSuite:
     )
 
   test("latest-value sampling rejects invalid bounds and preserves source errors"):
-    val source       = Channel.buffered[Event](2)
-    val subscription = new ObsSubscription(channel = source, () => 0L)
-    assert(subscription.withLatestBy(interval = Duration.Zero, maxKeys = 1)(key = _.eventType)(_ => ()).isLeft)
-    assert(subscription.withLatestBy(interval = 1.second, maxKeys = 0)(key = _.eventType)(_ => ()).isLeft)
+    val source        = Channel.buffered[Event](2)
+    val subscription  = new ObsSubscription(channel = source, () => 0L)
+    val invalidBounds =
+      Left(ObsError.InvalidConfiguration(message = "Sampling interval and key limit must be positive"))
+    assertEquals(
+      subscription.withLatestBy(interval = Duration.Zero, maxKeys = 1)(key = _.eventType)(_ => ()),
+      invalidBounds,
+    )
+    assertEquals(subscription.withLatestBy(interval = 1.second, maxKeys = 0)(key = _.eventType)(_ => ()), invalidBounds)
     source.error(new SessionTerminated(error = ObsError.Overflow(resource = "source")))
     assertEquals(
       subscription.withLatestBy(interval = 1.second, maxKeys = 2)(key = _.eventType)(use = _.next()),

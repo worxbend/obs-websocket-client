@@ -2,7 +2,7 @@ package com.worxbend.obs.websocket.client
 
 import com.worxbend.obs.websocket.client.protocol.*
 import com.worxbend.obs.websocket.client.SessionWire.malformed
-import ox.channels.Channel
+import ox.channels.{Channel, ChannelClosed}
 import ox.discard
 import java.util.concurrent.atomic.AtomicLong
 
@@ -124,13 +124,10 @@ final private[client] class SessionLogic(
     dropped: AtomicLong = new AtomicLong(0L),
   ): Either[ObsError, Unit] =
     if state.phase != ConnectionState.Ready then Left(state.failure.getOrElse(ObsError.Closed))
-    else if state.diagnostics.entries.contains(id) then
+    else if state.diagnostics.contains(id = id) then
       Left(ObsError.InternalError(message = "Duplicate diagnostic subscription ID"))
     else
-      state =
-        state.copy(diagnostics =
-          state.diagnostics.copy(entries = state.diagnostics.entries.updated(id, channel -> dropped))
-        )
+      state = state.copy(diagnostics = state.diagnostics.added(id = id, channel = channel, dropped = dropped))
       greetPlaintextCredentials(channel = channel)
       Right(())
 
@@ -142,18 +139,18 @@ final private[client] class SessionLogic(
     if config.plaintextCredentialsExposed(password = authenticationPassword) then
       channel.trySendOrClosed(SessionDiagnostic.PlaintextCredentials).discard
 
-  def diagnosticLosses(id: String): Long = state.diagnostics.entries.get(id).map(_._2.get).getOrElse(0L)
+  def diagnosticLosses(id: String): Long = state.diagnostics.losses(id = id)
 
   def unsubscribeDiagnostics(id: String, owner: Channel[SessionDiagnostic]): Unit =
-    if state.diagnostics.entries.get(id).exists(_._1 eq owner) then
+    state.diagnostics.removed(id = id, owner = owner).foreach: next =>
       owner.doneOrClosed().discard
-      state = state.copy(diagnostics = state.diagnostics.copy(entries = state.diagnostics.entries - id))
+      state = state.copy(diagnostics = next)
 
   private def queue(message: WireMessage): Either[ObsError, Unit] =
     outgoing.trySendOrClosed(message) match
-      case true  => Right(())
-      case false => Left(ObsError.Overflow(resource = "outgoing queue"))
-      case _     => Left(state.failure.getOrElse(ObsError.Closed))
+      case true             => Right(())
+      case false            => Left(ObsError.Overflow(resource = "outgoing queue"))
+      case _: ChannelClosed => Left(state.failure.getOrElse(ObsError.Closed))
 
   def register(
     id:          String,
@@ -345,7 +342,7 @@ final private[client] class SessionLogic(
                   () => subscriber.channel.trySendOrClosed(delivered),
                 )
                 subscriber.dropped.addAndGet(dropped).discard
-          case _ => state = state.copy(subscribers = state.subscribers - id)
+          case _: ChannelClosed => state = state.copy(subscribers = state.subscribers - id)
 
 private[client] object SessionLogic:
   /** Reidentify acknowledgements are uncorrelated server messages, so their backlog is bounded by a dedicated constant

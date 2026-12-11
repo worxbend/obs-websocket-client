@@ -348,7 +348,7 @@ flowchart TB
         AppCode["Application code"]
         Adapter["Adapter artifact<br/>sttp (default) | okhttp | zio | fs2 | pekko"]
         Core["core<br/>Ox session engine, reconnect, ObsTransport SPI"]
-        Protocol["protocol<br/>generated models, codecs, auth"]
+        Protocol["protocol<br/>generated request/event bindings, hand-maintained typed views, codecs, auth"]
         AppCode --> Adapter --> Core --> Protocol
         AppCode -.->|"typed requests/events"| Protocol
     end

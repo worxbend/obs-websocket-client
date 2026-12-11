@@ -17,15 +17,15 @@ private[client] object SessionHandshake:
       version <- hello.string(name = "obsWebSocketVersion").left.map(malformed)
       _       <- if rpc >= 1 then Right(()) else Left(ObsError.IncompatibleProtocol(version = rpc))
       auth    <- hello.fields.get("authentication") match
-                case None                   => Right(Map.empty[String, JsonValue])
-                case Some(auth: JsonObject) =>
+                case None                            => Right(Map.empty[String, JsonValue])
+                case Some(challengeSpec: JsonObject) =>
                   for
-                    salt      <- auth.string(name = "salt").left.map(malformed)
-                    challenge <- auth.string(name = "challenge").left.map(malformed)
-                    password  <- password.toRight(ObsError.Authentication(message = "Server requires a password"))
+                    salt      <- challengeSpec.string(name = "salt").left.map(malformed)
+                    challenge <- challengeSpec.string(name = "challenge").left.map(malformed)
+                    secret    <- password.toRight(ObsError.Authentication(message = "Server requires a password"))
                   yield Map(
                     "authentication" -> JsonValue.Str(value =
-                      authenticationResponse(password = password, salt = salt, challenge = challenge)
+                      authenticationResponse(password = secret, salt = salt, challenge = challenge)
                     )
                   )
                 case _ =>

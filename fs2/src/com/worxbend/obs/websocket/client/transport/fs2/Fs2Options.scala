@@ -14,6 +14,7 @@ final case class Fs2Options(
   headers:         HandshakeHeaders = HandshakeHeaders.empty,
   readIdleTimeout: Option[FiniteDuration] = None,
 ):
+  /** Returns `Right(this)`, or `InvalidConfiguration` when a configured deadline is not positive. */
   def validate: Either[ObsError, Fs2Options] =
     TransportDeadlines.validate(write = writeTimeout, readIdle = readIdleTimeout).map(_ => this)
 

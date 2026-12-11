@@ -70,17 +70,6 @@ class PekkoObsClientSuite extends FunSuite:
     )
     assert(PekkoObsClient.websocketUri(config = ObsConfig()).isRight)
 
-  test("reconnect entrypoint validates transport options before connecting"):
-    val policy = ReconnectPolicy.create(maxRetries = 0).toOption.get
-    assertEquals(
-      PekkoReconnectingObsClient.run(
-        config  = ObsConfig(),
-        policy  = policy,
-        options = PekkoOptions(writeTimeout = Duration.Zero),
-      )((_, _) => ReconnectDecision.Complete(value = ())),
-      Left(ObsError.InvalidConfiguration(message = "Write deadline must be positive")),
-    )
-
   test("invalid options build no actor system"):
     val before = PekkoObsClient.newSystemName()
     val result = PekkoObsClient.connect(

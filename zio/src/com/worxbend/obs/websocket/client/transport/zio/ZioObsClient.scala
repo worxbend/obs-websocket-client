@@ -20,33 +20,43 @@ import sttp.ws.WebSocket
   * sttp's async HTTP-client backend recovers a failed upgrade handshake into a delivered response, so an HTTP upgrade
   * rejection always surfaces as "WebSocket upgrade rejected" through the response-body path; a thrown backend exception
   * means the connection itself failed and maps to "WebSocket connection failed".
+  *
+  * An acquisition that outlasts `ObsConfig.connectionTimeout` surfaces as `Timeout("connection")`, and an invalid
+  * config, invalid options or an unparseable URI surfaces as `InvalidConfiguration` before any socket opens.
   */
 object ZioObsClient:
-  /** Create and close a private JDK client and ZIO backend together with the OBS connection. */
+  /** Create and close a private JDK client and ZIO backend together with the OBS connection. Errors follow the object
+    * contract above.
+    */
   def connect[A](
     config:        ObsConfig,
     options:       ZioOptions = ZioOptions(),
     clientOptions: JdkClientOptions = JdkClientOptions(),
   )(use: ObsSession => A): Either[ObsError, A] =
-    config.validate.flatMap: valid =>
-      options.validate.flatMap: validOptions =>
-        resourceScope:
-          val client = useInScope(clientOptions.build(connectionTimeout = valid.connectionTimeout))(_.shutdownNow())
-          withBackend(
-            backend = HttpClientZioBackend.usingClient(client = client),
-            config  = valid,
-            () => client.shutdownNow(),
-            options = validOptions,
-          )(
-            use = use
-          )
+    for
+      valid        <- config.validate
+      validOptions <- options.validate
+      uri          <- websocketUri(config = valid)
+      result       <- resourceScope:
+                  val client =
+                    useInScope(clientOptions.build(connectionTimeout = valid.connectionTimeout))(_.shutdownNow())
+                  connectValidated(
+                    backend         = HttpClientZioBackend.usingClient(client = client),
+                    config          = valid,
+                    uri             = uri,
+                    abortConnection = () => client.shutdownNow(),
+                    options         = validOptions,
+                  )(
+                    use = use
+                  )
+    yield result
 
   /** The caller retains ownership of the injected backend, including on failure. The backend must enforce its own
     * finite connection/upgrade timeout. Acquisition is shielded because the underlying JDK client may otherwise leave
     * a late upgrade future alive. `abortConnection` must promptly and idempotently force-close this connection,
     * without closing a shared backend, and unblock any pending read/write. It runs on write timeout/interruption and
     * after the bounded Close attempt, including late acquisition and callback failure. Repeated invocations must be
-    * harmless.
+    * harmless. Errors follow the object contract above.
     */
   def withBackend[A](
     backend:         WebSocketStreamBackend[Task, ZioStreams],
@@ -56,20 +66,42 @@ object ZioObsClient:
   )(
     use: ObsSession => A
   ): Either[ObsError, A] =
+    for
+      valid            <- config.validate
+      transportOptions <- options.validate
+      uri              <- websocketUri(config = valid)
+      result           <- connectValidated(
+                  backend         = backend,
+                  config          = valid,
+                  uri             = uri,
+                  abortConnection = abortConnection,
+                  options         = transportOptions,
+                )(
+                  use = use
+                )
+    yield result
+
+  /** Shared tail of both entrypoints once config, options and URI are valid: acquire the transport and run the session
+    * inside one resource scope.
+    */
+  private def connectValidated[A](
+    backend:         WebSocketStreamBackend[Task, ZioStreams],
+    config:          ObsConfig,
+    uri:             Uri,
+    abortConnection: () => Unit,
+    options:         ZioOptions,
+  )(
+    use: ObsSession => A
+  ): Either[ObsError, A] =
     resourceScope:
-      for
-        valid            <- config.validate
-        transportOptions <- options.validate
-        uri              <- websocketUri(config = valid)
-        transport        <- open(
-                       backend         = backend,
-                       uri             = uri,
-                       config          = valid,
-                       abortConnection = abortConnection,
-                       options         = transportOptions,
-                     )
-        result <- ObsClient.withTransport(transport = transport, config = valid)(use = use)
-      yield result
+      open(
+        backend         = backend,
+        uri             = uri,
+        config          = config,
+        abortConnection = abortConnection,
+        options         = options,
+      ).flatMap: transport =>
+        ObsClient.withTransport(transport = transport, config = config)(use = use)
 
   /** java.net.URI and sttp tokenize URIs with different grammars, so a validated URI is parsed defensively and any
     * residual failure is reported as configuration rather than as a retryable transport fault.

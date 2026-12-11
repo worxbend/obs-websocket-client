@@ -155,6 +155,19 @@ class SessionSuite extends FunSuite:
     }
     assertEquals(result, Right(()))
 
+  test("an unencodable request is rejected locally and the session keeps serving requests"):
+    val unpaired = JsonObject(fields = Map("text" -> JsonValue.Str(value = "\uD800")))
+    val result   = connected() { peer =>
+      peer.respond(request = peer.sent.receive())
+    } { (session, _) =>
+      assertEquals(
+        session.request(request = RawRequest(requestType = "Echo", requestData = unpaired)),
+        Left(ObsError.InvalidRequest(path = "$", message = "String contains an unpaired UTF-16 surrogate")),
+      )
+      assertEquals(session.request(request = RawRequest(requestType = "Echo", requestData = empty)), Right(empty))
+    }
+    assertEquals(result, Right(()))
+
   test("typed requests absent from the capability set are rejected locally before sending"):
     val result = connected()(_ => ()) { (session, _) =>
       assertEquals(
@@ -537,7 +550,7 @@ class SessionSuite extends FunSuite:
       assertEquals(session.reidentify(subscriptions = EventSubscriptions.normal), Left(ObsError.Closed))
       assertEquals(session.withEvents()(_ => ()), Left(ObsError.Closed))
       session
-    }.toOption.get
+    }.rightValue
     assertEquals(escaped.rawRequest(requestType = "Echo"), Left(ObsError.Closed))
     escaped.close()
 
@@ -822,7 +835,7 @@ class SessionSuite extends FunSuite:
     val payload = JsonObject(fields = Map("future" -> JsonValue.Str(value = "retained")))
     connected()(peer => peer.respond(request = peer.sent.receive(), response = payload)) { (session, _) =>
       val envelope =
-        session.requestEnvelope(request = com.worxbend.obs.websocket.client.protocol.requests.GetVersion()).toOption.get
+        session.requestEnvelope(request = com.worxbend.obs.websocket.client.protocol.requests.GetVersion()).rightValue
       assertEquals(envelope.raw, payload)
       assert(envelope.decoded.isLeft)
     }
@@ -925,7 +938,7 @@ class SessionSuite extends FunSuite:
           assert(echo.next().isInstanceOf[Next.Item[?]])
           assert(echo.next().isInstanceOf[Next.Item[?]])
         assert(drained.isRight)
-        val stats = session.statistics.toOption.get
+        val stats = session.statistics.rightValue
         assertEquals(stats.completedRequests, 2L)
         assertEquals(stats.failedRequests, 0L)
         assert(stats.sentMessages >= 3L)
@@ -1059,7 +1072,7 @@ class SessionSuite extends FunSuite:
       session.withEvents(policy = OverflowPolicy.DropOldest): subscription =>
         assertEquals(session.rawRequest(requestType = "Echo"), Right(empty))
         subscription
-    }.toOption.get.toOption.get
+    }.rightValue.rightValue
     assertEquals(escaped.droppedEvents, 1L)
 
   test("diagnostic drop counts remain readable after callback and session scopes end"):
@@ -1069,9 +1082,9 @@ class SessionSuite extends FunSuite:
       session.withDiagnostics(capacity = 1): diagnostics =>
         assertEquals(session.rawRequest(requestType = "Echo"), Right(empty))
         // Request completion is the last record and follows the reply; once counted, overflow already happened.
-        while session.statistics.toOption.get.completedRequests < 2L do Thread.onSpinWait()
+        while session.statistics.rightValue.completedRequests < 2L do Thread.onSpinWait()
         diagnostics
-    }.toOption.get.toOption.get
+    }.rightValue.rightValue
     assert(escaped.droppedDiagnostics > 0L)
 
   test("repeated ID seeds still give nested event and diagnostic scopes distinct IDs"):
@@ -1114,12 +1127,12 @@ class SessionSuite extends FunSuite:
         val drained = session.withDiagnostics(capacity = 16): settled =>
           val pending = fork(session.rawRequest(requestType = "First"))
           observed.receive()
-          val before = session.statistics.toOption.get
+          val before = session.statistics.rightValue
           assertEquals(
             session.rawRequest(requestType = "Second"),
             Left(ObsError.Overflow(resource = inFlightLimitResource)),
           )
-          val after = session.statistics.toOption.get
+          val after = session.statistics.rightValue
           // The peer observing the frame does not imply the writer fork's traffic(Sent) ask has landed:
           // that accounting races these snapshots, so only the request-finish counters are compared
           // here — exactly the counters a registration rejection must not move.
@@ -1139,10 +1152,10 @@ class SessionSuite extends FunSuite:
           drainedRecord()
           drainedRecord()
           drainedRecord()
-          val closed = session.statistics.toOption.get
+          val closed = session.statistics.rightValue
           assertEquals(closed.completedRequests, before.completedRequests + 1)
           assertEquals(session.rawRequest(requestType = "Echo"), Left(ObsError.Closed))
-          assertEquals(session.statistics.toOption.get, closed)
+          assertEquals(session.statistics.rightValue, closed)
         assert(drained.isRight)
     }
     assertEquals(result, Right(()))

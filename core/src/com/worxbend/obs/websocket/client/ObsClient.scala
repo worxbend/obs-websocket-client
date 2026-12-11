@@ -5,6 +5,7 @@ import com.worxbend.obs.websocket.client.util.{Defect, TimedTake, Utf8}
 import ox.*
 import com.worxbend.obs.websocket.client.SessionActor.closeUninterruptibly
 import ox.channels.{Actor, ActorRef, BufferCapacity, Channel, ChannelClosed}
+import com.github.plokhotnyuk.jsoniter_scala.core.JsonWriterException
 import scala.util.control.NonFatal
 
 /** Scoped single-connection entry point: [[withTransport]] owns one OBS connection for exactly the callback's
@@ -93,19 +94,30 @@ object ObsClient:
         outgoing.receiveOrClosed() match
           case message: WireMessage =>
             if logic.ask(_.canSend(message = message)) then
-              val encoded = Protocol.encode(message = message)
-              transport.send(text = encoded) match
-                case Left(error: ObsError.MessageTooLarge) =>
-                  // Deterministic local rejection: nothing reached the socket, so only the
-                  // offending request or batch fails and the session keeps running.
-                  logic.ask(_.sendRejected(message = message, error = error))
+              encode(message = message) match
                 case Left(error) =>
-                  logic.ask(_.fail(error = error))
-                  running = false
-                case Right(_) =>
-                  val bytes = Utf8.recordedLength(encodedBytes = Utf8.encodedLength(text = encoded))
-                  logic.ask(_.traffic(direction = TrafficDirection.Sent, bytes = bytes))
+                  // Unencodable payload: nothing reached the socket, so only this request fails.
+                  logic.ask(_.sendRejected(message = message, error = error))
+                case Right(encoded) =>
+                  transport.send(text = encoded) match
+                    case Left(error: ObsError.MessageTooLarge) =>
+                      // Deterministic local rejection: nothing reached the socket, so only the
+                      // offending request or batch fails and the session keeps running.
+                      logic.ask(_.sendRejected(message = message, error = error))
+                    case Left(error) =>
+                      logic.ask(_.fail(error = error))
+                      running = false
+                    case Right(_) =>
+                      val bytes = Utf8.recordedLength(encodedBytes = Utf8.encodedLength(text = encoded))
+                      logic.ask(_.traffic(direction = TrafficDirection.Sent, bytes = bytes))
           case _: ChannelClosed => running = false
+
+  /** The only encode failure is an unpaired UTF-16 surrogate. The fixed message never echoes payload text. */
+  private def encode(message: WireMessage): Either[ObsError, String] =
+    try Right(Protocol.encode(message = message))
+    catch
+      case _: JsonWriterException =>
+        Left(ObsError.InvalidRequest(path = "$", message = "String contains an unpaired UTF-16 surrogate"))
 
   /** Feeds inbound frames to the session actor until the transport fails or the actor stops reading. */
   private def readerLoop(transport: ObsTransport, config: ObsConfig, logic: ActorRef[SessionLogic]): Unit =

@@ -4,7 +4,6 @@ import com.worxbend.obs.websocket.client.transport.{AbstractObsTransport, Transp
 import com.worxbend.obs.websocket.client.ObsError
 import java.io.IOException
 import org.apache.pekko.http.scaladsl.model.ws.PeerClosedConnectionException
-import ox.either.catching
 import scala.concurrent.Future
 import scala.concurrent.duration.*
 import sttp.ws.{WebSocket, WebSocketClosed, WebSocketFrame}
@@ -65,15 +64,10 @@ final private[pekko] class PekkoTransport(
     case close: WebSocketFrame.Close                    => TransportFrame.Close(close.statusCode)
 
   private def socketBoundary[A](operation: => A): Either[ObsError, A] =
-    operation
-      .catching[WebSocketClosed]
-      .left
-      .map(error => ObsError.Transport(message = "WebSocket closed", closeCode = error.frame.map(_.statusCode)))
-      .catching[PeerClosedConnectionException]
-      .left
-      .map(error => ObsError.Transport(message = "WebSocket closed", closeCode = Some(error.closeCode)))
-      .catching[IOException]
-      .left
-      .map(_ => ObsError.Transport(message = "WebSocket I/O failed"))
-      .flatten
-      .flatten
+    try Right(operation)
+    catch
+      case closed: WebSocketClosed =>
+        Left(ObsError.Transport(message = "WebSocket closed", closeCode = closed.frame.map(_.statusCode)))
+      case closed: PeerClosedConnectionException =>
+        Left(ObsError.Transport(message = "WebSocket closed", closeCode = Some(closed.closeCode)))
+      case _: IOException => Left(ObsError.Transport(message = "WebSocket I/O failed"))

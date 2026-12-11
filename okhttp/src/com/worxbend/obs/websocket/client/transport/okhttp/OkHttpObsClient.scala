@@ -38,26 +38,30 @@ object OkHttpObsClient:
             val client =
               useInScope(validClientOptions.build(connectionTimeout = valid.connectionTimeout))(release)
             SttpObsClient.withBackend(
-              backend = OkHttpSyncBackend.usingClient(client = client),
-              config  = valid,
-              () => abort(client = client),
-              options = validOptions,
+              backend         = OkHttpSyncBackend.usingClient(client = client),
+              config          = valid,
+              abortConnection = () => abort(client = client),
+              options         = validOptions,
             )(
               use = use
             )
 
   /** OkHttp's `close()` only queues the graceful Close frame on a writer thread, so an immediate force-close would
-    * race the frame off the wire. Abortion therefore gives an in-progress graceful close a bounded grace to complete,
-    * then cancels every in-flight call on the owned dispatcher, which promptly and idempotently force-closes this
-    * connection and unblocks pending reads and writes; the dispatcher itself stays usable, so repeated invocation is
-    * harmless. Scope exit shuts down the dispatcher's executor and evicts the connection pool (see `release`).
-    * `parkNanos` also returns early on interruption, so a cancelled caller degrades to a bounded busy poll that still
-    * ends in the same force-close, never in a swallowed interrupt.
+    * race the frame off the wire. Abortion therefore waits up to `AbortGrace` while the WebSocket reader still holds
+    * its dispatcher slot (OkHttp runs the reader loop on the call thread), then cancels every in-flight call on the
+    * owned dispatcher, which promptly and idempotently force-closes this connection and unblocks pending reads and
+    * writes. Non-graceful aborts therefore also wait up to `AbortGrace` unless the reader exits first. The dispatcher
+    * itself stays usable, so repeated invocation is harmless. Scope exit shuts down the dispatcher's executor and
+    * evicts the connection pool (see `release`). The caller's interrupt flag is cleared for the bounded wait, so
+    * `parkNanos` really parks, and restored afterwards; the wait never swallows an interrupt.
     */
   private def abort(client: OkHttpClient): Unit =
-    val deadline = AbortGrace.fromNow
-    while client.dispatcher.runningCallsCount() > 0 && deadline.hasTimeLeft() do
-      LockSupport.parkNanos(AbortPoll.toNanos)
+    val deadline    = AbortGrace.fromNow
+    val interrupted = Thread.interrupted()
+    try
+      while client.dispatcher.runningCallsCount() > 0 && deadline.hasTimeLeft() do
+        LockSupport.parkNanos(AbortPoll.toNanos)
+    finally if interrupted then Thread.currentThread().interrupt()
     client.dispatcher.cancelAll()
 
   private def release(client: OkHttpClient): Unit =

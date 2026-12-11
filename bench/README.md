@@ -1,6 +1,7 @@
-# Benchmarks: measured evidence for the UTF-8 counting and JsonValue decode changes
+# Benchmarks
 
-JMH microbenchmarks comparing the current implementations against verbatim private copies of the
+JMH microbenchmarks. Sections 1 and 2 hold measured evidence for the UTF-8 counting and JsonValue
+decode changes: they compare the current implementations against verbatim private copies of the
 legacy code they replaced (recovered from commit `7185fb1`). Development-only module: not
 published and not in `coverage.measured`. CI lints and format-checks the bench sources.
 
@@ -137,6 +138,19 @@ Reading (as written on 2026-10-04):
 - The cause was the per-key immutable `Set` rebuild for duplicate detection on top of the builder,
   while the legacy code checked `contains` on the map it was already building. The suggested
   follow-up — a `mutable.Set` — is exactly what the 2026-10-05 fix implemented, restoring parity.
+
+## Other benchmarks
+
+No recorded results exist for these yet.
+
+- `ProtocolBench.protocolDecode`: `Protocol.decode` of one inbound frame (parse, `op`, `d`). `@Param frame`:
+  `event`, `response`, `meters`.
+- `EventDecodeBench.metersEventDecode`: typed `Event.decode` of the 64-input `InputVolumeMeters` payload, envelope
+  already parsed. No `@Param` axes.
+- `AssemblerBench.singleFragment`: one single-fragment text message through a fresh `MessageAssembler`. `@Param size`:
+  `1024`, `4194304` characters.
+- `DispatchBench.received`: one decoded event frame through `SessionLogic.received` (stats, diagnostics, typed decode,
+  fan-out). `@Param subscribers`: `0`, `1`, `8`; `@Param diagnostics`: `0`, `1`.
 
 ## Limitations
 

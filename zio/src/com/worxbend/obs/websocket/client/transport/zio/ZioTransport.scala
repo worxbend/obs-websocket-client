@@ -4,7 +4,6 @@ import com.worxbend.obs.websocket.client.transport.{AbstractObsTransport, Transp
 import com.worxbend.obs.websocket.client.ObsError
 import _root_.zio.Task
 import java.io.IOException
-import ox.either.catching
 import scala.concurrent.duration.*
 import sttp.ws.{WebSocket, WebSocketClosed, WebSocketFrame}
 
@@ -52,11 +51,8 @@ final private[zio] class ZioTransport(
     case close: WebSocketFrame.Close                    => TransportFrame.Close(close.statusCode)
 
   private def socketBoundary[A](operation: => A): Either[ObsError, A] =
-    operation
-      .catching[WebSocketClosed]
-      .left
-      .map(error => ObsError.Transport(message = "WebSocket closed", closeCode = error.frame.map(_.statusCode)))
-      .catching[IOException]
-      .left
-      .map(_ => ObsError.Transport(message = "WebSocket I/O failed"))
-      .flatten
+    try Right(operation)
+    catch
+      case closed: WebSocketClosed =>
+        Left(ObsError.Transport(message = "WebSocket closed", closeCode = closed.frame.map(_.statusCode)))
+      case _: IOException => Left(ObsError.Transport(message = "WebSocket I/O failed"))

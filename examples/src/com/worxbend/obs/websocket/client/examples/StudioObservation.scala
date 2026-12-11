@@ -7,6 +7,7 @@ import com.worxbend.obs.websocket.client.protocol.events.{ExitStarted, StreamSta
 import java.util.concurrent.atomic.AtomicReference
 import ox.*
 import ox.channels.{Channel, ChannelClosed}
+import scala.annotation.tailrec
 import scala.util.control.NonFatal
 
 /** Example-local observation policy, not a second session API. The control reader never runs requests or user
@@ -74,22 +75,23 @@ private[examples] object StudioObservation:
 
     def goodbye: Option[String] = pending.get().goodbye
 
+  /** Mirrors core's documented `ObsSubscription` overflow contract: a subscription that overflows its buffer
+    * fails with exactly this error, which is the only failure the monitor recovers from.
+    */
+  private[examples] val SubscriptionOverflow: ObsError = ObsError.Overflow(resource = "event subscription")
+
   /** The recovery budget is cumulative for this monitor invocation: repeated overflow cannot become an endless
     * resubscribe/request loop. No time-based application refresh or retry task is installed.
     */
   def run(source: Source, report: String => Unit, options: StudioMonitor.MonitorOptions): Either[ObsError, Unit] =
     options.validate.flatMap: _ =>
       try
-        var recoveries = 0
-        var result     = Option.empty[Either[ObsError, Unit]]
-        while result.isEmpty do
-          val attempt = source.withEvents: read =>
-            observe(read, source, report, options, recoveries)
-          attempt.flatten match
-            case Left(ObsError.Overflow("event subscription")) if recoveries < options.maxOverflowRecoveries =>
-              recoveries += 1
-            case terminal => result = Some(terminal)
-        result.get
+        @tailrec
+        def loop(recoveries: Int): Either[ObsError, Unit] =
+          source.withEvents(read => observe(read, source, report, options, recoveries)).flatten match
+            case Left(SubscriptionOverflow) if recoveries < options.maxOverflowRecoveries => loop(recoveries + 1)
+            case terminal                                                                 => terminal
+        loop(recoveries = 0)
       catch
         case NonFatal(cause) =>
           Left(ObsError.InternalError(message = s"Studio monitor worker failed: ${Defect.describe(cause = cause)}"))
@@ -101,9 +103,10 @@ private[examples] object StudioObservation:
     options:    StudioMonitor.MonitorOptions,
     recoveries: Int,
   ): Either[ObsError, Unit] = supervised:
-    val mailbox  = new Mailbox(options.pendingCapacity, recovery = recoveries > 0)
-    val terminal = Channel.buffered[Next[Event]](2)
-    val worker   = fork:
+    val recovering = recoveries > 0
+    val mailbox    = new Mailbox(options.pendingCapacity, recovery = recovering)
+    val terminal   = Channel.buffered[Next[Event]](2)
+    val worker     = fork:
       val result = work(source, report, mailbox, recoveries)
       result.left.foreach(error => terminal.send(Next.Failed(error)))
       result
@@ -113,42 +116,48 @@ private[examples] object StudioObservation:
       case Next.Failed(error) => Left(error) // scope cancellation discards this generation's pending work
       case end                =>
         val goodbye = end match
-          case Next.Item(_) => Some("obs is shutting down")
-          case _            => None
+          case Next.Item(event) => StudioMonitor.describe(event)
+          case _                => None
         mailbox.finish(goodbye)
         timeoutOption(options.shutdownTimeout)(worker.join())
           .getOrElse(Left(ObsError.Timeout(operation = "studio monitor shutdown")))
 
+  @tailrec
   private def drain(read: () => Next[Event], mailbox: Mailbox): Next[Event] =
-    var terminal = Option.empty[Next[Event]]
-    while terminal.isEmpty do
-      read() match
-        case item @ Next.Item(_: ExitStarted) => terminal = Some(item)
-        case Next.Item(event)                 => mailbox.offer(event)
-        case end                              => terminal = Some(end)
-    terminal.get
+    read() match
+      case item @ Next.Item(_: ExitStarted) => item
+      case Next.Item(event)                 =>
+        mailbox.offer(event)
+        drain(read, mailbox)
+      case end => end
 
   private def work(source: Source, report: String => Unit, mailbox: Mailbox, recoveries: Int): Either[ObsError, Unit] =
-    val kind = if recoveries > 0 then SnapshotKind.Recovery else SnapshotKind.Baseline
-    if recoveries > 0 then report(s"monitor event overflow: authoritative refresh (recovery $recoveries)")
+    val kind       = if recoveries > 0 then SnapshotKind.Recovery else SnapshotKind.Baseline
+    val recovering = kind == SnapshotKind.Recovery
+    if recovering then report(s"monitor event overflow: authoritative refresh (recovery $recoveries)")
     source.snapshot(kind) match
-      case Left(error) if kind == SnapshotKind.Recovery => Left(error)
-      case initial                                      =>
-        if kind == SnapshotKind.Recovery then mailbox.refreshed()
+      case Left(error) if recovering => Left(error)
+      case initial                   =>
+        if recovering then mailbox.refreshed()
         reportSnapshot(initial, report)
-        var running = true
-        var failure = Option.empty[ObsError]
-        while running do
-          mailbox.take() match
-            case None        => running = false
-            case Some(batch) =>
-              reportBatch(batch, source, report, authoritative = recoveries > 0) match
-                case Right(())   => ()
-                case Left(error) =>
-                  failure = Some(error)
-                  running = false
-        if failure.isEmpty then mailbox.goodbye.foreach(report)
-        failure.toLeft(())
+        val result = reportUntilClosed(source, report, mailbox, authoritative = recovering)
+        if result.isRight then mailbox.goodbye.foreach(report)
+        result
+
+  /** Report drained batches until the mailbox closes; the first failed authoritative read is terminal. */
+  @tailrec
+  private def reportUntilClosed(
+    source:        Source,
+    report:        String => Unit,
+    mailbox:       Mailbox,
+    authoritative: Boolean,
+  ): Either[ObsError, Unit] =
+    mailbox.take() match
+      case None        => Right(())
+      case Some(batch) =>
+        reportBatch(batch, source, report, authoritative) match
+          case Right(()) => reportUntilClosed(source, report, mailbox, authoritative)
+          case failed    => failed
 
   private def reportBatch(
     batch:         Pending,

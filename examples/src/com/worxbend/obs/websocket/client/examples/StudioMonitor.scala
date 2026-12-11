@@ -1,6 +1,7 @@
 package com.worxbend.obs.websocket.client.examples
 
 import com.worxbend.obs.websocket.client.protocol.Event
+import com.worxbend.obs.websocket.client.protocol.enums.ObsOutputState
 import com.worxbend.obs.websocket.client.protocol.events.{ExitStarted, RecordStateChanged, StreamStateChanged}
 import com.worxbend.obs.websocket.client.protocol.requests.{GetRecordStatus, GetStreamStatus, GetStreamStatusResponse}
 import com.worxbend.obs.websocket.client.transport.sttp.{SttpObsClient, SttpOptions}
@@ -21,13 +22,14 @@ import scala.concurrent.duration.*
   */
 object StudioMonitor:
   /** Events a studio dashboard reacts to. */
-  val watchedEvents: Set[String] = Set("StreamStateChanged", "RecordStateChanged", "ExitStarted")
+  val watchedEvents: Set[String] =
+    Set(StreamStateChanged.selector.eventType, RecordStateChanged.selector.eventType, ExitStarted.selector.eventType)
 
-  /** Wire values of `outputState` that mark stream trouble or completion. The generated protocol models output
-    * states as plain `String`, so these constants are the single reference point shared with tests.
+  /** Wire values of `outputState` that mark stream trouble or completion. The event's `outputState` field is a
+    * plain `String`; these constants tie it to the published [[ObsOutputState]] values and are shared with tests.
     */
-  val StreamReconnectingState = "OBS_WEBSOCKET_OUTPUT_RECONNECTING"
-  val StreamStoppedState      = "OBS_WEBSOCKET_OUTPUT_STOPPED"
+  val StreamReconnectingState: String = ObsOutputState.OBS_WEBSOCKET_OUTPUT_RECONNECTING.value
+  val StreamStoppedState: String      = ObsOutputState.OBS_WEBSOCKET_OUTPUT_STOPPED.value
 
   /** Stream states where an on-demand [[GetStreamStatus]] snapshot carries actionable health data. */
   def snapshotWorthy(state: String): Boolean =

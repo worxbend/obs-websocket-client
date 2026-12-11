@@ -31,10 +31,10 @@ object SttpObsClient:
         resourceScope:
           val client = useInScope(clientOptions.build(connectionTimeout = valid.connectionTimeout))(_.shutdownNow())
           withBackend(
-            backend = HttpClientSyncBackend.usingClient(client),
-            config  = valid,
-            () => client.shutdownNow(),
-            options = transportOptions,
+            backend         = HttpClientSyncBackend.usingClient(client),
+            config          = valid,
+            abortConnection = () => client.shutdownNow(),
+            options         = transportOptions,
           )(
             use = use
           )

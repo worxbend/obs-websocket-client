@@ -52,16 +52,17 @@ object PekkoObsClient:
         transportOptions <- options.validate
         uri              <- websocketUri(config = valid)
         connection        = useInScope(PekkoConnectionFactory.create(system, valid.connectionTimeout))(_.abort())
-        transport        <- open(
-                       backend         = connection.backend,
-                       uri             = uri,
-                       config          = valid,
-                       abortConnection = connection.abort,
-                       options         = transportOptions,
-                       ownership       = AcquisitionOwnership.NativeConnection,
-                       awaitClosed     = connection.awaitClosed,
-                     )
-        result <- ObsClient.withTransport(transport = transport, config = valid)(use = use)
+        result           <- runSession(
+                    backend         = connection.backend,
+                    uri             = uri,
+                    config          = valid,
+                    abortConnection = connection.abort,
+                    options         = transportOptions,
+                    ownership       = AcquisitionOwnership.NativeConnection,
+                    awaitClosed     = connection.awaitClosed,
+                  )(
+                    use = use
+                  )
       yield result
 
   /** The caller retains ownership of the injected backend and its actor system, including on failure; the library
@@ -90,18 +91,44 @@ object PekkoObsClient:
         valid            <- config.validate
         transportOptions <- options.validate
         uri              <- websocketUri(config = valid)
-        transport        <- open(
-                       backend         = backend,
-                       uri             = uri,
-                       config          = valid,
-                       abortConnection = abortConnection,
-                       options         = transportOptions,
-                       ownership       = AcquisitionOwnership.CallerBackend,
-                       // A caller backend exposes no native termination hook, so Close cannot await stream completion.
-                       awaitClosed = () => (),
-                     )
-        result <- ObsClient.withTransport(transport = transport, config = valid)(use = use)
+        result           <- runSession(
+                    backend         = backend,
+                    uri             = uri,
+                    config          = valid,
+                    abortConnection = abortConnection,
+                    options         = transportOptions,
+                    ownership       = AcquisitionOwnership.CallerBackend,
+                    // A caller backend exposes no native termination hook, so Close cannot await stream completion.
+                    awaitClosed = () => (),
+                  )(
+                    use = use
+                  )
       yield result
+
+  /** Shared tail of both entrypoints once config, options and URI are valid: acquire the transport in the caller's
+    * resource scope and run the session over it.
+    */
+  private def runSession[A](
+    backend:         WebSocketStreamBackend[Future, PekkoStreams],
+    uri:             Uri,
+    config:          ObsConfig,
+    abortConnection: () => Unit,
+    options:         PekkoOptions,
+    ownership:       AcquisitionOwnership,
+    awaitClosed:     () => Unit,
+  )(
+    use: ObsSession => A
+  )(using ResourceScope): Either[ObsError, A] =
+    open(
+      backend         = backend,
+      uri             = uri,
+      config          = config,
+      abortConnection = abortConnection,
+      options         = options,
+      ownership       = ownership,
+      awaitClosed     = awaitClosed,
+    ).flatMap: transport =>
+      ObsClient.withTransport(transport = transport, config = config)(use = use)
 
   /** java.net.URI and sttp tokenize URIs with different grammars, so a validated URI is parsed defensively and any
     * residual failure is reported as configuration rather than as a retryable transport fault.

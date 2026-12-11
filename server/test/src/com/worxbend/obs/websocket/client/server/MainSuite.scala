@@ -21,6 +21,6 @@ class MainSuite extends munit.FunSuite:
 
   test("no arguments select the default configuration source"):
     assertEquals(
-      Configuration.load(source = Main.configSource(args = Array.empty)),
+      Configuration.load(source = Main.configSource(args = Seq.empty)),
       Configuration.load(source = pureconfig.ConfigSource.default),
     )

@@ -31,4 +31,8 @@ class SttpContractSuite extends BackendContractSuite:
     use: (ConnectionGeneration, ObsSession) => ReconnectDecision[A]
   ): Either[ObsError, A] =
     ReconnectingObsClient.run(config = config, policy = policy)(use = use)
+  override protected def reconnectWithOptions[A](config: ObsConfig, policy: ReconnectPolicy, options: Options)(
+    use: (ConnectionGeneration, ObsSession) => ReconnectDecision[A]
+  ): Either[ObsError, A] =
+    ReconnectingObsClient.run(config = config, policy = policy, options = options)(use = use)
   override protected def expectedCleanCloseCode: Option[Int] = Some(1005)

@@ -16,7 +16,10 @@ final class SceneItem private (
   val sourceUuid:         Field[String],
   val inputKind:          Field[String],
   val isGroup:            Field[Boolean],
-) extends ObjectModel
+) extends ObjectModel:
+  override def equals(other: Any): Boolean = ObjectModel.sameRaw(self = this, other = other)
+  override def hashCode: Int               = raw.hashCode
+  override def toString: String            = s"SceneItem($raw)"
 
 object SceneItem:
   /** Codec over a JSON object; a non-object value or a failing field yields Left at the caller's path. Encoding

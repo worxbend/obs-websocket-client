@@ -6,10 +6,27 @@ import java.util.Base64
 import scala.util.control.Exception.catching
 
 /** Decoded compressed image bytes; decoding does not parse an image or access the filesystem. */
-final class Screenshot private (val mediaType: String, val bytes: Vector[Byte])
+final class Screenshot private (val mediaType: String, private val data: Array[Byte]):
+  /** Immutable view of the decoded bytes, built on first access. */
+  lazy val bytes: Vector[Byte] = data.toVector
+
+  /** Defensive copy of the decoded bytes; mutating the result never affects this screenshot. */
+  def toByteArray: Array[Byte] = data.clone()
+
+  override def equals(other: Any): Boolean = other match
+    case that: Screenshot => that.mediaType == mediaType && java.util.Arrays.equals(that.data, data)
+    case _                => false
+
+  override def hashCode: Int = 31 * mediaType.hashCode + java.util.Arrays.hashCode(data)
+
+  /** Never prints the payload. */
+  override def toString: String = s"Screenshot($mediaType, ${data.length} bytes)"
 
 object Screenshot:
   private val DefaultMaxBytes: Int = 16 * 1024 * 1024
+
+  /** Caps the `data:image/<type>;base64` prefix before the regex runs. */
+  private val MaxHeaderLength: Int = 128
 
   /** Full-match `data:<image media type>;base64` header; the group captures the media type. */
   private val DataUriHeader: scala.util.matching.Regex = "data:(image/[A-Za-z0-9.+-]+);base64".r
@@ -21,7 +38,7 @@ object Screenshot:
   def decode(dataUri: String, maxBytes: Int = DefaultMaxBytes): Either[ProtocolError, Screenshot] =
     val separator = dataUri.indexOf(',')
     if maxBytes <= 0 then Left(ProtocolError(path = "maxBytes", message = "Must be positive"))
-    else if separator < 0 || separator > 128 then invalid(message = "Expected base64 image data URI")
+    else if separator < 0 || separator > MaxHeaderLength then invalid(message = "Expected base64 image data URI")
     else
       dataUri.take(separator) match
         case DataUriHeader(mediaType) =>
@@ -35,7 +52,7 @@ object Screenshot:
               .flatMap: decoded =>
                 if decoded.isEmpty then invalid(message = "Image data is empty")
                 else if decoded.length > maxBytes then invalid(message = "Image exceeds configured byte limit")
-                else Right(new Screenshot(mediaType = mediaType, bytes = decoded.toVector))
+                else Right(new Screenshot(mediaType = mediaType, data = decoded))
         case _ => invalid(message = "Expected base64 image data URI")
 
   /** Decodes `response.imageData` with [[decode]]; same limits and Left cases. */

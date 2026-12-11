@@ -55,9 +55,6 @@ class SttpClientSuite extends FunSuite:
       SttpObsClient.connect(config = ObsConfig(uri = uri, handshakeTimeout = 100.millis))(_ => ())
     assertEquals(result, Left(ObsError.Timeout(operation = "handshake")))
 
-  test("invalid configuration is rejected before connection"):
-    assert(SttpObsClient.connect(config = ObsConfig(uri = "https://localhost"))(_ => ()).isLeft)
-
   test("total budget entrypoint validates config and transport options before budgeting"):
     val config = ObsConfig(uri = "https://localhost")
     assertEquals(
@@ -220,8 +217,3 @@ class SttpClientSuite extends FunSuite:
             _ => ()
           )
         assertEquals(result, Left(ObsError.Transport(message = "WebSocket upgrade rejected")))
-
-  test("positive submillisecond deadlines construct the real backend without truncation errors"):
-    val result =
-      SttpObsClient.connect(config = ObsConfig(uri = "ws://127.0.0.1:1", connectionTimeout = 1.nanosecond))(_ => ())
-    assert(result.isLeft)

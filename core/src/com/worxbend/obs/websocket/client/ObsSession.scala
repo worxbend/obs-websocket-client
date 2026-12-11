@@ -11,6 +11,9 @@ import java.util.concurrent.atomic.AtomicLong
   * actor — and report expected failures as `Left(ObsError)` rather than throwing.
   */
 final class ObsSession private[client] (
+  /** The identified server's version, the negotiated RPC version, and the discovered `availableRequests` that typed
+    * requests are checked against (`ObsError.UnsupportedRequest`).
+    */
   val metadata: ConnectionMetadata,
   config:       ObsConfig,
   dependencies: SessionDependencies,

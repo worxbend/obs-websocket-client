@@ -1,5 +1,7 @@
 package com.worxbend.obs.websocket.client.bench
 
+import com.worxbend.obs.websocket.client.protocol.{Protocol, WireMessage}
+
 /** Deterministic synthetic payloads shared by the benchmarks. No randomness, so every fork measures identical input. */
 private[bench] object Payloads:
   /** ~50 chars: a minimal OBS handshake-shaped message. */
@@ -30,3 +32,25 @@ private[bench] object Payloads:
       builder.append(unit)
       index += 1
     builder.append("\"}").toString
+
+/** Decodes a benchmark fixture, failing setup with the decode error instead of an opaque `None.get`. */
+private[bench] def decoded(text: String): WireMessage =
+  Protocol.decode(text = text).fold(error => throw new IllegalStateException(s"fixture must decode: $error"), identity)
+
+/** Deterministic obs-websocket 5.x frames. No randomness: every fork sees identical input. */
+private[bench] object Frames:
+  val event: String =
+    """{"op":5,"d":{"eventType":"CurrentProgramSceneChanged","eventIntent":4,"eventData":{"sceneName":"main","sceneUuid":"2b8a4c6e-0f1d-4e2a-9b3c-5d7e9f1a3b5c"}}}"""
+
+  val response: String =
+    """{"op":7,"d":{"requestType":"GetVersion","requestId":"req-42","requestStatus":{"result":true,"code":100},"responseData":{"obsVersion":"31.0.0","obsWebSocketVersion":"5.6.3","rpcVersion":1,"platform":"linux","availableRequests":["GetVersion","GetStats","GetSceneList"]}}}"""
+
+  /** 64 inputs, two channels each: the high-rate meter event (50 ms default cadence). */
+  val meters: String =
+    val input = (index: Int) =>
+      val level = s"[0.${index % 10}25,0.${index % 10}5,0.${index % 10}75]"
+      s"""{"inputName":"mic-$index","inputUuid":"00000000-0000-4000-8000-${"%012d".format(
+          index
+        )}","inputLevelsMul":[$level,$level]}"""
+    val inputs = (0 until 64).map(input).mkString("[", ",", "]")
+    s"""{"op":5,"d":{"eventType":"InputVolumeMeters","eventIntent":65536,"eventData":{"inputs":$inputs}}}"""

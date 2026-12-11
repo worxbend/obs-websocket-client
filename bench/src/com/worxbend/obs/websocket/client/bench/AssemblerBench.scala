@@ -1,5 +1,6 @@
 package com.worxbend.obs.websocket.client.bench
 
+import com.worxbend.obs.websocket.client.protocol.Protocol
 import com.worxbend.obs.websocket.client.transport.MessageAssembler
 import java.util.concurrent.TimeUnit
 import org.openjdk.jmh.annotations.*
@@ -16,17 +17,19 @@ class AssemblerBench:
   @Param(Array("1024", "4194304"))
   var size: Int = 0
 
+  private val maxMessageBytes = Protocol.defaultMaxBytes
+
   private var payload: String = scala.compiletime.uninitialized
 
   @Setup(Level.Trial)
   def setup(): Unit =
     payload = "x" * size
-    val assembled = new MessageAssembler(maxMessageBytes = 16 * 1024 * 1024)
+    val assembled = new MessageAssembler(maxMessageBytes = maxMessageBytes)
       .appendFragment(payload = payload, finalFragment = true)
     require(assembled == Right(Some(payload)), "single fragment must assemble to itself")
 
   @Benchmark
   def singleFragment(bh: Blackhole): Unit =
     bh.consume(
-      new MessageAssembler(maxMessageBytes = 16 * 1024 * 1024).appendFragment(payload = payload, finalFragment = true)
+      new MessageAssembler(maxMessageBytes = maxMessageBytes).appendFragment(payload = payload, finalFragment = true)
     )

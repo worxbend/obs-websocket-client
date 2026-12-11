@@ -12,7 +12,7 @@ import scala.collection.mutable
 import scala.concurrent.duration.*
 
 class StudioObservationSuite extends FunSuite:
-  private val overflow                           = ObsError.Overflow(resource = "event subscription")
+  private val overflow                           = StudioObservation.SubscriptionOverflow
   private val exit                               = Next.Item(ExitStarted())
   private def await(latch: CountDownLatch): Unit =
     // Do not evaluate a blocking wait inside munit.assert: clue capture locks the suite across the wait.

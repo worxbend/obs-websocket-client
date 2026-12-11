@@ -11,10 +11,12 @@ import scala.concurrent.duration.*
 
 /** Real RFC6455/TCP peer assertions made before the session callback exits: teardown must not hide broken abort. */
 class PekkoLifetimeSuite extends FunSuite:
+  private val CloseOpcode = 8
+
   test("a quiet native session outlives acquisition timeout with no read-idle policy"):
     val quiet  = Promise[Unit]()
     val result = LocalWebSocketPeer.run(server = socket =>
-      identify(socket)
+      identifyAndDiscover(socket)
       socket.setSoTimeout(1400)
       val _ = intercept[SocketTimeoutException](socket.getInputStream.read())
       val _ = quiet.success(())
@@ -29,7 +31,7 @@ class PekkoLifetimeSuite extends FunSuite:
     val entered  = Promise[Unit]()
     val released = Promise[Unit]()
     val result   = LocalWebSocketPeer.run(server = socket =>
-      identify(socket)
+      identifyAndDiscover(socket)
       PekkoRunner.await(entered.future)
       awaitRelease(socket)
       val _ = released.success(())): uri =>
@@ -46,7 +48,7 @@ class PekkoLifetimeSuite extends FunSuite:
     val entered  = Promise[Unit]()
     val released = Promise[Unit]()
     val result   = LocalWebSocketPeer.run(server = socket =>
-      identify(socket)
+      identifyAndDiscover(socket)
       PekkoRunner.await(entered.future)
       LocalWebSocketPeer.send(socket, "x" * 1025)
       awaitRelease(socket)
@@ -75,7 +77,7 @@ class PekkoLifetimeSuite extends FunSuite:
       assert(!system.whenTerminated.isCompleted)
       // A new native connection on the SAME system still upgrades and discovers successfully.
       val next = LocalWebSocketPeer.run(server = socket =>
-        identify(socket)
+        identifyAndDiscover(socket)
         completeClose(socket)): uri =>
         PekkoObsClient.withNativeSystem(system, ObsConfig(uri = uri), PekkoOptions())(_ => ())
       assertEquals(next, Right(()))
@@ -98,8 +100,8 @@ class PekkoLifetimeSuite extends FunSuite:
 
   test("native graceful Close is delivered but bounded when the peer never replies"):
     val result = LocalWebSocketPeer.run(server = socket =>
-      identify(socket)
-      assertEquals(LocalWebSocketPeer.receive(socket)._1, 8)
+      identifyAndDiscover(socket)
+      assertEquals(LocalWebSocketPeer.receive(socket)._1, CloseOpcode)
       awaitRelease(socket)): uri =>
       PekkoObsClient.connect(config = ObsConfig(uri = uri, shutdownTimeout = 200.millis))(_ => ())
     assertEquals(result, Right(()))
@@ -108,7 +110,7 @@ class PekkoLifetimeSuite extends FunSuite:
     val system = ActorSystem("pekko-native-isolation")
     try
       val result = LocalWebSocketPeer.run(server = socket =>
-        identify(socket)
+        identifyAndDiscover(socket)
         LocalWebSocketPeer.answerDiscovery(socket)
         completeClose(socket)): uri =>
         PekkoObsClient.withNativeSystem(system, ObsConfig(uri = uri), PekkoOptions()): healthy =>
@@ -132,7 +134,7 @@ class PekkoLifetimeSuite extends FunSuite:
     val aborts    = new java.util.concurrent.atomic.AtomicInteger()
     try
       val result = LocalWebSocketPeer.run(server = socket =>
-        identify(socket)
+        identifyAndDiscover(socket)
         completeClose(socket)): uri =>
         val connection = PekkoConnectionFactory.create(system, 1.second)
         // The injected factory independently bounds acquisition, including an upgrade that never answers.
@@ -161,7 +163,7 @@ class PekkoLifetimeSuite extends FunSuite:
       assert(aborts.get() >= 1)
       assert(!system.whenTerminated.isCompleted)
       val next = LocalWebSocketPeer.run(server = socket =>
-        identify(socket)
+        identifyAndDiscover(socket)
         completeClose(socket)): uri =>
         PekkoObsClient.withNativeSystem(system, ObsConfig(uri = uri), PekkoOptions())(_ => "still-owned")
       assertEquals(next, Right("still-owned"))
@@ -193,12 +195,12 @@ class PekkoLifetimeSuite extends FunSuite:
     val failed = scala.concurrent.Future.failed(new java.io.IOException("stream failed"))
     PekkoConnectionFactory.awaitTermination(failed)
 
-  private def identify(socket: Socket): Unit =
+  private def identifyAndDiscover(socket: Socket): Unit =
     LocalWebSocketPeer.identify(socket)
     LocalWebSocketPeer.answerDiscovery(socket)
 
   private def completeClose(socket: Socket): Unit =
-    assertEquals(LocalWebSocketPeer.receive(socket)._1, 8)
+    assertEquals(LocalWebSocketPeer.receive(socket)._1, CloseOpcode)
     LocalWebSocketPeer.sendClose(socket, 1000)
     socket.shutdownOutput()
     awaitRelease(socket)

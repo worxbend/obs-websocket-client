@@ -28,10 +28,15 @@ object PasswordProvider:
   */
 final case class EventSubscriptions private (value: Long)
 object EventSubscriptions:
+  /** Subscribes to no events. */
   val none: EventSubscriptions = new EventSubscriptions(value = 0L)
 
   /** Every generated normal-volume category bit; tracks schema upgrades automatically. */
   val normal: EventSubscriptions = new EventSubscriptions(value = EventSubscription.All.value)
+
+  /** Accepts any nonnegative mask, including bits this catalog does not know; returns
+    * `Left(ObsError.InvalidConfiguration)` for a negative value.
+    */
   def fromLong(value: Long): Either[ObsError, EventSubscriptions] =
     if value >= 0 then Right(new EventSubscriptions(value = value))
     else Left(ObsError.InvalidConfiguration(message = "Event subscription mask must be nonnegative"))
