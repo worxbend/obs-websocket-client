@@ -178,7 +178,7 @@ object SttpObsClient:
           )(
             _.close()
           )
-    .getOrElse(Left(ObsError.Timeout(operation = "connection")))
+    .getOrElse(Left(TransportErrors.ConnectionTimedOut))
 
   /** Sends the upgrade request. A non-101 response is a rejection; a thrown `SttpClientException` is classified by
     * [[connectionError]].

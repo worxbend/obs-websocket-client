@@ -2,8 +2,9 @@ package com.worxbend.obs.websocket.client.transport.fs2
 
 import cats.effect.IO
 import cats.effect.unsafe.IORuntime
-import java.util.concurrent.{ExecutionException, LinkedBlockingQueue}
-import scala.concurrent.{ExecutionContext, Future}
+import com.worxbend.obs.websocket.client.transport.FutureAwait
+import java.util.concurrent.ExecutionException
+import scala.concurrent.Future
 import scala.util.{Failure, Success, Try}
 import scala.util.control.NonFatal
 
@@ -29,13 +30,8 @@ private[fs2] object Fs2Runner:
           throw interrupted
     completed(outcome)
 
-  /** Blocks until `future` completes and returns its outcome. The wait stays interruptible; each caller owns its own
-    * interrupt handling.
-    */
-  def park[A](future: Future[A]): Try[A] =
-    val completion = new LinkedBlockingQueue[Try[A]]()
-    future.onComplete(result => completion.put(result))(using ExecutionContext.parasitic)
-    completion.take()
+  /** Delegates to [[FutureAwait.park]]: an interruptible wait whose interrupt handling each caller owns. */
+  def park[A](future: Future[A]): Try[A] = FutureAwait.park(future = future)
 
   def completed[A](outcome: Try[Either[Throwable, A]]): A = unwrap(outcome = outcome) match
     case Right(value) => value

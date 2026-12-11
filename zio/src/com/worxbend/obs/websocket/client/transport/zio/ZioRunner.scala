@@ -1,8 +1,8 @@
 package com.worxbend.obs.websocket.client.transport.zio
 
 import _root_.zio.{Runtime, Task, Unsafe}
-import java.util.concurrent.{ExecutionException, LinkedBlockingQueue}
-import scala.concurrent.ExecutionContext
+import com.worxbend.obs.websocket.client.transport.FutureAwait
+import java.util.concurrent.ExecutionException
 import scala.util.{Failure, Success, Try}
 import scala.util.control.ControlThrowable
 
@@ -21,11 +21,9 @@ private[zio] object ZioRunner:
 
   def await[A](effect: Task[A]): A =
     Unsafe.unsafely:
-      val future     = runtime.unsafe.runToFuture(effect)
-      val completion = new LinkedBlockingQueue[Try[A]]()
-      val _          = future.onComplete(result => completion.put(result))(using ExecutionContext.parasitic)
-      val outcome    =
-        try completion.take()
+      val future  = runtime.unsafe.runToFuture(effect)
+      val outcome =
+        try FutureAwait.park(future = future)
         catch
           case interrupted: InterruptedException =>
             val _ = future.cancel() // async request; Exit deliberately not awaited

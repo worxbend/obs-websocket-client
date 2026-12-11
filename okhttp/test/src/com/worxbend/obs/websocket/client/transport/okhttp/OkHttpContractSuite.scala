@@ -41,3 +41,7 @@ class OkHttpContractSuite extends BackendContractSuite:
   ): Either[ObsError, A] =
     OkHttpReconnectingObsClient.run(config = config, policy = policy, options = options)(use = use)
   override protected def expectedCleanCloseCode: Option[Int] = Some(1005)
+
+  /** OkHttp decodes malformed UTF-8 leniently with replacement characters, so the JSON decoder rejects the Hello. */
+  override protected def malformedUtf8Error: ObsError =
+    ObsError.MalformedPayload(path = "$", message = "Malformed JSON")

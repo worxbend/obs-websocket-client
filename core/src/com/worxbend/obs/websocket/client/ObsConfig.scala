@@ -79,28 +79,37 @@ final case class ObsConfig(
     * 1-65535, non-positive deadlines and limits, and an invalid [[ReadinessPolicy]]. On success returns this config.
     */
   def validate: Either[ObsError, ObsConfig] =
-    URI
-      .create(uri)
-      .catching[IllegalArgumentException]
-      .left
-      .map(_ => TransportErrors.InvalidUri)
-      .flatMap: parsed =>
-        if !hasWebSocketAddress(parsed = parsed) || hasPrivateComponents(parsed = parsed) then
-          Left(
-            ObsError
-              .InvalidConfiguration(message = "Expected ws/wss URI with host, without credentials, query or fragment")
-          )
-        else if parsed.getPort != -1 && (parsed.getPort < ObsConfig.MinPort || parsed.getPort > ObsConfig.MaxPort) then
-          Left(
-            ObsError.InvalidConfiguration(message =
-              s"Explicit WebSocket port must be between ${ObsConfig.MinPort} and ${ObsConfig.MaxPort}"
-            )
-          )
-        else if List(connectionTimeout, handshakeTimeout, requestTimeout, shutdownTimeout).exists(_ <= Duration.Zero)
-        then Left(ObsError.InvalidConfiguration(message = "All deadlines must be positive"))
-        else if List(maxInFlight, outgoingCapacity, subscriptionCapacity, maxMessageBytes).exists(_ <= 0) then
-          Left(ObsError.InvalidConfiguration(message = "All buffer and message limits must be positive"))
-        else readiness.map(_.validate).getOrElse(Right(())).map(_ => this)
+    for
+      parsed <- parsedUri
+      _      <- validateUri(parsed = parsed)
+      _      <- validateLimits
+      _      <- readiness.fold[Either[ObsError, Unit]](Right(()))(_.validate)
+    yield this
+
+  private def parsedUri: Either[ObsError, URI] =
+    URI.create(uri).catching[IllegalArgumentException].left.map(_ => TransportErrors.InvalidUri)
+
+  /** Shape first, then the explicit port. */
+  private def validateUri(parsed: URI): Either[ObsError, Unit] =
+    if !hasWebSocketAddress(parsed = parsed) || hasPrivateComponents(parsed = parsed) then
+      Left(
+        ObsError.InvalidConfiguration(message = "Expected ws/wss URI with host, without credentials, query or fragment")
+      )
+    else if parsed.getPort != -1 && (parsed.getPort < ObsConfig.MinPort || parsed.getPort > ObsConfig.MaxPort) then
+      Left(
+        ObsError.InvalidConfiguration(message =
+          s"Explicit WebSocket port must be between ${ObsConfig.MinPort} and ${ObsConfig.MaxPort}"
+        )
+      )
+    else Right(())
+
+  /** Deadlines first, then buffer and message limits. */
+  private def validateLimits: Either[ObsError, Unit] =
+    if List(connectionTimeout, handshakeTimeout, requestTimeout, shutdownTimeout).exists(_ <= Duration.Zero) then
+      Left(ObsError.InvalidConfiguration(message = "All deadlines must be positive"))
+    else if List(maxInFlight, outgoingCapacity, subscriptionCapacity, maxMessageBytes).exists(_ <= 0) then
+      Left(ObsError.InvalidConfiguration(message = "All buffer and message limits must be positive"))
+    else Right(())
 
   private def hasWebSocketAddress(parsed: URI): Boolean =
     ObsConfig.WebSocketSchemes.contains(parsed.getScheme) && Option(parsed.getHost).nonEmpty
@@ -112,13 +121,9 @@ final case class ObsConfig(
     */
   private[client] def plaintextCredentialsExposed(password: Option[String]): Boolean =
     password.nonEmpty &&
-      URI
-        .create(uri)
-        .catching[IllegalArgumentException]
-        .toOption
-        .exists: parsed =>
-          parsed.getScheme == ObsConfig.PlaintextScheme &&
-            Option(parsed.getHost).exists(host => !ObsConfig.isLoopbackHost(host = host))
+      parsedUri.toOption.exists: parsed =>
+        parsed.getScheme == ObsConfig.PlaintextScheme &&
+          Option(parsed.getHost).exists(host => !ObsConfig.isLoopbackHost(host = host))
 
   private def hasPrivateComponents(parsed: URI): Boolean =
     Option(parsed.getUserInfo).nonEmpty || Option(parsed.getQuery).nonEmpty || Option(parsed.getFragment).nonEmpty

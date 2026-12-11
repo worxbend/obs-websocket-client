@@ -1,8 +1,8 @@
 package com.worxbend.obs.websocket.client.transport.pekko
 
-import java.util.concurrent.LinkedBlockingQueue
-import scala.concurrent.{ExecutionContext, Future}
-import scala.util.{Failure, Success, Try}
+import com.worxbend.obs.websocket.client.transport.FutureAwait
+import scala.concurrent.Future
+import scala.util.{Failure, Success}
 
 /** Blocks on backend futures while presenting the blocking `ObsTransport` seam. The calling (virtual) thread parks on
   * a one-shot queue fed by the completion callback, so a blocked wait is fully interruptible and the
@@ -14,9 +14,8 @@ import scala.util.{Failure, Success, Try}
   */
 private[pekko] object PekkoRunner:
   def await[A](future: => Future[A]): A =
-    val completion = new LinkedBlockingQueue[Try[A]]()
-    val _          = future.onComplete(result => completion.put(result))(using ExecutionContext.parasitic)
-    completion.take() match
+    val outcome = FutureAwait.park(future = future)
+    outcome match
       case Success(value) => value
       case Failure(error) =>
         throw error match

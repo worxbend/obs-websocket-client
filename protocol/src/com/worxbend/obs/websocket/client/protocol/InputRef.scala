@@ -13,6 +13,15 @@ final class InputRef private (val name: Field[String], val uuid: Field[String]):
   /** Builds a request that unmutes this input; sending it is the caller's responsibility. */
   def unmute: SetInputMute = SetInputMute(inputName = name, inputUuid = uuid, inputMuted = false)
 
+  /** Two references are equal when they select the same field with the same value. */
+  override def equals(other: Any): Boolean = other match
+    case that: InputRef => name == that.name && uuid == that.uuid
+    case _              => false
+
+  override def hashCode: Int = (name, uuid).##
+
+  override def toString: String = s"InputRef($name, $uuid)"
+
 object InputRef:
   /** Selects by name; returns a `ProtocolError` at `inputName` when `value` is blank. */
   def byName(value: String): Either[ProtocolError, InputRef] =

@@ -18,5 +18,8 @@ private[client] object TransportErrors:
   /** The connection closed, with the peer's close code when it sent one. Tests pin the text. */
   def closed(closeCode: Option[Int]): ObsError = ObsError.Transport(message = "WebSocket closed", closeCode = closeCode)
 
+  /** Connection acquisition exceeded `connectionTimeout`. Tests pin the text. */
+  val ConnectionTimedOut: ObsError = ObsError.Timeout(operation = "connection")
+
   /** The configured URI does not parse. Tests pin the text. */
   val InvalidUri: ObsError = ObsError.InvalidConfiguration(message = "Invalid WebSocket URI")

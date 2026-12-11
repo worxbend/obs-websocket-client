@@ -1,15 +1,10 @@
 package com.worxbend.obs.websocket.client.transport.fs2
 
 import cats.effect.IO
-import cats.effect.std.Dispatcher
 import com.worxbend.obs.websocket.client.transport.{JdkClientOptions, ShieldedAcquisition, TransportErrors}
 import com.worxbend.obs.websocket.client.{ObsClient, ObsConfig, ObsError, ObsSession}
-import Fs2Runner.given
 import ox.either.catching
-import ox.{resourceScope, uninterruptible, useInScope, ResourceScope}
-import scala.concurrent.Future
-import scala.util.{Success, Try}
-import scala.util.control.NonFatal
+import ox.{resourceScope, useInScope, ResourceScope}
 import sttp.capabilities.fs2.Fs2Streams
 import sttp.client4.httpclient.fs2.HttpClientFs2Backend
 import sttp.client4.ws.async.asWebSocketUnsafe
@@ -54,7 +49,7 @@ object Fs2ObsClient:
           resourceScope:
             clientOptions.buildChecked(connectionTimeout = valid.connectionTimeout).flatMap: built =>
               val client          = useInScope(built)(_.shutdownNow())
-              val ownedDispatcher = allocateDispatcher()
+              val ownedDispatcher = Fs2Dispatcher.allocate()
               connectValidated(
                 backend         = HttpClientFs2Backend.usingClient[IO](client = client, dispatcher = ownedDispatcher),
                 config          = valid,
@@ -178,47 +173,3 @@ object Fs2ObsClient:
       case Left(_)              => Left(TransportErrors.ConnectionFailed)
       case Right(Left(_))       => Left(TransportErrors.UpgradeRejected)
       case Right(Right(socket)) => Right(socket)
-
-  /** `unsafeRunSync` is `unsafeRunTimed(...).get`. On `InterruptedException` that path cancels without waiting, returns
-    * `None`, and the `.get` becomes `NoSuchElementException` with the interrupt flag cleared. A tuple already queued
-    * is not dequeued, and cancelling the completed fiber does not run `Resource.allocated`'s release.
-    */
-  private[fs2] def allocateDispatcher()(using ResourceScope): Dispatcher[IO] =
-    val (future, cancel) = Dispatcher.parallel[IO].allocated.unsafeToFutureCancelable()
-    val taken            =
-      try Fs2Runner.park(future = future)
-      catch
-        case interrupted: InterruptedException =>
-          try releaseInterruptedAllocation(pollPublished = () => future.value, cancel = cancel)
-          catch case NonFatal(error) => interrupted.addSuppressed(error)
-          finally Thread.currentThread().interrupt()
-          throw interrupted
-    val (dispatcher, releaseDispatcher) = Fs2Runner.unwrap(outcome = taken)
-    // Register only a release that was actually taken, before backend construction can fail. unsafeRunSync is safe
-    // here: Ox runs scope finalizers uninterruptibly, so the interrupt hazard described above cannot occur.
-    useInScope(dispatcher)(_ => releaseDispatcher.unsafeRunSync())
-
-  /** Cancel does not release a tuple that was already published. Run a taken release; otherwise wait until
-    * cancellation finalizers finish, then release a tuple that won that race.
-    */
-  private[fs2] def releaseInterruptedAllocation(
-    pollPublished: () => Option[Try[(Dispatcher[IO], IO[Unit])]],
-    cancel:        () => Future[Unit],
-  ): Unit =
-    def publishedRelease(): Option[IO[Unit]] = pollPublished().collect { case Success((_, release)) => release }
-    val cancellation                         = cancel()
-    publishedRelease() match
-      case Some(release) =>
-        try awaitEffect(release)
-        finally awaitFuture(cancellation)
-      case None =>
-        awaitFuture(cancellation)
-        publishedRelease().foreach(awaitEffect)
-
-  private def awaitEffect(effect: IO[Unit]): Unit =
-    val (future, _) = effect.unsafeToFutureCancelable()
-    awaitFuture(future)
-
-  private def awaitFuture(future: Future[Unit]): Unit =
-    uninterruptible:
-      Fs2Runner.unwrap(outcome = Fs2Runner.park(future = future))

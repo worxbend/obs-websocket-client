@@ -26,4 +26,4 @@ private[client] object ShieldedAcquisition:
         val result = acquire
         outcome.set(Some(result))
         result
-    withinDeadline.orElse(outcome.get()).getOrElse(Left(ObsError.Timeout(operation = "connection")))
+    withinDeadline.orElse(outcome.get()).getOrElse(Left(TransportErrors.ConnectionTimedOut))

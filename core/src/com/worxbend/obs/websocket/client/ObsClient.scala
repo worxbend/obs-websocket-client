@@ -69,16 +69,7 @@ object ObsClient:
           provisional.discoverVersion
             .flatMap: version =>
               SessionWire.availableRequests(version = version).map: available =>
-                use(
-                  new ObsSession(
-                    metadata     = initial.copy(availableRequests = available),
-                    config       = config,
-                    dependencies = dependencies,
-                    logic        = logic,
-                    ids          = ids,
-                    discovery    = Some(version),
-                  )
-                )
+                use(provisional.discovered(version = version, available = available))
     finally logic.closeUninterruptibly()
 
   /** Drains `outgoing` onto the socket until the channel closes or the transport fails. */

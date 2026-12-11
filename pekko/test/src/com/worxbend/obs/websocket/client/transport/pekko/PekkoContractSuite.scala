@@ -42,3 +42,12 @@ class PekkoContractSuite extends BackendContractSuite:
     PekkoReconnectingObsClient.run(config = config, policy = policy, options = options)(use = use)
   override protected def expectedCleanCloseCode: Option[Int] =
     Some(1000) // pekko-http completes the flow; sttp synthesizes 1000
+
+  /** pekko-http answers malformed UTF-8 with Close 1007 instead of an abrupt teardown. */
+  override protected def malformedUtf8CloseCode: Option[Int] = Some(1007)
+
+  /** Characterization: pekko-http's `ProtocolException` is not mapped to a transport error and reaches the receive
+    * defect boundary.
+    */
+  override protected def malformedUtf8Error: ObsError =
+    ObsError.InternalError(message = "Transport receive defect: org.apache.pekko.http.impl.engine.ws.ProtocolException")

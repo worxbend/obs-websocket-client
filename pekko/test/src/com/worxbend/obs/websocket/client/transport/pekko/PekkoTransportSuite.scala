@@ -275,15 +275,15 @@ class PekkoTransportSuite extends FunSuite:
       socket          = peer,
       maxMessageBytes = 1024,
       shutdownTimeout = 40.millis,
-      () => peer.abort(),
-      writeTimeout = 40.millis,
+      abortConnection = () => peer.abort(),
+      writeTimeout    = 40.millis,
     )
 
   test("write deadline aborts an uninterruptible foreign send before joining its worker"):
     val peer   = new BlockedPeer(frames = Nil)
     val result = ox.timeout(2.seconds)(blockedTransport(peer = peer).send(text = "{}"))
     assertEquals(result, Left(ObsError.Timeout(operation = "write")))
-    assert(peer.finished.await(10, java.util.concurrent.TimeUnit.SECONDS))
+    assert(peer.finished.await(10, TimeUnit.SECONDS))
 
   test("pong write deadline terminates receive without waiting for the next frame"):
     val peer = new BlockedPeer(frames = List(WebSocketFrame.ping))
@@ -291,12 +291,12 @@ class PekkoTransportSuite extends FunSuite:
       ox.timeout(2.seconds)(blockedTransport(peer = peer).receive()),
       Left(ObsError.Timeout(operation = "write")),
     )
-    assert(peer.finished.await(10, java.util.concurrent.TimeUnit.SECONDS))
+    assert(peer.finished.await(10, TimeUnit.SECONDS))
 
   test("close deadline aborts an uninterruptible close before joining its worker"):
     val peer = new BlockedPeer(frames = Nil)
     ox.timeout(2.seconds)(blockedTransport(peer = peer).close())
-    assert(peer.finished.await(10, java.util.concurrent.TimeUnit.SECONDS))
+    assert(peer.finished.await(10, TimeUnit.SECONDS))
 
   test("caller interruption aborts an in-progress write before the scope can join it"):
     val peer = new BlockedPeer(frames = Nil)
@@ -305,7 +305,7 @@ class PekkoTransportSuite extends FunSuite:
         val sending = ox.forkCancellable(blockedTransport(peer = peer).send(text = "{}"))
         peer.awaitWrite()
         val _ = sending.cancel()
-        assert(peer.finished.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        assert(peer.finished.await(10, TimeUnit.SECONDS))
 
   /** Models a foreign backend whose read blocks indefinitely until its socket is aborted. */
   final private class SilentPeer(frames: List[WebSocketFrame] = Nil) extends StubSocket:
@@ -339,7 +339,7 @@ class PekkoTransportSuite extends FunSuite:
       socket          = peer,
       maxMessageBytes = 1024,
       shutdownTimeout = shutdownTimeout,
-      () => peer.abort(),
+      abortConnection = () => peer.abort(),
       writeTimeout    = 1.second,
       readIdleTimeout = Some(deadline),
     )
@@ -410,8 +410,8 @@ class PekkoTransportSuite extends FunSuite:
       socket          = peer,
       maxMessageBytes = 1024,
       shutdownTimeout = 40.millis,
-      () => peer.abort(),
-      writeTimeout = 10.seconds,
+      abortConnection = () => peer.abort(),
+      writeTimeout    = 10.seconds,
     )
     val sending = new Thread(() => result.put(transport.send(text = "{}")))
     sending.setDaemon(true)
@@ -420,6 +420,6 @@ class PekkoTransportSuite extends FunSuite:
     transport.close()
     sending.join(5000)
     assert(!sending.isAlive, "The guarded send must finish promptly")
-    val sent = result.poll(5, java.util.concurrent.TimeUnit.SECONDS)
+    val sent = result.poll(5, TimeUnit.SECONDS)
     assert(sent != null, "The send must produce a result instead of dying with the foreign exception")
     assertEquals(sent, Left(ObsError.Transport(message = "WebSocket closed", closeCode = None)))

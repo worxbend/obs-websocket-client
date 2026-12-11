@@ -80,6 +80,10 @@ object StudioMonitor:
     * not replayable historical state. In a recovered generation, later state events are also only
     * invalidations for coalesced authoritative reads: OBS provides no event/snapshot ordering boundary.
     * OBS also does not provide an atomic cross-output snapshot/revision.
+    *
+    * A NonFatal exception thrown by `report`, by event reading or by snapshot work ends the monitor with
+    * `ObsError.InternalError("Studio monitor worker failed: <exception class>")`; only the class name is kept, for
+    * redaction. `InterruptedException` and fatal errors propagate.
     */
   def monitor(
     session:        ObsSession,
@@ -112,6 +116,8 @@ object StudioMonitor:
     * Default backend policy therefore has no read-idle deadline. An explicitly supplied `readIdleTimeout` still
     * fails silent receives (including HEALTHY quiet sessions); it is not a heartbeat. Half-open detection without
     * that tradeoff belongs to a backend's transport ping/pong policy, not timer-based application snapshots.
+    *
+    * Failures of `report`, event reading and snapshot work follow the [[monitor]] contract.
     */
   def run(
     config:         ObsConfig,

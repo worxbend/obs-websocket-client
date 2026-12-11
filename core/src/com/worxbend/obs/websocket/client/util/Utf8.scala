@@ -14,15 +14,17 @@ private[client] object Utf8:
       val current = text.charAt(index)
       if current <= 0x7f then total += 1
       else if current <= 0x7ff then total += 2
-      else if Character.isHighSurrogate(current) && index + 1 < text.length && Character.isLowSurrogate(
-          text.charAt(index + 1)
-        )
-      then
+      else if startsSurrogatePair(text = text, index = index) then
         total += 4
         index += 1
       else total += 3
       index += 1
     total
+
+  /** A high surrogate at `index` directly followed by a low surrogate. */
+  private inline def startsSurrogatePair(text: String, index: Int): Boolean =
+    Character.isHighSurrogate(text.charAt(index)) && index + 1 < text.length &&
+      Character.isLowSurrogate(text.charAt(index + 1))
 
   /** `traffic` records an `Int`. Past `Int.MaxValue` the count saturates; widen `Traffic.bytes` if one frame must stay
     * exact.

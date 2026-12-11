@@ -89,6 +89,17 @@ final class ObsSession private[client] (
                     )
         yield result
 
+  /** The final facade for this generation: same actor and correlation ids, with the discovered capability set. */
+  private[client] def discovered(version: JsonObject, available: Set[String]): ObsSession =
+    new ObsSession(
+      metadata     = metadata.copy(availableRequests = available),
+      config       = config,
+      dependencies = dependencies,
+      logic        = logic,
+      ids          = ids,
+      discovery    = Some(version),
+    )
+
   private[client] def discoverVersion: Either[ObsError, JsonObject] = config.readiness match
     case None         => rawRequest(requestType = "GetVersion")
     case Some(policy) =>
@@ -163,29 +174,31 @@ final class ObsSession private[client] (
   private def subscribe[A](eventTypes: Set[String], policy: OverflowPolicy, representation: EventRepresentation)(
     use: ObsSubscription => A
   ): Either[ObsError, A] =
+    withRegistration[Event, A](capacity = config.subscriptionCapacity)(register =
+      (id, channel, dropped) =>
+        _.subscribe(
+          id             = id,
+          channel        = channel,
+          types          = eventTypes,
+          policy         = policy,
+          representation = representation,
+          dropped        = dropped,
+        )
+    )(unregister = (id, channel) => _.unsubscribe(id = id, owner = channel)): (channel, dropped) =>
+      use(new ObsSubscription(channel = channel, losses = () => dropped.get(), nanoTime = dependencies.nanoTime))
+
+  /** Scoped actor registration shared by event and diagnostic subscriptions: allocate an id, a bounded channel and its
+    * drop counter, register them, run `use`, and always unregister on exit — even when registration was refused.
+    */
+  private def withRegistration[T, A](capacity: Int)(
+    register: (String, Channel[T], AtomicLong) => SessionLogic => Either[ObsError, Unit]
+  )(unregister: (String, Channel[T]) => SessionLogic => Unit)(use: (Channel[T], AtomicLong) => A): Either[ObsError, A] =
     // Seeds are not wire IDs: a repeated seed must still yield a unique subscription key.
     ids.next(seed = dependencies.nextRequestId()).flatMap: id =>
-      val channel = Channel.buffered[Event](config.subscriptionCapacity)
+      val channel = Channel.buffered[T](capacity)
       val dropped = new AtomicLong(0L)
-      try
-        ask(f =
-          _.subscribe(
-            id             = id,
-            channel        = channel,
-            types          = eventTypes,
-            policy         = policy,
-            representation = representation,
-            dropped        = dropped,
-          )
-        ).map: _ =>
-          use(
-            new ObsSubscription(
-              channel = channel,
-              () => dropped.get(),
-              nanoTime = dependencies.nanoTime,
-            )
-          )
-      finally uninterruptible(tellSafely(f = _.unsubscribe(id = id, owner = channel)))
+      try ask(f = register(id, channel, dropped)).map(_ => use(channel, dropped))
+      finally uninterruptible(tellSafely(f = unregister(id, channel)))
 
   /** Execute heterogeneous requests, preserving raw response data and each submitted position. Typed entries are
     * capability-checked like [[request]]; `RawRequest` entries bypass that check.
@@ -248,13 +261,10 @@ final class ObsSession private[client] (
   def withDiagnostics[A](capacity: Int = 128)(use: ObsDiagnosticsSubscription => A): Either[ObsError, A] =
     if capacity <= 0 then Left(ObsError.InvalidConfiguration(message = "Diagnostic capacity must be positive"))
     else
-      ids.next(seed = dependencies.nextRequestId()).flatMap: id =>
-        val channel = Channel.buffered[SessionDiagnostic](capacity)
-        val dropped = new AtomicLong(0L)
-        try
-          ask(f = _.subscribeDiagnostics(id = id, channel = channel, dropped = dropped)).map: _ =>
-            use(new ObsDiagnosticsSubscription(channel = channel, () => dropped.get()))
-        finally uninterruptible(tellSafely(f = _.unsubscribeDiagnostics(id = id, owner = channel)))
+      withRegistration[SessionDiagnostic, A](capacity = capacity)(register =
+        (id, channel, dropped) => _.subscribeDiagnostics(id = id, channel = channel, dropped = dropped)
+      )(unregister = (id, channel) => _.unsubscribeDiagnostics(id = id, owner = channel)): (channel, dropped) =>
+        use(new ObsDiagnosticsSubscription(channel = channel, losses = () => dropped.get()))
 
   /** The current connection phase, for observing lifecycle transitions without subscribing to diagnostics. */
   def state: Either[ObsError, ConnectionState] = ask(s => Right(s.phase))

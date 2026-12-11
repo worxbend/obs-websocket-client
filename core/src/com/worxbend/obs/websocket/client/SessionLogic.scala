@@ -198,12 +198,7 @@ final private[client] class SessionLogic(
 
   /** A queued request that timed out before the writer claimed it must not be sent. */
   def canSend(message: WireMessage): Boolean =
-    if terminated then false
-    else if isCorrelated(message = message) then
-      message.data.string(name = SessionWire.RequestIdField).exists(id =>
-        state.pending.get(id).exists(_.message eq message)
-      )
-    else true
+    !terminated && (!isCorrelated(message = message) || pendingFor(message = message).nonEmpty)
 
   /** A deterministic local send rejection completes only the affected request; the session stays alive. A message
     * that is not a request or batch fails the session, since Identify or Reidentify cannot be recovered. A request
@@ -212,13 +207,16 @@ final private[client] class SessionLogic(
   def sendRejected(message: WireMessage, error: ObsError): Unit =
     if !isCorrelated(message = message) then fail(error = error)
     else
-      message.data
-        .string(name = SessionWire.RequestIdField)
-        .toOption
-        .flatMap(id => state.pending.get(id).filter(_.message eq message).map(id -> _))
-        .foreach: (id, pending) =>
-          state = state.copy(pending = state.pending - id)
-          pending.reply.trySend(Left(error)).discard
+      pendingFor(message = message).foreach: (id, pending) =>
+        state = state.copy(pending = state.pending - id)
+        pending.reply.trySend(Left(error)).discard
+
+  /** The pending entry that owns this exact message, matched by identity so a stale message cannot claim a reused id. */
+  private def pendingFor(message: WireMessage): Option[(String, Pending)] =
+    message.data
+      .string(name = SessionWire.RequestIdField)
+      .toOption
+      .flatMap(id => state.pending.get(id).filter(_.message eq message).map(id -> _))
 
   /** Requests and batches carry a requestId that ties them to a pending reply. */
   private def isCorrelated(message: WireMessage): Boolean =

@@ -139,7 +139,7 @@ class PekkoLifetimeSuite extends FunSuite:
       val result = LocalWebSocketPeer.run(server = socket =>
         identifyAndDiscover(socket)
         completeClose(socket)): uri =>
-        val connection = PekkoConnectionFactory.create(system, 1.second)
+        val connection = PekkoConnectionFactory.create(system = system, connectionTimeout = 1.second)
         // The injected factory independently bounds acquisition, including an upgrade that never answers.
         val deadline = system.scheduler.scheduleOnce(2.seconds)(connection.abort())(using system.dispatcher)
         try
@@ -175,7 +175,7 @@ class PekkoLifetimeSuite extends FunSuite:
 
   test("native factory delegates ordinary HTTP requests to a real local HTTP peer"):
     val system     = ActorSystem("pekko-native-http-delegation")
-    val connection = PekkoConnectionFactory.create(system, 1.second)
+    val connection = PekkoConnectionFactory.create(system = system, connectionTimeout = 1.second)
     try
       val result = LocalWebSocketPeer.run(server = socket =>
         val headers = LocalWebSocketPeer.readHeaders(socket)
@@ -185,8 +185,8 @@ class PekkoLifetimeSuite extends FunSuite:
             .getBytes(java.nio.charset.StandardCharsets.UTF_8)
         )
         socket.getOutputStream.flush()): uri =>
-        val httpUri = sttp.model.Uri.parse(uri.replace("ws://", "http://") + "/delegated?check=1").toOption.get
-        PekkoRunner.await(sttp.client4.basicRequest.get(httpUri).readTimeout(1.second).send(connection.backend))
+        val httpUri = Uri.parse(uri.replace("ws://", "http://") + "/delegated?check=1").toOption.get
+        PekkoRunner.await(basicRequest.get(httpUri).readTimeout(1.second).send(connection.backend))
       assertEquals(result.code, sttp.model.StatusCode.Ok)
       assertEquals(result.body, Right("delegated"))
       assert(!system.whenTerminated.isCompleted)
@@ -196,7 +196,7 @@ class PekkoLifetimeSuite extends FunSuite:
 
   test("a native TCP reset mid-session surfaces as the retryable I/O error"):
     val system     = ActorSystem("pekko-native-reset")
-    val connection = PekkoConnectionFactory.create(system, 1.second)
+    val connection = PekkoConnectionFactory.create(system = system, connectionTimeout = 1.second)
     try
       val result = LocalWebSocketPeer.run(server = socket =>
         LocalWebSocketPeer.upgrade(socket)

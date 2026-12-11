@@ -170,7 +170,7 @@ final case class JsonObject(fields: Map[String, JsonValue])(private val parent: 
 
   /** Reads a required array field with elements left undecoded. */
   def array(name: String): Either[ProtocolError, Vector[JsonValue]] =
-    required(name = name, codec = ValueCodec.array(element = ValueCodec.json))
+    required(name = name, codec = ValueCodec.jsonArray)
 
   /** Reads a required boolean field. */
   def boolean(name: String): Either[ProtocolError, Boolean] = required(name = name, codec = ValueCodec.boolean)

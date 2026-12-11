@@ -9,6 +9,7 @@ import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
 import java.io.ByteArrayOutputStream
 import java.net.Socket
 import munit.FunSuite
+import TestResults.orFail
 import scala.collection.mutable
 import scala.concurrent.duration.*
 
@@ -19,8 +20,11 @@ class StudioMonitorSuite extends FunSuite:
     val _ = LocalWebSocketPeer.receive(socket = socket) // Identify
     LocalWebSocketPeer.send(socket = socket, text = """{"op":2,"d":{"negotiatedRpcVersion":1}}""")
     // The internal capability probe ObsClient.run sends before invoking user code.
-    val probe = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get.data
-    val id    = probe.string(name = "requestId").toOption.get
+    val probe = orFail(
+      result = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2),
+      what   = "decode client frame",
+    ).data
+    val id = orFail(result = probe.string(name = "requestId"), what = "requestId")
     LocalWebSocketPeer.send(
       socket = socket,
       text   =
@@ -47,9 +51,12 @@ class StudioMonitorSuite extends FunSuite:
     * answering it first also proves to this peer that subsequent events will be delivered, not dropped.
     */
   private def streamStatus(socket: Socket, result: Boolean, skipped: Int, total: Int): Unit =
-    val request = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get.data
-    val kind    = request.string(name = "requestType").toOption.get
-    val id      = request.string(name = "requestId").toOption.get
+    val request = orFail(
+      result = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2),
+      what   = "decode client frame",
+    ).data
+    val kind = orFail(result = request.string(name = "requestType"), what = "requestType")
+    val id   = orFail(result = request.string(name = "requestId"), what = "requestId")
     assertEquals(kind, "GetStreamStatus")
     val status =
       if result then """{"result":true,"code":100}"""
@@ -297,9 +304,12 @@ class StudioMonitorSuite extends FunSuite:
     val result = LocalWebSocketPeer.run(server = socket =>
       greet(socket, availableRequests = "\"GetVersion\",\"GetStreamStatus\",\"GetRecordStatus\"")
       streamStatus(socket, result     = true, skipped = 5, total = 100)
-      val request = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get.data
+      val request = orFail(
+        result = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2),
+        what   = "decode client frame",
+      ).data
       assertEquals(request.string(name = "requestType"), Right("GetRecordStatus"))
-      val id = request.string(name = "requestId").toOption.get
+      val id = orFail(result = request.string(name = "requestId"), what = "requestId")
       LocalWebSocketPeer.send(
         socket,
         s"""{"op":7,"d":{"requestType":"GetRecordStatus","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":{"outputActive":false,"outputPaused":false,"outputTimecode":"00:00:00.000","outputDuration":0,"outputBytes":0}}}""",

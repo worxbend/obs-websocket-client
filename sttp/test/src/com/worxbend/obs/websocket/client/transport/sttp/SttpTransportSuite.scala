@@ -8,36 +8,66 @@ import _root_.sttp.monad.{IdentityMonad, MonadError}
 import _root_.sttp.shared.Identity
 import _root_.sttp.ws.{WebSocket, WebSocketClosed, WebSocketException, WebSocketFrame}
 import java.io.IOException
-import java.util.concurrent.ExecutionException
+import java.util.concurrent.{ExecutionException, Semaphore, TimeUnit}
 import munit.FunSuite
 import scala.concurrent.duration.*
 
 class SttpTransportSuite extends FunSuite:
-  private val incomingSizeLimitMessage: String = "Incoming message exceeds configured byte limit"
-  private val closedWebSocketMessage: String   = "WebSocket closed"
+  private val incomingSizeLimitMessage: String   = "Incoming message exceeds configured byte limit"
+  private val closedWebSocketMessage: String     = "WebSocket closed"
+  private val peerReleaseTimeout: FiniteDuration = 5.seconds
 
-  final private class Peer(frames: List[WebSocketFrame], failure: Option[Exception] = None) extends WebSocket[Identity]:
-    private var remaining                  = frames
-    var sent: List[WebSocketFrame]         = Nil
-    override def receive(): WebSocketFrame = failure match
-      case Some(error) => throw error
-      case None        =>
-        val frame = remaining.head
-        remaining = remaining.tail
-        frame
-    override def send(frame: WebSocketFrame, isContinuation: Boolean): Unit =
-      failure.foreach(throw _)
-      sent = sent :+ frame
+  /** Scripted peer: replays `frames` in order and fails the test if a read outruns the script. */
+  abstract private class FakeSocket(frames: List[WebSocketFrame]) extends WebSocket[Identity]:
+    private var remaining                             = frames
     override def isOpen(): Boolean                    = true
     override val upgradeHeaders: Headers              = Headers(Nil)
     implicit override val monad: MonadError[Identity] = IdentityMonad
+    protected def hasNextFrame: Boolean               = remaining.nonEmpty
+    protected def nextFrame(): WebSocketFrame         = remaining match
+      case frame :: rest =>
+        remaining = rest
+        frame
+      case Nil => fail("peer script exhausted")
 
-  private def transport(peer: Peer, limit: Int = 1024): SttpTransport =
+  /** Waits for an abort to release `gate`, ignoring interruption like a foreign backend does, but gives up after
+    * [[peerReleaseTimeout]] so a missing abort fails the test instead of hanging it. Restores the interrupt flag.
+    */
+  private def awaitRelease(gate: Semaphore): Boolean =
+    val deadline    = System.nanoTime() + peerReleaseTimeout.toNanos
+    var interrupted = false
+    var acquired    = false
+    var waiting     = true
+    while waiting do
+      try
+        acquired = gate.tryAcquire(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)
+        waiting  = false
+      catch case _: InterruptedException => interrupted = true
+    if interrupted then Thread.currentThread().interrupt()
+    acquired
+
+  final private class Peer(frames: List[WebSocketFrame], failure: Option[Exception] = None) extends FakeSocket(frames):
+    var sent: List[WebSocketFrame]         = Nil
+    override def receive(): WebSocketFrame = failure match
+      case Some(error) => throw error
+      case None        => nextFrame()
+    override def send(frame: WebSocketFrame, isContinuation: Boolean): Unit =
+      failure.foreach(throw _)
+      sent = sent :+ frame
+
+  private def transport(
+    peer:            WebSocket[Identity],
+    limit:           Int = 1024,
+    abort:           () => Unit = () => (),
+    shutdownTimeout: FiniteDuration = 1.second,
+    writeTimeout:    FiniteDuration = SttpOptions.DefaultWriteTimeout,
+  ): SttpTransport =
     new SttpTransport(
       socket          = new SyncWebSocket(peer),
       maxMessageBytes = limit,
-      shutdownTimeout = 1.second,
-      abortConnection = () => (),
+      shutdownTimeout = shutdownTimeout,
+      abortConnection = abort,
+      writeTimeout    = writeTimeout,
     )
 
   test("fragmented text is reassembled across ping and pong control frames"):
@@ -63,12 +93,7 @@ class SttpTransportSuite extends FunSuite:
   test("incoming limit breach aborts the connection"):
     var aborted = false
     val peer    = new Peer(frames = List(WebSocketFrame.Text("é", false, None), WebSocketFrame.text("é")))
-    val socket  = new SttpTransport(
-      socket          = new SyncWebSocket(peer),
-      maxMessageBytes = 3,
-      shutdownTimeout = 1.second,
-      () => aborted = true,
-    )
+    val socket  = transport(peer = peer, limit = 3, abort = () => aborted = true)
     assertEquals(socket.receive(), Left(ObsError.MessageTooLarge(message = incomingSizeLimitMessage)))
     assert(aborted)
 
@@ -117,7 +142,7 @@ class SttpTransportSuite extends FunSuite:
     val closed = WebSocketClosed(frame = Some(WebSocketFrame.Close(statusCode = 4009, reasonText = "secret")))
     assertEquals(
       transport(peer = new Peer(frames = Nil, failure = Some(new ExecutionException(closed)))).receive(),
-      Left(ObsError.Transport(message = "WebSocket closed", closeCode = Some(4009))),
+      Left(ObsError.Transport(message = closedWebSocketMessage, closeCode = Some(4009))),
     )
 
   test("failed future with non-I/O cause stays a redacted operation failure"):
@@ -178,28 +203,18 @@ class SttpTransportSuite extends FunSuite:
   test("forced cleanup runs even when close fails"):
     var aborted = false
     val peer    = new Peer(frames = Nil, failure = Some(new IOException("close failed")))
-    val socket  = new SttpTransport(
-      socket          = new SyncWebSocket(peer),
-      maxMessageBytes = 1024,
-      shutdownTimeout = 1.second,
-      () => aborted = true,
-    )
+    val socket  = transport(peer = peer, abort = () => aborted = true)
     socket.close()
     assert(aborted)
 
   test("close restores interruption and still aborts instead of throwing"):
     var aborted = false
     val peer    = new Peer(frames = Nil, failure = Some(new InterruptedException("teardown")))
-    val socket  = new SttpTransport(
-      socket          = new SyncWebSocket(peer),
-      maxMessageBytes = 1024,
-      shutdownTimeout = 1.second,
-      () => aborted = true,
-    )
-    socket.close()
-    assert(aborted)
-    assert(Thread.currentThread().isInterrupted)
-    val _ = Thread.interrupted()
+    val socket  = transport(peer = peer, abort = () => aborted = true)
+    try
+      socket.close()
+      assert(aborted)
+    finally assert(Thread.interrupted(), "close must restore the interrupt flag")
 
   test("incoming limit counts large fragments without materializing encoded copies"):
     val fragment = "é" * 3000
@@ -244,24 +259,16 @@ class SttpTransportSuite extends FunSuite:
     )
 
   /** Models a foreign backend whose write ignores interruption but unblocks when its socket is aborted. */
-  final private class BlockedPeer(frames: List[WebSocketFrame]) extends WebSocket[Identity]:
+  final private class BlockedPeer(frames: List[WebSocketFrame]) extends FakeSocket(frames):
     private val started                    = ox.channels.Channel.buffered[Unit](1)
-    private val released                   = new java.util.concurrent.Semaphore(0)
-    private var remaining                  = frames
+    private val released                   = new Semaphore(0)
     val finished                           = new java.util.concurrent.atomic.AtomicBoolean(false)
-    override def receive(): WebSocketFrame =
-      val frame = remaining.head
-      remaining = remaining.tail
-      frame
+    override def receive(): WebSocketFrame = nextFrame()
     override def send(frame: WebSocketFrame, isContinuation: Boolean): Unit =
       val _ = started.trySendOrClosed(())
-      released.acquireUninterruptibly()
-      finished.set(true)
-    def awaitWrite(): Unit                            = started.receive()
-    def abort(): Unit                                 = released.release(10)
-    override def isOpen(): Boolean                    = true
-    override val upgradeHeaders: Headers              = Headers(Nil)
-    implicit override val monad: MonadError[Identity] = IdentityMonad
+      finished.set(awaitRelease(gate = released))
+    def awaitWrite(): Unit = started.receive()
+    def abort(): Unit      = released.release(10)
 
   private def blockedTransport(peer: BlockedPeer): SttpTransport =
     new SttpTransport(
@@ -300,28 +307,22 @@ class SttpTransportSuite extends FunSuite:
       assert(peer.finished.get())
 
   /** Models a foreign backend whose read blocks indefinitely until its socket is aborted. */
-  final private class SilentPeer(frames: List[WebSocketFrame] = Nil) extends WebSocket[Identity]:
+  final private class SilentPeer(frames: List[WebSocketFrame] = Nil) extends FakeSocket(frames):
     private val started                    = ox.channels.Channel.buffered[Unit](1)
-    private val gate                       = new java.util.concurrent.Semaphore(0)
-    private var remaining                  = frames
+    private val gate                       = new Semaphore(0)
     var aborted                            = false
     override def receive(): WebSocketFrame =
-      if remaining.nonEmpty then
-        val frame = remaining.head
-        remaining = remaining.tail
-        frame
+      if hasNextFrame then nextFrame()
       else
         val _ = started.trySendOrClosed(())
-        gate.acquireUninterruptibly()
+        // `aborted` already records whether the release came from abort(); a timeout leaves it false.
+        val _ = awaitRelease(gate = gate)
         throw new IOException("read aborted")
     override def send(frame: WebSocketFrame, isContinuation: Boolean): Unit = ()
     def awaitRead(): Unit                                                   = started.receive()
     def abort(): Unit                                                       =
       aborted = true
       gate.release(10)
-    override def isOpen(): Boolean                    = true
-    override val upgradeHeaders: Headers              = Headers(Nil)
-    implicit override val monad: MonadError[Identity] = IdentityMonad
 
   private def idleTransport(
     peer:            SilentPeer,
@@ -378,36 +379,34 @@ class SttpTransportSuite extends FunSuite:
     assert(peer.aborted)
 
   /** Models a backend operation that fails with an unmapped exception type once the abort lands. */
-  final private class CancellingPeer extends WebSocket[Identity]:
-    private val started                                                     = new java.util.concurrent.Semaphore(0)
-    private val released                                                    = new java.util.concurrent.Semaphore(0)
+  final private class CancellingPeer extends FakeSocket(frames = Nil):
+    private val started                                                     = new Semaphore(0)
+    private val released                                                    = new Semaphore(0)
     override def receive(): WebSocketFrame                                  = throw new UnsupportedOperationException
     override def send(frame: WebSocketFrame, isContinuation: Boolean): Unit =
       started.release()
-      released.acquireUninterruptibly()
+      // The test asserts the mapped send result; a missing abort surfaces there after the bounded wait.
+      val _ = awaitRelease(gate = released)
       throw new java.util.concurrent.CancellationException("pool cancelled after abort")
-    def awaitSend(): Unit                             = started.acquire()
-    def abort(): Unit                                 = released.release(10)
-    override def isOpen(): Boolean                    = true
-    override val upgradeHeaders: Headers              = Headers(Nil)
-    implicit override val monad: MonadError[Identity] = IdentityMonad
+    def awaitSend(): Unit = assert(started.tryAcquire(5, TimeUnit.SECONDS))
+    def abort(): Unit     = released.release(10)
 
   test("a post-abort write failure maps to a transport error instead of a foreign defect"):
-    val peer      = new CancellingPeer
-    val result    = new java.util.concurrent.LinkedBlockingQueue[Either[ObsError, Unit]]()
-    val transport = new SttpTransport(
-      socket          = new SyncWebSocket(peer),
-      maxMessageBytes = 1024,
+    val peer   = new CancellingPeer
+    val result = new java.util.concurrent.LinkedBlockingQueue[Either[ObsError, Unit]]()
+    val socket = transport(
+      peer            = peer,
+      abort           = () => peer.abort(),
       shutdownTimeout = 40.millis,
-      () => peer.abort(),
-      writeTimeout = 10.seconds,
+      writeTimeout    = 10.seconds,
     )
-    val sending = new Thread(() => result.put(transport.send(text = "{}")))
+    val sending = new Thread(() => result.put(socket.send(text = "{}")))
+    sending.setDaemon(true)
     sending.start()
     peer.awaitSend()
-    transport.close()
+    socket.close()
     sending.join(5000)
     assert(!sending.isAlive, "The guarded send must finish promptly")
     val sent = result.poll(5, java.util.concurrent.TimeUnit.SECONDS)
     assert(sent != null, "The send must produce a result instead of dying with the foreign exception")
-    assertEquals(sent, Left(ObsError.Transport(message = "WebSocket closed", closeCode = None)))
+    assertEquals(sent, Left(ObsError.Transport(message = closedWebSocketMessage, closeCode = None)))

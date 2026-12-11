@@ -42,7 +42,7 @@ object Screenshot:
     * `maxBytes`.
     */
   def decode(dataUri: String, maxBytes: Int = DefaultMaxBytes): Either[ProtocolError, Screenshot] =
-    val separator = dataUri.indexOf(',')
+    val separator = dataUri.indexOf(',', 0, math.min(dataUri.length, MaxHeaderLength + 1))
     if maxBytes <= 0 then Left(ProtocolError(path = "maxBytes", message = "Must be positive"))
     else if separator < 0 || separator > MaxHeaderLength then invalid(message = NotDataUri)
     else

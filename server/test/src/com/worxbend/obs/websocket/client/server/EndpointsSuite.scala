@@ -8,6 +8,7 @@ import _root_.sttp.tapir.PublicEndpoint
 import _root_.sttp.tapir.client.sttp4.SttpClientInterpreter
 import _root_.sttp.tapir.server.stub4.TapirSyncStubInterpreter
 import ch.qos.logback.classic.spi.ILoggingEvent
+import TestResults.orFail
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
 
@@ -171,8 +172,11 @@ class EndpointsSuite extends munit.FunSuite:
     def serve(socket: java.net.Socket): Unit =
       handshake(socket = socket)
       for _ <- 1 to getVersionRequests do
-        val request = protocol.Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get
-        val id      = request.data.string(name = "requestId").toOption.get
+        val request = orFail(
+          result = protocol.Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2),
+          what   = "decode client frame",
+        )
+        val id = orFail(result = request.data.string(name = "requestId"), what = "requestId")
         LocalWebSocketPeer.send(
           socket = socket,
           text   =

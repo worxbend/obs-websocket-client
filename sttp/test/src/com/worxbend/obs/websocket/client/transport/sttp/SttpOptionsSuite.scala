@@ -38,12 +38,15 @@ class SttpOptionsSuite extends FunSuite:
     assertEquals(SttpOptions().readIdleTimeout, None)
     val liveness = SttpOptions(readIdleTimeout = Some(30.seconds))
     assertEquals(liveness.validate, Right(liveness))
-    assert(liveness.toString.contains("readIdleTimeout=Some(30 seconds)"))
+    assertEquals(
+      liveness.toString,
+      "SttpOptions(writeTimeout=10 seconds, headers=<redacted>, readIdleTimeout=Some(30 seconds))",
+    )
     val invalid = Left(ObsError.InvalidConfiguration(message = "Read idle deadline must be positive"))
     assertEquals(SttpOptions(readIdleTimeout = Some(Duration.Zero)).validate, invalid)
     assertEquals(SttpOptions(readIdleTimeout = Some((-1).second)).validate, invalid)
 
-  test("custom upgrade header reaches a real peer without redirects or response disclosure"):
+  test("Authorization upgrade header reaches a real peer"):
     def reject(socket: java.net.Socket): Unit =
       val headers = LocalWebSocketPeer.rejectUpgrade(socket = socket, status = "403 Forbidden")
       assert(headers.toLowerCase.contains("authorization: bearer secret\r\n"))

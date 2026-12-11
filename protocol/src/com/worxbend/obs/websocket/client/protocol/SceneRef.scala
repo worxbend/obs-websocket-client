@@ -25,6 +25,15 @@ final class SceneRef private (val name: Field[String], val uuid: Field[String]):
   def hide(item: SceneItemId): SetSceneItemEnabled =
     SetSceneItemEnabled(sceneName = name, sceneUuid = uuid, sceneItemId = item.value, sceneItemEnabled = false)
 
+  /** Two references are equal when they select the same field with the same value. */
+  override def equals(other: Any): Boolean = other match
+    case that: SceneRef => name == that.name && uuid == that.uuid
+    case _              => false
+
+  override def hashCode: Int = (name, uuid).##
+
+  override def toString: String = s"SceneRef($name, $uuid)"
+
 object SceneRef:
   /** Selects by name; returns a `ProtocolError` at `sceneName` when `value` is blank. */
   def byName(value: String): Either[ProtocolError, SceneRef] =

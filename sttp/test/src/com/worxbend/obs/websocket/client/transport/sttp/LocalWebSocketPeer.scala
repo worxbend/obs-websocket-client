@@ -32,8 +32,8 @@ private[client] object LocalWebSocketPeer:
 
   def upgrade(socket: Socket): Unit = acceptUpgrade(socket = socket, request = readHeaders(socket = socket))
 
-  /** Answers an already-read upgrade `request` with `101 Switching Protocols`. */
-  def acceptUpgrade(socket: Socket, request: String): Unit =
+  /** Answers an already-read upgrade `request` with `101 Switching Protocols`, appending `extraHeaders` lines. */
+  def acceptUpgrade(socket: Socket, request: String, extraHeaders: Vector[String] = Vector.empty): Unit =
     val key    = request.split("\r\n").find(_.toLowerCase.startsWith("sec-websocket-key:")).get.split(":", 2)(1).trim
     val accept = Base64.getEncoder.encodeToString(
       MessageDigest
@@ -41,7 +41,8 @@ private[client] object LocalWebSocketPeer:
         .digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").getBytes(UTF_8))
     )
     val response =
-      s"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n"
+      s"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n${extraHeaders.map(_ +
+          "\r\n").mkString}\r\n"
     socket.getOutputStream.write(response.getBytes(UTF_8))
     socket.getOutputStream.flush()
 
@@ -69,31 +70,59 @@ private[client] object LocalWebSocketPeer:
     length >= 4 && header.charAt(length - 4) == '\r' && header.charAt(length - 3) == '\n' &&
     header.charAt(length - 2) == '\r' && header.charAt(length - 1) == '\n'
 
-  def send(socket: Socket, text: String, opcode: Int = 1, finalFragment: Boolean = true): Unit =
-    val bytes = text.getBytes(UTF_8)
-    val out   = socket.getOutputStream
-    out.write((if finalFragment then 128 else 0) | opcode)
-    if bytes.length < 126 then out.write(bytes.length)
-    else if bytes.length < 65536 then
+  /** RFC 6455 frame opcodes. */
+  object Opcode:
+    val Continuation: Int = 0
+    val Text: Int         = 1
+    val Close: Int        = 8
+    val Ping: Int         = 9
+    val Pong: Int         = 10
+
+  /** First-byte FIN bit; marks the final fragment of a message. */
+  val Fin: Int = 0x80
+
+  /** The OBS Hello (op 0) this peer sends when no authentication is required. */
+  val Hello: String = """{"op":0,"d":{"obsWebSocketVersion":"5.6.3","rpcVersion":1}}"""
+
+  /** The OBS Identified (op 2) reply to a client Identify. */
+  val Identified: String = """{"op":2,"d":{"negotiatedRpcVersion":1}}"""
+
+  def send(socket: Socket, text: String, opcode: Int = Opcode.Text, finalFragment: Boolean = true): Unit =
+    sendRaw(socket = socket, firstByte = (if finalFragment then Fin else 0) | opcode, payload = text.getBytes(UTF_8))
+
+  /** A final text frame carrying arbitrary bytes, including malformed UTF-8 that `send` cannot encode. */
+  def sendRawText(socket: Socket, bytes: Array[Byte]): Unit =
+    sendRaw(socket = socket, firstByte = Fin | Opcode.Text, payload = bytes)
+
+  /** An unmasked frame with an explicit first byte, so tests can set RSV bits or any opcode. */
+  def sendRaw(socket: Socket, firstByte: Int, payload: Array[Byte]): Unit =
+    val out = socket.getOutputStream
+    out.write(firstByte)
+    if payload.length < 126 then out.write(payload.length)
+    else if payload.length < 65536 then
       out.write(126)
-      out.write(bytes.length >> 8)
-      out.write(bytes.length & 255)
+      out.write(payload.length >> 8)
+      out.write(payload.length & 255)
     else
       out.write(127)
-      (56 to 0 by -8).foreach(shift => out.write((bytes.length.toLong >> shift).toInt & 255))
-    out.write(bytes)
+      (56 to 0 by -8).foreach(shift => out.write((payload.length.toLong >> shift).toInt & 255))
+    out.write(payload)
     out.flush()
 
   /** Close frame carrying an arbitrary status code, which text payloads cannot encode. */
   def sendClose(socket: Socket, statusCode: Int): Unit =
-    val out = socket.getOutputStream
-    out.write(136) // FIN + Close opcode
-    out.write(2)
-    out.write(statusCode >> 8)
-    out.write(statusCode & 255)
-    out.flush()
+    sendRaw(
+      socket    = socket,
+      firstByte = Fin | Opcode.Close,
+      payload   = Array((statusCode >> 8).toByte, statusCode.toByte),
+    )
 
   def receive(socket: Socket): (Int, String) =
+    val (opcode, payload) = receiveBytes(socket = socket)
+    (opcode, new String(payload, UTF_8))
+
+  /** Reads one client frame and returns its opcode and unmasked payload bytes. */
+  def receiveBytes(socket: Socket): (Int, Array[Byte]) =
     val input = socket.getInputStream
     val first = input.read()
     require(first >= 0, "Client closed before frame")
@@ -110,22 +139,28 @@ private[client] object LocalWebSocketPeer:
       while index < data.length do
         data(index) = (data(index) ^ mask(index % 4)).toByte
         index += 1
-    (first & 15, new String(data, UTF_8))
+    (first & 15, data)
+
+  /** Reads the next frame and decodes it as an OBS wire message. */
+  def receiveMessage(socket: Socket): WireMessage = Protocol.decode(text = receive(socket = socket)._2).rightValue
+
+  /** Asserts that the next frame the client sends is a Close. */
+  def expectClose(socket: Socket)(using munit.Location): Unit =
+    munit.Assertions.assertEquals(receive(socket = socket)._1, Opcode.Close, "Expected a Close frame")
 
   /** Upgrades, sends the OBS Hello, expects Identify (op 1), and answers Identified. */
   def identify(socket: Socket): Unit =
     upgrade(socket = socket)
-    send(socket    = socket, text = """{"op":0,"d":{"obsWebSocketVersion":"5.6.3","rpcVersion":1}}""")
-    require(decode(socket = socket).op == 1, "Expected Identify")
-    send(socket = socket, text = """{"op":2,"d":{"negotiatedRpcVersion":1}}""")
+    send(socket    = socket, text = Hello)
+    require(receiveMessage(socket = socket).op == 1, "Expected Identify")
+    send(socket = socket, text = Identified)
 
-  /** Reads the client's GetVersion discovery request and answers it with an empty request catalog. */
-  def answerDiscovery(socket: Socket): Unit =
-    val id = decode(socket = socket).data.string(name = "requestId").rightValue
+  /** Reads the client's GetVersion discovery request and answers it with `availableRequests` as the catalog. */
+  def answerDiscovery(socket: Socket, availableRequests: Vector[String] = Vector.empty): Unit =
+    val id       = receiveMessage(socket = socket).data.string(name = "requestId").rightValue
+    val requests = availableRequests.map(name => s""""$name"""").mkString(",")
     send(
       socket = socket,
       text   =
-        s"""{"op":7,"d":{"requestType":"GetVersion","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":{"availableRequests":[]}}}""",
+        s"""{"op":7,"d":{"requestType":"GetVersion","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":{"availableRequests":[$requests]}}}""",
     )
-
-  private def decode(socket: Socket): WireMessage = Protocol.decode(text = receive(socket = socket)._2).rightValue

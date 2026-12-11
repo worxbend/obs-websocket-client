@@ -31,7 +31,7 @@ class Utf8Suite extends FunSuite:
     check(text = of(0x1f600))
     check(text = of(0x61, 0x1f600, 0x62, 0x10ffff))
 
-  test("unpaired surrogates count as the 3-byte U+FFFD replacement character"):
+  test("unpaired surrogates count as a conservative 3-byte upper bound"):
     assertEquals(Utf8.encodedLength(text = of(0xd800)), 3L) // lone high surrogate
     assertEquals(Utf8.encodedLength(text = of(0xdc00)), 3L) // lone low surrogate
     assertEquals(Utf8.encodedLength(text = of(0xd800, 0x78)), 4L) // high surrogate followed by a BMP character

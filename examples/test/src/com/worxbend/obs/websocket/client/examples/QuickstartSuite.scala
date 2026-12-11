@@ -6,6 +6,7 @@ import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
 import java.io.ByteArrayOutputStream
 import java.net.Socket
 import munit.FunSuite
+import TestResults.orFail
 
 class QuickstartSuite extends FunSuite:
   private def serve(socket: Socket): Unit =
@@ -17,10 +18,13 @@ class QuickstartSuite extends FunSuite:
     // invoking user code, then Quickstart's own GetVersion and GetSceneList. The probe has no shared named
     // constant; removing it or the discovery requests requires adjusting this count.
     for _ <- 1 to 3 do
-      val request = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get.data
-      val kind    = request.string(name = "requestType").toOption.get
-      val id      = request.string(name = "requestId").toOption.get
-      val data    = if kind == "GetVersion" then
+      val request = orFail(
+        result = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2),
+        what   = "decode client frame",
+      ).data
+      val kind = orFail(result = request.string(name = "requestType"), what = "requestType")
+      val id   = orFail(result = request.string(name = "requestId"), what = "requestId")
+      val data = if kind == "GetVersion" then
         """{"obsVersion":"32.0","obsWebSocketVersion":"5.7.0","rpcVersion":1,"availableRequests":["GetVersion","GetSceneList"],"supportedImageFormats":["png"],"platform":"linux","platformDescription":"test peer"}"""
       else
         """{"currentProgramSceneName":null,"currentProgramSceneUuid":null,"currentPreviewSceneName":null,"currentPreviewSceneUuid":null,"scenes":[]}"""

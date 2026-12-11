@@ -187,6 +187,18 @@ class ObjectModelSuite extends FunSuite:
     assertEquals(inputUuid.name, Field.Missing)
     assertEquals(inputUuid.uuid, Field.Value(value = "input-id"))
 
+  test("name and UUID references have value equality, hashing and a readable toString"):
+    val scene = SceneRef.byName(value = "A").orFail
+    assertEquals(scene, SceneRef.byName(value = "A").orFail)
+    assertEquals(scene.hashCode, SceneRef.byName(value = "A").orFail.hashCode)
+    assertNotEquals(scene, SceneRef.byUuid(value = "A").orFail)
+    assertEquals(scene.toString, "SceneRef(Value(A), Missing)")
+    val input = InputRef.byName(value = "A").orFail
+    assertEquals(input, InputRef.byName(value = "A").orFail)
+    assertEquals(input.hashCode, InputRef.byName(value = "A").orFail.hashCode)
+    assertNotEquals(input, InputRef.byUuid(value = "A").orFail)
+    assertEquals(input.toString, "InputRef(Value(A), Missing)")
+
   test("scene-item identifiers reject fractional and negative numbers without narrowing"):
     val notNonnegativeInteger = Left(ProtocolError(path = "sceneItemId", message = "Expected a nonnegative integer"))
     assertEquals(SceneItemId.from(value = BigDecimal(-1)), notNonnegativeInteger)

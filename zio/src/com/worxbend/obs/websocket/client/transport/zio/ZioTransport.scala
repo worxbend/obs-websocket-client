@@ -12,8 +12,8 @@ import sttp.ws.{WebSocket, WebSocketClosed, WebSocketFrame}
   * requests cancellation of the underlying ZIO fiber, and `abortConnection` unblocks an effect that ignores it.
   *
   * The ZIO backend delivers decoded strings over the same JDK WebSocket as the sync backend, so original UTF-8 bytes
-  * are unavailable here. Strict rejection of malformed wire UTF-8 therefore depends on the backend's decoding, exactly
-  * as documented for the sttp sync transport. Size enforcement also matches the sttp sync transport: frames arrive
+  * are unavailable here. The JDK client rejects malformed UTF-8 by failing the receive with `ProtocolException`, which
+  * surfaces as the redacted I/O transport error. Size enforcement also matches the sttp sync transport: frames arrive
   * individually, the byte limit is checked per fragment, and a breach aborts the connection.
   */
 final private[zio] class ZioTransport(

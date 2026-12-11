@@ -8,6 +8,9 @@ import java.util.Base64
 object Authentication:
   /** OBS v5 challenge response. Hash inputs live in byte arrays that are wiped before returning, so no intermediate
     * secret is retained or logged. The caller keeps ownership of `password` and wipes it after the call.
+    *
+    * `password` must hold the UTF-8 encoding of the OBS password. `salt` and `challenge` are the Base64 strings from
+    * Hello and are encoded as UTF-8 here. Returns the Base64 `authentication` string for Identify.
     */
   def compute(password: Array[Byte], salt: String, challenge: String): String =
     val digest       = MessageDigest.getInstance("SHA-256")

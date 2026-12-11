@@ -2,55 +2,18 @@ package com.worxbend.obs.websocket.client.transport.sttp
 
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
 import com.worxbend.obs.websocket.client.transport.JdkClientOptions
-import com.worxbend.obs.websocket.client.protocol.Protocol
 import munit.FunSuite
 import scala.concurrent.duration.*
-import _root_.sttp.client4.testing.WebSocketSyncBackendStub
+import _root_.sttp.client4.testing.{ResponseStub, WebSocketSyncBackendStub}
+import _root_.sttp.client4.UriContext
 
 class SttpClientSuite extends FunSuite:
   private val noConnectionMessage: String = "No connection acquired"
 
-  private val hello      = """{"op":0,"d":{"obsWebSocketVersion":"5.6.3","rpcVersion":1}}"""
-  private val identified = """{"op":2,"d":{"negotiatedRpcVersion":1}}"""
-
-  test("real WebSocket handshake, fragmented Hello, version discovery, clean scoped close"):
-    def serve(socket: java.net.Socket): Unit =
-      LocalWebSocketPeer.upgrade(socket = socket)
-      LocalWebSocketPeer.send(socket    = socket, text = hello.take(10), finalFragment = false)
-      LocalWebSocketPeer.send(socket    = socket, text = hello.drop(10), opcode        = 0)
-      val identify = LocalWebSocketPeer.receive(socket = socket)
-      assertEquals(Protocol.decode(text = identify._2).rightValue.op, 1)
-      LocalWebSocketPeer.send(socket = socket, text = identified)
-      val version = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue
-      val id      = version.data.string(name = "requestId").rightValue
-      LocalWebSocketPeer.send(
-        socket = socket,
-        text   =
-          s"""{"op":7,"d":{"requestType":"GetVersion","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":{"availableRequests":["GetVersion"]}}}""",
-      )
-      assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
-      assertEquals(socket.getInputStream.read(), -1, "An unacknowledged Close must still release TCP")
-    val result = LocalWebSocketPeer.run(server = serve): uri =>
-      SttpObsClient.connect(config = ObsConfig(uri = uri))(use = _.metadata.availableRequests)
-    assertEquals(result, Right(Set("GetVersion")))
-
-  test("HTTP upgrade rejection is a typed redacted error"):
-    def serve(socket: java.net.Socket): Unit =
-      val _ = LocalWebSocketPeer.readHeaders(socket = socket)
-      socket.getOutputStream.write(
-        "HTTP/1.1 403 Forbidden\r\nContent-Length: 6\r\nConnection: close\r\n\r\nsecret".getBytes(
-          java.nio.charset.StandardCharsets.UTF_8
-        )
-      )
-      socket.getOutputStream.flush()
-    val result = LocalWebSocketPeer.run(server = serve): uri =>
-      SttpObsClient.connect(config = ObsConfig(uri = uri))(_ => ())
-    assertEquals(result, Left(ObsError.Transport(message = "WebSocket upgrade rejected")))
-
   test("silent peer cannot retain a reader after the handshake deadline"):
     def serve(socket: java.net.Socket): Unit =
-      LocalWebSocketPeer.upgrade(socket = socket)
-      assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
+      LocalWebSocketPeer.upgrade(socket     = socket)
+      LocalWebSocketPeer.expectClose(socket = socket)
       assertEquals(socket.getInputStream.read(), -1, "An unacknowledged Close must still release TCP")
     val result = LocalWebSocketPeer.run(server = serve): uri =>
       SttpObsClient.connect(config = ObsConfig(uri = uri, handshakeTimeout = 100.millis))(_ => ())
@@ -100,23 +63,13 @@ class SttpClientSuite extends FunSuite:
     )
 
   private def discover(socket: java.net.Socket): Unit =
-    LocalWebSocketPeer.upgrade(socket = socket)
-    LocalWebSocketPeer.send(socket    = socket, text = hello)
-    assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue.op, 1)
-    LocalWebSocketPeer.send(socket = socket, text = identified)
-    val request = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue
-    assertEquals(request.data.string(name = "requestType"), Right("GetVersion"))
-    val id = request.data.string(name = "requestId").rightValue
-    LocalWebSocketPeer.send(
-      socket = socket,
-      text   =
-        s"""{"op":7,"d":{"requestType":"GetVersion","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":{"availableRequests":["GetVersion"]}}}""",
-    )
+    LocalWebSocketPeer.identify(socket        = socket)
+    LocalWebSocketPeer.answerDiscovery(socket = socket, availableRequests = Vector("GetVersion"))
 
   test("total budget entrypoint completes real discovery and releases the owned connection"):
     def serve(socket: java.net.Socket): Unit =
-      discover(socket = socket)
-      assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
+      discover(socket                       = socket)
+      LocalWebSocketPeer.expectClose(socket = socket)
       assertEquals(socket.getInputStream.read(), -1)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
       SttpObsClient.connectWithin(config = ObsConfig(uri = uri, shutdownTimeout = 50.millis), budget = 3.seconds)(
@@ -140,8 +93,8 @@ class SttpClientSuite extends FunSuite:
 
   test("total budget interrupts callback work after discovery and closes the connection"):
     def serve(socket: java.net.Socket): Unit =
-      discover(socket = socket)
-      assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
+      discover(socket                       = socket)
+      LocalWebSocketPeer.expectClose(socket = socket)
       assertEquals(socket.getInputStream.read(), -1)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
       SttpObsClient.connectWithin(config = ObsConfig(uri = uri, shutdownTimeout = 50.millis), budget = 800.millis):
@@ -203,18 +156,28 @@ class SttpClientSuite extends FunSuite:
       SttpObsClient.websocketUri(config = ObsConfig(uri = "ws://localhost:invalid")),
       Left(ObsError.InvalidConfiguration(message = "Invalid WebSocket URI")),
     )
-    assert(SttpObsClient.websocketUri(config = ObsConfig()).isRight)
+    assertEquals(SttpObsClient.websocketUri(config = ObsConfig()), Right(uri"ws://localhost:4455"))
 
   test("connection deadline waits for bounded backend acquisition cleanup"):
     val backend = WebSocketSyncBackendStub.whenAnyRequest.thenRespondF: (_: _root_.sttp.client4.GenericRequest[?, ?]) =>
       ox.sleep(50.millis)
-      _root_.sttp.client4.testing.ResponseStub.exact(Left("late rejection"))
+      ResponseStub.exact(Left("late rejection"))
     val result = SttpObsClient.withBackend(
       backend         = backend,
       config          = ObsConfig(connectionTimeout = 10.millis),
       abortConnection = () => fail(noConnectionMessage),
     )(_ => ())
     assertEquals(result, Left(ObsError.Timeout(operation = "connection")))
+
+  test("a non-101 upgrade response maps to the redacted upgrade rejection"):
+    val backend = WebSocketSyncBackendStub.whenAnyRequest.thenRespondF: (_: _root_.sttp.client4.GenericRequest[?, ?]) =>
+      ResponseStub.exact(Left("secret"))
+    val result = SttpObsClient.withBackend(
+      backend         = backend,
+      config          = ObsConfig(),
+      abortConnection = () => fail(noConnectionMessage),
+    )(_ => ())
+    assertEquals(result, Left(ObsError.Transport(message = "WebSocket upgrade rejected")))
 
   test("non-handshake connection errors are typed and redacted"):
     val backend = WebSocketSyncBackendStub.whenAnyRequest.thenThrow(new java.net.ConnectException("secret"))

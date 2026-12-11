@@ -7,6 +7,8 @@ import com.worxbend.obs.websocket.client.reconnect.{
   ReconnectNotice,
   ReconnectPolicy,
 }
+import com.worxbend.obs.websocket.client.transport.TransportErrors
+import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer.Opcode
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError, ObsSession}
 import munit.FunSuite
 import ox.{fork, forkCancellable, supervised}
@@ -53,11 +55,18 @@ abstract class BackendContractSuite extends FunSuite:
     */
   protected def expectedCleanCloseCode: Option[Int]
 
+  /** What a Hello carrying malformed UTF-8 surfaces as. The JDK client fails the receive with `ProtocolException`,
+    * which the JDK-backed adapters redact to the I/O transport error.
+    */
+  protected def malformedUtf8Error: ObsError = TransportErrors.IoFailed
+
+  /** The Close status the client sends after malformed UTF-8, or `None` when the backend tears down without one (the
+    * JDK-backed adapters abort the connection before any Close reaches the wire).
+    */
+  protected def malformedUtf8CloseCode: Option[Int] = None
+
   /** Pekko's per-connection physical abort can end teardown in an RST instead of a FIN. */
   protected def tolerateResetTeardown: Boolean = false
-
-  private val hello      = """{"op":0,"d":{"obsWebSocketVersion":"5.6.3","rpcVersion":1}}"""
-  private val identified = """{"op":2,"d":{"negotiatedRpcVersion":1}}"""
 
   private def assertTcpReleased(socket: java.net.Socket): Unit =
     // This peer withholds its Close reply. Observe beyond the default three-second graceful-close budget,
@@ -81,29 +90,19 @@ abstract class BackendContractSuite extends FunSuite:
     */
   private def respondIdentify(socket: java.net.Socket): Unit =
     var frame = LocalWebSocketPeer.receive(socket = socket)
-    while frame._1 == 10 do frame = LocalWebSocketPeer.receive(socket = socket)
+    while frame._1 == Opcode.Pong do frame = LocalWebSocketPeer.receive(socket = socket)
     assertEquals(Protocol.decode(text = frame._2).rightValue.op, 1)
-    LocalWebSocketPeer.send(socket = socket, text = identified)
-
-  private def respondDiscovery(socket: java.net.Socket, availableRequests: Vector[String] = Vector.empty): Unit =
-    val request  = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue
-    val id       = request.data.string(name = "requestId").rightValue
-    val requests = availableRequests.map(name => s""""$name"""").mkString(",")
-    LocalWebSocketPeer.send(
-      socket = socket,
-      text   =
-        s"""{"op":7,"d":{"requestType":"GetVersion","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":{"availableRequests":[$requests]}}}""",
-    )
+    LocalWebSocketPeer.send(socket = socket, text = LocalWebSocketPeer.Identified)
 
   test(s"$backendName: real WebSocket handshake, fragmented Hello, version discovery, clean scoped close"):
     def serve(socket: java.net.Socket): Unit =
       LocalWebSocketPeer.upgrade(socket = socket)
-      LocalWebSocketPeer.send(socket    = socket, text              = hello.take(10), finalFragment = false)
-      LocalWebSocketPeer.send(socket    = socket, text              = hello.drop(10), opcode        = 0)
-      respondIdentify(socket            = socket)
-      respondDiscovery(socket           = socket, availableRequests = Vector("GetVersion"))
-      assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
-      assertTcpReleased(socket = socket)
+      LocalWebSocketPeer.send(socket    = socket, text = LocalWebSocketPeer.Hello.take(10), finalFragment = false)
+      LocalWebSocketPeer.send(socket = socket, text = LocalWebSocketPeer.Hello.drop(10), opcode = Opcode.Continuation)
+      respondIdentify(socket         = socket)
+      LocalWebSocketPeer.answerDiscovery(socket = socket, availableRequests = Vector("GetVersion"))
+      LocalWebSocketPeer.expectClose(socket     = socket)
+      assertTcpReleased(socket                  = socket)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
       connect(config = ObsConfig(uri = uri), options = defaultOptions)(use = _.metadata.availableRequests)
     assertEquals(result, Right(Set("GetVersion")))
@@ -111,12 +110,12 @@ abstract class BackendContractSuite extends FunSuite:
   test(s"$backendName: a peer ping is answered with a pong"):
     def serve(socket: java.net.Socket): Unit =
       LocalWebSocketPeer.upgrade(socket = socket)
-      LocalWebSocketPeer.send(socket    = socket, text = "", opcode = 9)
-      assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 10, "The ping must be answered with a pong")
-      LocalWebSocketPeer.send(socket = socket, text = hello)
-      respondIdentify(socket         = socket)
-      respondDiscovery(socket        = socket)
-      assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
+      LocalWebSocketPeer.send(socket    = socket, text = "", opcode = Opcode.Ping)
+      assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, Opcode.Pong, "The ping must be answered with a pong")
+      LocalWebSocketPeer.send(socket            = socket, text = LocalWebSocketPeer.Hello)
+      respondIdentify(socket                    = socket)
+      LocalWebSocketPeer.answerDiscovery(socket = socket)
+      LocalWebSocketPeer.expectClose(socket     = socket)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
       connect(config = ObsConfig(uri = uri), options = defaultOptions)(_ => ())
     assertEquals(result, Right(()))
@@ -124,11 +123,11 @@ abstract class BackendContractSuite extends FunSuite:
   test(s"$backendName: a peer error close preserves the status code it sent"):
     def serve(socket: java.net.Socket): Unit =
       LocalWebSocketPeer.upgrade(socket = socket)
-      LocalWebSocketPeer.send(socket    = socket, text = hello)
+      LocalWebSocketPeer.send(socket    = socket, text = LocalWebSocketPeer.Hello)
       respondIdentify(socket            = socket)
-      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue.op, 6)
+      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, 6)
       // Code 3328 = 0x0D00; LocalWebSocketPeer payloads are UTF-8, so both bytes must stay ASCII.
-      LocalWebSocketPeer.send(socket = socket, text = "\r\u0000", opcode = 8)
+      LocalWebSocketPeer.send(socket = socket, text = "\r\u0000", opcode = Opcode.Close)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
       connect(config = ObsConfig(uri = uri), options = defaultOptions)(use = _.rawRequest(requestType = "GetVersion"))
     assertEquals(result, Left(ObsError.Transport(message = "WebSocket closed", closeCode = Some(3328))))
@@ -136,9 +135,9 @@ abstract class BackendContractSuite extends FunSuite:
   test(s"$backendName: an oversized inbound message fails fast and tears the connection down"):
     def serve(socket: java.net.Socket): Unit =
       LocalWebSocketPeer.upgrade(socket = socket)
-      LocalWebSocketPeer.send(socket    = socket, text = hello)
+      LocalWebSocketPeer.send(socket    = socket, text = LocalWebSocketPeer.Hello)
       respondIdentify(socket            = socket)
-      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue.op, 6)
+      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, 6)
       LocalWebSocketPeer.send(socket = socket, text = "x" * 512)
       assertAbortedConnection(socket = socket)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
@@ -146,6 +145,20 @@ abstract class BackendContractSuite extends FunSuite:
         use = _.rawRequest(requestType = "GetVersion")
       )
     assertEquals(result, Left(ObsError.MessageTooLarge(message = "Incoming message exceeds configured byte limit")))
+
+  test(s"$backendName: malformed inbound UTF-8 is a typed error and the connection is torn down"):
+    def serve(socket: java.net.Socket): Unit =
+      LocalWebSocketPeer.upgrade(socket     = socket)
+      LocalWebSocketPeer.sendRawText(socket = socket, bytes = Array(0xc3.toByte, 0x28.toByte))
+      malformedUtf8CloseCode match
+        case Some(expected) =>
+          val (opcode, payload) = LocalWebSocketPeer.receiveBytes(socket = socket)
+          assertEquals(opcode, Opcode.Close)
+          assertEquals(((payload(0) & 255) << 8) | (payload(1) & 255), expected)
+        case None => assertAbortedConnection(socket = socket)
+    val result = LocalWebSocketPeer.run(server = serve): uri =>
+      connect(config = ObsConfig(uri = uri), options = defaultOptions)(_ => ())
+    assertEquals(result, Left(malformedUtf8Error))
 
   test(s"$backendName: HTTP upgrade rejection is a typed redacted error"):
     def serve(socket: java.net.Socket): Unit =
@@ -180,7 +193,7 @@ abstract class BackendContractSuite extends FunSuite:
         text   =
           """{"op":0,"d":{"obsWebSocketVersion":"5.7.0","rpcVersion":1,"authentication":{"challenge":"c","salt":"s"}}}""",
       )
-      assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
+      LocalWebSocketPeer.expectClose(socket = socket)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
       connect(config = ObsConfig(uri = uri), options = defaultOptions)(_ => ())
     assertEquals(result, Left(ObsError.Authentication(message = "Server requires a password")))
@@ -227,11 +240,11 @@ abstract class BackendContractSuite extends FunSuite:
 
   test(s"$backendName: opt-in reconnect entrypoint owns a real connection with defaults"):
     def serve(socket: java.net.Socket): Unit =
-      LocalWebSocketPeer.upgrade(socket = socket)
-      LocalWebSocketPeer.send(socket    = socket, text = hello)
-      respondIdentify(socket            = socket)
-      respondDiscovery(socket           = socket)
-      assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
+      LocalWebSocketPeer.upgrade(socket         = socket)
+      LocalWebSocketPeer.send(socket            = socket, text = LocalWebSocketPeer.Hello)
+      respondIdentify(socket                    = socket)
+      LocalWebSocketPeer.answerDiscovery(socket = socket)
+      LocalWebSocketPeer.expectClose(socket     = socket)
     val policy = ReconnectPolicy
       .create(maxRetries = 3, initialDelay = 1.millis, maxDelay = 4.millis, jitterFraction = 0.0)
       .toOption
@@ -244,10 +257,10 @@ abstract class BackendContractSuite extends FunSuite:
   test(s"$backendName: a peer normal close surfaces the protocol-level termination state"):
     def serve(socket: java.net.Socket): Unit =
       LocalWebSocketPeer.upgrade(socket = socket)
-      LocalWebSocketPeer.send(socket    = socket, text = hello)
+      LocalWebSocketPeer.send(socket    = socket, text = LocalWebSocketPeer.Hello)
       respondIdentify(socket            = socket)
-      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue.op, 6)
-      LocalWebSocketPeer.send(socket = socket, text = "", opcode = 8)
+      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, 6)
+      LocalWebSocketPeer.send(socket = socket, text = "", opcode = Opcode.Close)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
       connect(config = ObsConfig(uri = uri), options = defaultOptions)(use = _.rawRequest(requestType = "GetVersion"))
     assertEquals(
@@ -257,20 +270,20 @@ abstract class BackendContractSuite extends FunSuite:
 
   test(s"$backendName: reconnect after an abrupt drop opens a fresh generation on a new connection"):
     def firstConnection(socket: java.net.Socket): Unit =
-      LocalWebSocketPeer.upgrade(socket = socket)
-      LocalWebSocketPeer.send(socket    = socket, text = hello)
-      respondIdentify(socket            = socket)
-      respondDiscovery(socket           = socket)
+      LocalWebSocketPeer.upgrade(socket         = socket)
+      LocalWebSocketPeer.send(socket            = socket, text = LocalWebSocketPeer.Hello)
+      respondIdentify(socket                    = socket)
+      LocalWebSocketPeer.answerDiscovery(socket = socket)
       // The callback's request lands; the server then drops the connection with a retryable shutdown code
       // (1011: valid per pekko-http's CloseCodes and retryable per ReconnectPolicy).
-      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue.op, 6)
+      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, 6)
       LocalWebSocketPeer.sendClose(socket = socket, statusCode = 1011)
     def secondConnection(socket: java.net.Socket): Unit =
-      LocalWebSocketPeer.upgrade(socket = socket)
-      LocalWebSocketPeer.send(socket    = socket, text = hello)
-      respondIdentify(socket            = socket)
-      respondDiscovery(socket           = socket)
-      assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
+      LocalWebSocketPeer.upgrade(socket         = socket)
+      LocalWebSocketPeer.send(socket            = socket, text = LocalWebSocketPeer.Hello)
+      respondIdentify(socket                    = socket)
+      LocalWebSocketPeer.answerDiscovery(socket = socket)
+      LocalWebSocketPeer.expectClose(socket     = socket)
     val policy = ReconnectPolicy
       .create(maxRetries = 3, initialDelay = 1.millis, maxDelay = 4.millis, jitterFraction = 0.0)
       .toOption
@@ -300,15 +313,15 @@ abstract class BackendContractSuite extends FunSuite:
   test(s"$backendName: interrupting a caller blocked on a withheld response returns promptly and releases TCP"):
     val inFlight                             = new CountDownLatch(1)
     def serve(socket: java.net.Socket): Unit =
-      LocalWebSocketPeer.upgrade(socket = socket)
-      LocalWebSocketPeer.send(socket    = socket, text = hello)
-      respondIdentify(socket            = socket)
-      respondDiscovery(socket           = socket)
-      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue.op, 6)
+      LocalWebSocketPeer.upgrade(socket         = socket)
+      LocalWebSocketPeer.send(socket            = socket, text = LocalWebSocketPeer.Hello)
+      respondIdentify(socket                    = socket)
+      LocalWebSocketPeer.answerDiscovery(socket = socket)
+      assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, 6)
       inFlight.countDown()
       // Response withheld. Scope exit must still send Close and free the socket.
-      assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
-      assertTcpReleased(socket = socket)
+      LocalWebSocketPeer.expectClose(socket = socket)
+      assertTcpReleased(socket              = socket)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
       connect(config = ObsConfig(uri = uri), options = defaultOptions): session =>
         supervised:
@@ -328,12 +341,12 @@ abstract class BackendContractSuite extends FunSuite:
   test(s"$backendName: concurrent requests answered in reverse order each get their own response"):
     val count                                = 4
     def serve(socket: java.net.Socket): Unit =
-      LocalWebSocketPeer.upgrade(socket = socket)
-      LocalWebSocketPeer.send(socket    = socket, text = hello)
-      respondIdentify(socket            = socket)
-      respondDiscovery(socket           = socket)
+      LocalWebSocketPeer.upgrade(socket         = socket)
+      LocalWebSocketPeer.send(socket            = socket, text = LocalWebSocketPeer.Hello)
+      respondIdentify(socket                    = socket)
+      LocalWebSocketPeer.answerDiscovery(socket = socket)
       val requests =
-        Vector.fill(count)(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue)
+        Vector.fill(count)(LocalWebSocketPeer.receiveMessage(socket = socket))
       requests.reverse.foreach: request =>
         val id          = request.data.string(name = "requestId").rightValue
         val requestType = request.data.string(name = "requestType").rightValue
@@ -342,7 +355,7 @@ abstract class BackendContractSuite extends FunSuite:
           text   =
             s"""{"op":7,"d":{"requestType":"$requestType","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":{"tag":"$requestType"}}}""",
         )
-      assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
+      LocalWebSocketPeer.expectClose(socket = socket)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
       connect(config = ObsConfig(uri = uri), options = defaultOptions): session =>
         supervised:

@@ -67,11 +67,9 @@ final private[pekko] class PekkoTransport(
   private def socketBoundary[A](operation: => A): Either[ObsError, A] =
     try Right(operation)
     catch
-      case closed: WebSocketClosed =>
-        Left(TransportErrors.closed(closeCode = closed.frame.map(_.statusCode)))
       // sttp maps a send offered to an already-closed outbound queue (Pekko's `QueueOfferResult.QueueClosed`) to an
       // IllegalStateException wrapping WebSocketClosed; a send racing queue teardown fails as StreamDetachedException.
-      case WrappedClosed(closed) =>
+      case ClosedCause(closed) =>
         Left(TransportErrors.closed(closeCode = closed.frame.map(_.statusCode)))
       case _: StreamDetachedException =>
         Left(TransportErrors.closed(closeCode = None))
@@ -80,8 +78,12 @@ final private[pekko] class PekkoTransport(
       // Pekko reports a TCP failure such as a peer reset as an unchecked StreamTcpException, not an IOException.
       case _: (IOException | StreamTcpException) => Left(TransportErrors.IoFailed)
 
-  /** Matches sttp's IllegalStateException wrapper around a WebSocketClosed cause. */
-  private object WrappedClosed:
-    def unapply(error: IllegalStateException): Option[WebSocketClosed] = error.getCause match
-      case closed: WebSocketClosed => Some(closed)
-      case _                       => None
+  /** Matches a WebSocketClosed thrown directly or as the cause of sttp's IllegalStateException wrapper. */
+  private object ClosedCause:
+    def unapply(error: Throwable): Option[WebSocketClosed] = error match
+      case closed: WebSocketClosed        => Some(closed)
+      case wrapped: IllegalStateException =>
+        wrapped.getCause match
+          case closed: WebSocketClosed => Some(closed)
+          case _                       => None
+      case _ => None

@@ -14,9 +14,15 @@ import _root_.sttp.tapir.server.netty.sync.{NettySyncServer, NettySyncServerBind
 object Main extends OxApp:
   private val logger = LoggerFactory.getLogger(getClass)
 
-  /** An optional first argument names a HOCON configuration file; the standard source applies otherwise. */
+  /** An optional first argument names a HOCON configuration file; the standard source applies otherwise. Invalid
+    * configuration logs only the error case, never source or secret values, and exits with status 1.
+    */
   def run(args: Vector[String])(using Ox): ExitCode =
-    serve(config = Configuration.read(source = configSource(args = args)))
+    Configuration.load(source = configSource(args = args)) match
+      case Left(error) =>
+        logger.error("Invalid server configuration: {}", error)
+        ExitCode.Failure(1)
+      case Right(config) => serve(config = config)
 
   private[server] def configSource(args: Seq[String]): ConfigSource =
     args.headOption.fold(ConfigSource.default)(path => ConfigSource.file(Paths.get(path)))

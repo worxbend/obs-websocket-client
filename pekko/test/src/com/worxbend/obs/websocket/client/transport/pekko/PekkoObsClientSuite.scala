@@ -11,13 +11,13 @@ import sttp.client4.pekkohttp.PekkoHttpBackend
 
 /** Pekko-specific client cases; the cross-backend wire contract lives in [[PekkoContractSuite]]. */
 class PekkoObsClientSuite extends FunSuite:
-  private val OwnedSystemName = "obs-websocket-client-pekko-(\\d+)".r
+  private val OwnedSystemName = (java.util.regex.Pattern.quote(PekkoObsClient.SystemNamePrefix) + "(\\d+)").r
 
   /** Names of the owned actor systems that still have live threads. */
   private def ownedSystemNames(): Set[String] =
     Thread.getAllStackTraces.keySet.asScala.toSet.flatMap(thread => OwnedSystemName.findFirstIn(thread.getName))
 
-  private def systemId(name: String): Long = name.stripPrefix("obs-websocket-client-pekko-").toLong
+  private def systemId(name: String): Long = name.stripPrefix(PekkoObsClient.SystemNamePrefix).toLong
 
   private def eventually(within: FiniteDuration)(condition: => Boolean): Boolean =
     val deadline = within.fromNow
@@ -33,9 +33,9 @@ class PekkoObsClientSuite extends FunSuite:
     val backend = PekkoHttpBackend()
     try
       val result = PekkoObsClient.withBackend(
-        backend = backend,
-        config  = ObsConfig(uri = "ws://localhost:invalid"),
-        () => fail("No connection acquired"),
+        backend         = backend,
+        config          = ObsConfig(uri = "ws://localhost:invalid"),
+        abortConnection = () => fail("No connection acquired"),
       )(_ => ())
       assertEquals(
         result,
@@ -53,10 +53,10 @@ class PekkoObsClientSuite extends FunSuite:
     try
       assertEquals(
         PekkoObsClient.withBackend(
-          backend = backend,
-          config  = ObsConfig(),
-          () => fail("No connection acquired"),
-          options = PekkoOptions(writeTimeout = Duration.Zero),
+          backend         = backend,
+          config          = ObsConfig(),
+          abortConnection = () => fail("No connection acquired"),
+          options         = PekkoOptions(writeTimeout = Duration.Zero),
         )(_ => ()),
         Left(ObsError.InvalidConfiguration(message = "Write deadline must be positive")),
       )
@@ -112,7 +112,7 @@ class PekkoObsClientSuite extends FunSuite:
     val first  = PekkoObsClient.newSystemName()
     val second = PekkoObsClient.newSystemName()
     assert(first != second)
-    assert(first.startsWith("obs-websocket-client-pekko-"))
+    assert(first.startsWith(PekkoObsClient.SystemNamePrefix))
 
   test("a wedged actor system does not pin the closing scope past the termination timeout"):
     val system = org.apache.pekko.actor.ActorSystem(name = "pekko-wedged")
@@ -182,9 +182,9 @@ class PekkoObsClientSuite extends FunSuite:
       for _ <- 1 to 2 do
         val result = LocalWebSocketPeer.run(server = reject): uri =>
           PekkoObsClient.withBackend(
-            backend = backend,
-            config  = ObsConfig(uri = uri),
-            () => fail("No connection acquired"),
+            backend         = backend,
+            config          = ObsConfig(uri = uri),
+            abortConnection = () => fail("No connection acquired"),
           )(_ => ())
         assertEquals(result, Left(ObsError.Transport(message = "WebSocket upgrade rejected")))
     finally

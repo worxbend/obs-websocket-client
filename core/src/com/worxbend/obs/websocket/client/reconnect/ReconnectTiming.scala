@@ -13,7 +13,8 @@ final case class ReconnectTiming(
 )
 
 object ReconnectTiming:
-  /** Production timing: uniform jitter from a fresh java.util.Random per call, interruptible Ox sleep, System.nanoTime.
+  /** Production timing: one java.util.Random per `live` value for uniform jitter, interruptible Ox sleep, and
+    * System.nanoTime.
     */
   def live: ReconnectTiming =
     val random = new java.util.Random()

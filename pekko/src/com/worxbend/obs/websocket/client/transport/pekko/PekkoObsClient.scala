@@ -60,8 +60,11 @@ object PekkoObsClient:
         valid            <- config.validate
         transportOptions <- options.validate
         uri              <- websocketUri(config = valid)
-        connection        = useInScope(PekkoConnectionFactory.create(system, valid.connectionTimeout))(_.abort())
-        result           <- runSession(
+        connection        = useInScope(PekkoConnectionFactory.create(
+                       system            = system,
+                       connectionTimeout = valid.connectionTimeout,
+                     ))(_.abort())
+        result <- runSession(
                     backend         = connection.backend,
                     uri             = uri,
                     config          = valid,
@@ -173,7 +176,7 @@ object PekkoObsClient:
               // Destroy before timeoutOption joins its worker. The switch also kills any late materialization.
               abortConnection()
               throw interrupted
-    .getOrElse(Left(ObsError.Timeout(operation = "connection")))
+    .getOrElse(Left(TransportErrors.ConnectionTimedOut))
 
   private def upgrade(
     backend: WebSocketStreamBackend[Future, PekkoStreams],
@@ -234,8 +237,11 @@ object PekkoObsClient:
     val _ = system.terminate()
     val _ = timeoutOption(timeout)(PekkoRunner.await(future = system.whenTerminated))
 
+  /** Name prefix of every actor system this client owns; tests match live threads against it. */
+  private[pekko] val SystemNamePrefix: String = "obs-websocket-client-pekko-"
+
   private[pekko] def newSystemName(): String =
-    s"obs-websocket-client-pekko-${SystemIds.incrementAndGet()}"
+    s"$SystemNamePrefix${SystemIds.incrementAndGet()}"
 
   private val SystemIds = new java.util.concurrent.atomic.AtomicLong(0)
 

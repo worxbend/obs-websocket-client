@@ -1,0 +1,57 @@
+package com.worxbend.obs.websocket.client.transport.fs2
+
+import cats.effect.IO
+import cats.effect.std.Dispatcher
+import Fs2Runner.given
+import ox.{uninterruptible, useInScope, ResourceScope}
+import scala.concurrent.Future
+import scala.util.{Success, Try}
+import scala.util.control.NonFatal
+
+/** Bridges the owned cats-effect dispatcher's `Resource` lifecycle into an Ox resource scope, including release of an
+  * allocation that an interrupt raced.
+  */
+private[fs2] object Fs2Dispatcher:
+  /** `unsafeRunSync` is `unsafeRunTimed(...).get`. On `InterruptedException` that path cancels without waiting, returns
+    * `None`, and the `.get` becomes `NoSuchElementException` with the interrupt flag cleared. A tuple already queued
+    * is not dequeued, and cancelling the completed fiber does not run `Resource.allocated`'s release.
+    */
+  def allocate()(using ResourceScope): Dispatcher[IO] =
+    val (future, cancel) = Dispatcher.parallel[IO].allocated.unsafeToFutureCancelable()
+    val taken            =
+      try Fs2Runner.park(future = future)
+      catch
+        case interrupted: InterruptedException =>
+          try releaseInterruptedAllocation(pollPublished = () => future.value, cancel = cancel)
+          catch case NonFatal(error) => interrupted.addSuppressed(error)
+          finally Thread.currentThread().interrupt()
+          throw interrupted
+    val (dispatcher, releaseDispatcher) = Fs2Runner.unwrap(outcome = taken)
+    // Register only a release that was actually taken, before backend construction can fail. unsafeRunSync is safe
+    // here: Ox runs scope finalizers uninterruptibly, so the interrupt hazard described above cannot occur.
+    useInScope(dispatcher)(_ => releaseDispatcher.unsafeRunSync())
+
+  /** Cancel does not release a tuple that was already published. Run a taken release; otherwise wait until
+    * cancellation finalizers finish, then release a tuple that won that race.
+    */
+  def releaseInterruptedAllocation(
+    pollPublished: () => Option[Try[(Dispatcher[IO], IO[Unit])]],
+    cancel:        () => Future[Unit],
+  ): Unit =
+    def publishedRelease(): Option[IO[Unit]] = pollPublished().collect { case Success((_, release)) => release }
+    val cancellation                         = cancel()
+    publishedRelease() match
+      case Some(release) =>
+        try awaitEffect(release)
+        finally awaitFuture(cancellation)
+      case None =>
+        awaitFuture(cancellation)
+        publishedRelease().foreach(awaitEffect)
+
+  private def awaitEffect(effect: IO[Unit]): Unit =
+    val (future, _) = effect.unsafeToFutureCancelable()
+    awaitFuture(future)
+
+  private def awaitFuture(future: Future[Unit]): Unit =
+    uninterruptible:
+      Fs2Runner.unwrap(outcome = Fs2Runner.park(future = future))

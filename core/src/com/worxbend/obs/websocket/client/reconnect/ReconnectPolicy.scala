@@ -4,9 +4,10 @@ import com.worxbend.obs.websocket.client.ObsError
 import scala.concurrent.duration.*
 
 /** A bounded retry budget for the explicitly selected reconnect entrypoint. Exponential backoff: `initialDelay`
-  * doubles per retry, capped at `maxDelay`, with symmetric jitter of ±`jitterFraction` applied to each delay.
-  * The budget and delay progression reset only after a generation callback lasts at least `resetAfter`.
-  * Construction is only through [[ReconnectPolicy.create]]; the constructor is private.
+  * doubles per retry, capped at `maxDelay`, with jitter of ±`jitterFraction` applied to each delay; the jittered delay
+  * never exceeds `maxDelay`, so at the cap jitter only shortens it. The budget and delay progression reset only after
+  * a generation callback lasts at least `resetAfter`. Construction is only through [[ReconnectPolicy.create]]; the
+  * constructor is private.
   */
 final class ReconnectPolicy private (
   val maxRetries:     Int,
@@ -16,7 +17,7 @@ final class ReconnectPolicy private (
   val resetAfter:     FiniteDuration,
 ):
   private[client] def delay(retry: Int, sample: Double): Either[ObsError, FiniteDuration] =
-    if !sample.isFinite || sample < 0.0 || sample > 1.0 then
+    if !ReconnectPolicy.isUnitFraction(value = sample) then
       Left(ObsError.InvalidConfiguration(message = "Reconnect jitter sample must be finite and between zero and one"))
     else
       val exponential = (BigInt(initialDelay.toNanos) << math.min(retry, 63)).min(BigInt(maxDelay.toNanos))
@@ -82,7 +83,7 @@ object ReconnectPolicy:
           "Reconnect delays must be positive and maximum must cover initial delay"
         )
       )
-    else if !jitterFraction.isFinite || jitterFraction < 0.0 || jitterFraction > 1.0 then
+    else if !isUnitFraction(value = jitterFraction) then
       Left(ObsError.InvalidConfiguration(message = "Reconnect jitter fraction must be finite and between zero and one"))
     else if resetAfter < Duration.Zero then
       Left(ObsError.InvalidConfiguration(message = "Reconnect stability duration must be nonnegative"))
@@ -96,6 +97,9 @@ object ReconnectPolicy:
           resetAfter     = resetAfter,
         )
       )
+
+  /** A finite value in the closed unit interval [0, 1]. */
+  private def isUnitFraction(value: Double): Boolean = value.isFinite && value >= 0.0 && value <= 1.0
 
   /** Only genuinely transient failures retry: a transport failure without a close code, a transient close code (1001,
     * 1006, 1011, 1012, 1013), or a local timeout. Deterministic conditions — `MessageTooLarge`, `UnsupportedMessage`,
