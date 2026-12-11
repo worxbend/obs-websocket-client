@@ -54,6 +54,16 @@ class Fs2RunnerSuite extends FunSuite:
       Fs2Runner.completed[Int](Success(Left(wrapped)))
     assert(ordinary eq wrapped)
 
+  test("unwrap rethrows a Promise-boxed fatal cause bare"):
+    val fatal  = new LinkageError("fatal")
+    val thrown =
+      try
+        val _ = Fs2Runner.unwrap[Int](outcome = Failure(new ExecutionException(fatal)))
+        None
+      catch case error: LinkageError => Some(error)
+    assert(thrown.exists(_ eq fatal))
+    assertEquals(Fs2Runner.unwrap(outcome = Success(5)), 5)
+
   test("interruption does not wait for native cancellation finalizers"):
     val started    = new CountDownLatch(1)
     val finalizing = new CountDownLatch(1)

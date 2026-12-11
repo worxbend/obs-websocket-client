@@ -101,6 +101,22 @@ class AbstractObsTransportSuite extends FunSuite:
     transport.onSendPong = () => Left(ObsError.Transport(message = "WebSocket I/O failed"))
     assertEquals(transport.receive(), Left(ObsError.Transport(message = "WebSocket I/O failed")))
 
+  test("pong write deadline aborts a stalled pong and fails the receive with a write timeout"):
+    var aborts    = 0
+    val released  = new java.util.concurrent.Semaphore(0)
+    val transport = new ScriptedTransport(
+      writeTimeout = 40.millis,
+      onAbort      = () =>
+        aborts += 1
+        released.release(),
+    )
+    transport.frames += Right(TransportFrame.Ping(Array.emptyByteArray))
+    transport.onSendPong = () =>
+      released.acquire()
+      Left(ObsError.Transport(message = "WebSocket I/O failed"))
+    assertEquals(ox.timeout(2.seconds)(transport.receive()), Left(ObsError.Timeout(operation = "write")))
+    assertEquals(aborts, 1)
+
   test("close frame preserves the status code"):
     val transport = scripted(Right(TransportFrame.Close(4009)))
     assertEquals(
@@ -203,18 +219,21 @@ class AbstractObsTransportSuite extends FunSuite:
     assertEquals(ox.timeout(2.seconds)(transport.receive()), Left(ObsError.Timeout(operation = "read")))
 
   test("caller interruption aborts an in-progress write and propagates"):
+    val started   = new java.util.concurrent.Semaphore(0)
     val released  = new java.util.concurrent.Semaphore(0)
     var aborts    = 0
     val transport = new ScriptedTransport(onAbort = () =>
       aborts += 1
       released.release())
     transport.onSendText = () =>
+      started.release()
       released.acquire()
       Left(ObsError.Transport(message = "WebSocket I/O failed"))
-    ox.supervised:
+    val cancelled = ox.supervised:
       val sending = ox.forkCancellable(transport.send(text = "{}"))
-      Thread.sleep(50)
-      val _ = sending.cancel()
+      started.acquire()
+      sending.cancel()
+    assert(cancelled.left.exists(_.isInstanceOf[InterruptedException]), s"Expected interruption, got $cancelled")
     assertEquals(aborts, 1)
 
   test("caller interruption aborts a receive waiting inside the idle deadline"):

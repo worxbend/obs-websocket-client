@@ -17,3 +17,21 @@ class ShieldedAcquisitionSuite extends FunSuite:
       Thread.sleep(100)
       Right("acquired")
     assertEquals(result, Right("acquired"))
+
+  test("keeps a failure that finishes after the deadline"):
+    val failure = ObsError.Transport(message = "WebSocket connection failed")
+    val result  = ShieldedAcquisition.within[Int](timeout = 10.millis):
+      Thread.sleep(100)
+      Left(failure)
+    assertEquals(result, Left(failure))
+
+  test("propagates a defect thrown before the deadline raw"):
+    val defect = intercept[IllegalStateException]:
+      ShieldedAcquisition.within[Int](timeout = 1.second)(acquire = throw new IllegalStateException("early defect"))
+    assertEquals(defect.getMessage, "early defect")
+
+  test("reports a defect thrown after the deadline as a connection timeout"):
+    val result = ShieldedAcquisition.within[Int](timeout = 10.millis):
+      Thread.sleep(100)
+      throw new IllegalStateException("late defect")
+    assertEquals(result, Left(ObsError.Timeout(operation = "connection")))

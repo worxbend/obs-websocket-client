@@ -1,7 +1,7 @@
 package com.worxbend.obs.websocket.client.transport.zio
 
 import com.worxbend.obs.websocket.client.protocol.Protocol
-import com.worxbend.obs.websocket.client.reconnect.{Reconnect, ReconnectDecision, ReconnectPolicy, ReconnectTiming}
+import com.worxbend.obs.websocket.client.reconnect.{ReconnectDecision, ReconnectPolicy, ReconnectTiming}
 import com.worxbend.obs.websocket.client.transport.{HandshakeHeaders, JdkClientOptions}
 import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
 import com.worxbend.obs.websocket.client.{EventSubscriptions, ObsConfig, ObsError, ObsSession}
@@ -14,7 +14,7 @@ import scala.concurrent.duration.*
 class ZioReconnectingObsClientSuite extends FunSuite:
   private val policy =
     ReconnectPolicy.create(maxRetries = 3, initialDelay = 1.millis, jitterFraction = 0.0).toOption.get
-  private val immediate = ReconnectTiming(() => 0.5, _ => ())
+  private val immediate = ReconnectTiming(nextJitter = () => 0.5, sleep = _ => ())
 
   test("owned-client settings and backend options are forwarded to every attempt and fresh generation"):
     val proxy = new ProxySelector:
@@ -52,13 +52,14 @@ class ZioReconnectingObsClientSuite extends FunSuite:
 
     val desired = EventSubscriptions.fromLong(value = 65536).toOption.get
     val result  = LocalWebSocketPeer.runAll(scripts = List(serve, serve)): uri =>
-      Reconnect.run(
-        connector =
-          ZioReconnectingObsClient.connector(options = options, clientOptions = clientOptions, factory = factory),
-        config   = ObsConfig(uri = uri),
-        policy   = policy,
-        timing   = immediate,
-        onNotice = _ => (),
+      ZioReconnectingObsClient.runWith(
+        config        = ObsConfig(uri = uri),
+        policy        = policy,
+        timing        = immediate,
+        onNotice      = _ => (),
+        options       = options,
+        clientOptions = clientOptions,
+        factory       = factory,
       ): (generation, _) =>
         if generation.value == 2 then ReconnectDecision.Retry(cause = transient, desiredSubscriptions = desired)
         else ReconnectDecision.Complete(value                       = generation.value)

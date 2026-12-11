@@ -15,7 +15,7 @@ private[client] object SessionHandshake:
     for
       rpc     <- hello.int(name = "rpcVersion").left.map(malformed)
       version <- hello.string(name = "obsWebSocketVersion").left.map(malformed)
-      _       <- if rpc >= 1 then Right(()) else Left(ObsError.IncompatibleProtocol(version = rpc))
+      _       <- if rpc >= RequestedRpcVersion then Right(()) else Left(ObsError.IncompatibleProtocol(version = rpc))
       auth    <- hello.fields.get("authentication") match
                 case None                            => Right(Map.empty[String, JsonValue])
                 case Some(challengeSpec: JsonObject) =>
@@ -34,7 +34,7 @@ private[client] object SessionHandshake:
       op   = SessionWire.Op.Identify,
       data = JsonObject(
         fields = auth ++ Map(
-          "rpcVersion"         -> JsonValue.Num(value = BigDecimal(1)),
+          "rpcVersion"         -> JsonValue.Num(value = BigDecimal(RequestedRpcVersion)),
           "eventSubscriptions" -> JsonValue.Num(value = BigDecimal(subscriptions.value)),
         )
       ),
@@ -46,18 +46,18 @@ private[client] object SessionHandshake:
     try Authentication.compute(password = passwordBytes, salt = salt, challenge = challenge)
     finally java.util.Arrays.fill(passwordBytes, 0.toByte)
 
-  /** Identified must carry RPC 1, the only version the client requests. */
+  /** Identified must carry the RPC version the client requested. */
   def negotiatedRpc(data: JsonObject): Either[ObsError, Int] =
     data
       .int(name = "negotiatedRpcVersion")
       .left
       .map(malformed)
       .flatMap: rpc =>
-        if rpc == 1 then Right(rpc) else Left(ObsError.IncompatibleProtocol(version = rpc))
+        if rpc == RequestedRpcVersion then Right(rpc) else Left(ObsError.IncompatibleProtocol(version = rpc))
 
   /** obs-websocket close codes with a typed meaning are only legitimate before the session is ready: during Identify
-    * the server rejects with 4009 (AuthenticationFailed), 4010 (UnsupportedRpcVersion — the client always requests RPC
-    * version 1) or 4011 (SessionInvalidated). Once ready, the same codes keep their transport classification so retry
+    * the server rejects with 4009 (AuthenticationFailed), 4010 (UnsupportedRpcVersion — the client always requests
+    * RequestedRpcVersion) or 4011 (SessionInvalidated). Once ready, the same codes keep their transport classification so retry
     * logic can still treat them as transient.
     */
   def classifyClose(error: ObsError, phase: ConnectionState): ObsError = error match
@@ -65,11 +65,14 @@ private[client] object SessionHandshake:
       code match
         case AuthenticationFailed =>
           ObsError.Authentication(message = "Server rejected authentication", closeCode = Some(AuthenticationFailed))
-        case UnsupportedRpcVersion => ObsError.IncompatibleProtocol(version = 1)
+        case UnsupportedRpcVersion => ObsError.IncompatibleProtocol(version = RequestedRpcVersion)
         case SessionInvalidated    =>
           ObsError.Authentication(message = "Session invalidated by the server", closeCode = Some(SessionInvalidated))
         case _ => error
     case other => other
+
+  /** The only obs-websocket RPC version the client speaks; a Hello must offer at least this version. */
+  private val RequestedRpcVersion: Int = 1
 
   private val AuthenticationFailed: Int  = WebSocketCloseCode.AuthenticationFailed.value.toInt
   private val UnsupportedRpcVersion: Int = WebSocketCloseCode.UnsupportedRpcVersion.value.toInt

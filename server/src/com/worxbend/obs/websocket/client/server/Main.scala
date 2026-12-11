@@ -1,6 +1,6 @@
 package com.worxbend.obs.websocket.client.server
 
-import java.net.{InetAddress, UnknownHostException, URI}
+import java.net.{InetAddress, URI}
 import java.nio.file.Paths
 import ox.*
 import org.slf4j.LoggerFactory
@@ -17,12 +17,12 @@ object Main extends OxApp:
   /** An optional first argument names a HOCON configuration file; the standard source applies otherwise. */
   def run(args: Vector[String])(using Ox): ExitCode =
     serve(config = Configuration.read(source = configSource(args = args)))
-    ExitCode.Success
 
   private[server] def configSource(args: Seq[String]): ConfigSource =
     args.headOption.fold(ConfigSource.default)(path => ConfigSource.file(Paths.get(path)))
 
-  private[server] def serve(config: Configuration)(using Ox): Unit =
+  /** Blocks until the enclosing scope is interrupted; Netty stops in the scope release. */
+  private[server] def serve(config: Configuration)(using Ox): Nothing =
     val binding = start(http = config.http, service = ObsReadService.live(config = config.obs.clientConfig))
     logger.info("Swagger UI: {}", swaggerUrl(host = config.http.host, port = binding.port))
     never
@@ -37,13 +37,13 @@ object Main extends OxApp:
         .start()
     )(_.stop())
 
-  /** Wildcard binds are reachable through loopback; URI rendering brackets IPv6 hosts. A host that fails to resolve
-    * renders as configured, so a log line never tears down a server that is already bound.
+  /** Wildcard binds are reachable through loopback; URI rendering brackets IPv6 hosts. Only IP literals are inspected,
+    * so no DNS lookup runs here; a host name renders as configured.
     */
   private[server] def swaggerUrl(host: String, port: Int): String =
     val reachable = if isAnyLocal(host = host) then "127.0.0.1" else host
     new URI("http", null, reachable, port, "/docs", null, null).toString
 
   private def isAnyLocal(host: String): Boolean =
-    try InetAddress.getByName(host).isAnyLocalAddress
-    catch case _: (UnknownHostException | SecurityException) => false
+    try InetAddress.ofLiteral(host).isAnyLocalAddress
+    catch case _: IllegalArgumentException => false

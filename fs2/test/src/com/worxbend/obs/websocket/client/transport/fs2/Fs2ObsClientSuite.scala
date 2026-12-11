@@ -7,7 +7,8 @@ import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
 import Fs2Runner.given
 import java.io.IOException
-import java.net.{InetSocketAddress, Proxy, ProxySelector, SocketAddress, URI}
+import java.net.{InetSocketAddress, Proxy, ProxySelector, Socket, SocketAddress, URI}
+import java.net.http.HttpClient
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
@@ -17,7 +18,8 @@ import scala.concurrent.duration.*
 import scala.util.Success
 import sttp.client4.httpclient.fs2.HttpClientFs2Backend
 import sttp.client4.testing.ResponseStub
-import sttp.client4.{GenericRequest, SttpClientException}
+import sttp.capabilities.fs2.Fs2Streams
+import sttp.client4.{GenericRequest, SttpClientException, WebSocketStreamBackend}
 
 /** fs2-specific client cases; the cross-backend wire contract lives in [[Fs2ContractSuite]]. */
 class Fs2ObsClientSuite extends FunSuite:
@@ -74,12 +76,12 @@ class Fs2ObsClientSuite extends FunSuite:
 
   test("caller-owned backend and dispatcher remain usable after a rejected connection"):
     ox.resourceScope:
-      val client     = ox.useInScope(java.net.http.HttpClient.newHttpClient())(_.shutdownNow())
-      val dispatcher = ox.useInScope(Dispatcher.parallel[IO].allocated.unsafeRunSync())((_, release) =>
+      val client          = ox.useInScope(HttpClient.newHttpClient())(_.shutdownNow())
+      val (dispatcher, _) = ox.useInScope(Dispatcher.parallel[IO].allocated.unsafeRunSync())((_, release) =>
         release.unsafeRunSync()
-      )._1
-      val backend = HttpClientFs2Backend.usingClient[IO](client = client, dispatcher = dispatcher)
-      def reject(socket: java.net.Socket): Unit =
+      )
+      val backend                      = HttpClientFs2Backend.usingClient[IO](client = client, dispatcher = dispatcher)
+      def reject(socket: Socket): Unit =
         val _ = LocalWebSocketPeer.rejectUpgrade(socket = socket, status = "403 Forbidden")
       for _ <- 1 to 2 do
         val result = LocalWebSocketPeer.run(server = reject): uri =>
@@ -222,7 +224,7 @@ class Fs2ObsClientSuite extends FunSuite:
     assertEquals(closed.getMessage, "Dispatcher already closed")
 
   private def connect(
-    backend:           sttp.client4.WebSocketStreamBackend[IO, sttp.capabilities.fs2.Fs2Streams[IO]],
+    backend:           WebSocketStreamBackend[IO, Fs2Streams[IO]],
     connectionTimeout: FiniteDuration,
   ): Either[ObsError, Unit] =
     Fs2ObsClient.withBackend(

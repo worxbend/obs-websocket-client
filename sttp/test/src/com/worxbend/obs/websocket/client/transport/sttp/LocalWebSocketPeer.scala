@@ -30,9 +30,11 @@ private[client] object LocalWebSocketPeer:
         result
       finally listener.close()
 
-  def upgrade(socket: Socket): Unit =
-    val header = readHeaders(socket = socket)
-    val key    = header.split("\r\n").find(_.toLowerCase.startsWith("sec-websocket-key:")).get.split(":", 2)(1).trim
+  def upgrade(socket: Socket): Unit = acceptUpgrade(socket = socket, request = readHeaders(socket = socket))
+
+  /** Answers an already-read upgrade `request` with `101 Switching Protocols`. */
+  def acceptUpgrade(socket: Socket, request: String): Unit =
+    val key    = request.split("\r\n").find(_.toLowerCase.startsWith("sec-websocket-key:")).get.split(":", 2)(1).trim
     val accept = Base64.getEncoder.encodeToString(
       MessageDigest
         .getInstance("SHA-1")

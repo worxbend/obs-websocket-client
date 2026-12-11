@@ -2,7 +2,7 @@ package com.worxbend.obs.websocket.client.transport.okhttp
 
 import com.worxbend.obs.websocket.client.ObsError
 import java.net.Proxy
-import okhttp3.OkHttpClient
+import okhttp3.{Interceptor, OkHttpClient}
 import scala.concurrent.duration.*
 import scala.jdk.DurationConverters.*
 
@@ -30,7 +30,11 @@ final case class OkHttpClientOptions(
 
   private[okhttp] def build(connectionTimeout: FiniteDuration): OkHttpClient =
     import OkHttpClientOptions.okHttpDeadline
-    val builder = new OkHttpClient.Builder().connectTimeout(okHttpDeadline(duration = connectionTimeout).toJava)
+    val builder = new OkHttpClient.Builder()
+      .connectTimeout(okHttpDeadline(duration = connectionTimeout).toJava)
+      .followRedirects(false)
+      .followSslRedirects(false)
+      .addInterceptor(OkHttpClientOptions.RefuseExtensions)
     proxy.foreach(value => builder.proxy(value))
     readTimeout.foreach(value => builder.readTimeout(okHttpDeadline(duration = value).toJava))
     writeTimeout.foreach(value => builder.writeTimeout(okHttpDeadline(duration = value).toJava))
@@ -48,5 +52,15 @@ object OkHttpClientOptions:
   private[okhttp] def okHttpDeadline(duration: FiniteDuration): FiniteDuration =
     duration.max(MinDeadline).min(MaxDeadline)
 
+  /** Strips `Sec-WebSocket-Extensions` from the upgrade request and its response. OkHttp otherwise offers
+    * permessage-deflate and inflates each message without bound before `maxMessageBytes` can see it; refusing every
+    * extension keeps that cap tracking wire bytes. It is an application interceptor because OkHttp skips network
+    * interceptors on WebSocket calls.
+    */
+  private val RefuseExtensions: Interceptor = chain =>
+    val request = chain.request().newBuilder().removeHeader(ExtensionsHeader).build()
+    chain.proceed(request).newBuilder().removeHeader(ExtensionsHeader).build()
+
+  private val ExtensionsHeader: String    = "Sec-WebSocket-Extensions"
   private val MinDeadline: FiniteDuration = 1.millis
   private val MaxDeadline: FiniteDuration = Int.MaxValue.toLong.millis

@@ -75,8 +75,13 @@ final private[client] class SessionLogic(
       )
 
   def close(): Unit =
-    // fail sets the terminal phase; a prior failure keeps Failed visible.
+    // fail is idempotent, so a prior failure keeps Failed visible; the guard only skips a redundant call.
     if state.phase != ConnectionState.Closed then fail(error = ObsError.Closed)
+
+  /** Whether the session reached Closed or Failed. fail is the only path into those phases (transition is only asked
+    * for Identifying and Ready) and always sets failure in the same step, so failure alone decides it.
+    */
+  private def terminated: Boolean = state.failure.nonEmpty
 
   def statistics: SessionStats = stats
 
@@ -193,7 +198,7 @@ final private[client] class SessionLogic(
 
   /** A queued request that timed out before the writer claimed it must not be sent. */
   def canSend(message: WireMessage): Boolean =
-    if state.failure.nonEmpty then false
+    if terminated then false
     else if isCorrelated(message = message) then
       message.data.string(name = SessionWire.RequestIdField).exists(id =>
         state.pending.get(id).exists(_.message eq message)
@@ -262,19 +267,19 @@ final private[client] class SessionLogic(
 
   /** Returns whether the reader should keep consuming frames. */
   def incoming(message: WireMessage): Boolean =
-    val handled = (state.phase, message.op) match
-      case (ConnectionState.AwaitingHello, SessionWire.Op.Hello)                          => hello(data = message.data)
-      case (ConnectionState.Identifying, SessionWire.Op.Identified)                       => ready(data = message.data)
-      case (ConnectionState.Ready, SessionWire.Op.Identified) if state.reidentifyAcks > 0 =>
-        SessionHandshake.negotiatedRpc(data = message.data).map: _ =>
-          state = state.copy(reidentifyAcks = state.reidentifyAcks - 1)
-      case (ConnectionState.Ready, SessionWire.Op.Event) => event(data = message.data)
-      case (ConnectionState.Ready, SessionWire.Op.RequestResponse | SessionWire.Op.RequestBatchResponse) =>
-        response(message = message)
-      case (ConnectionState.Failed | ConnectionState.Closed, _) => Right(())
-      case _ => Left(ObsError.UnexpectedMessage(state = state.phase, opcode = message.op))
-    handled.left.foreach(fail)
-    state.phase != ConnectionState.Failed && state.phase != ConnectionState.Closed
+    if !terminated then
+      val handled = (state.phase, message.op) match
+        case (ConnectionState.AwaitingHello, SessionWire.Op.Hello)    => hello(data = message.data)
+        case (ConnectionState.Identifying, SessionWire.Op.Identified) => ready(data = message.data)
+        case (ConnectionState.Ready, SessionWire.Op.Identified) if state.reidentifyAcks > 0 =>
+          SessionHandshake.negotiatedRpc(data = message.data).map: _ =>
+            state = state.copy(reidentifyAcks = state.reidentifyAcks - 1)
+        case (ConnectionState.Ready, SessionWire.Op.Event) => event(data = message.data)
+        case (ConnectionState.Ready, SessionWire.Op.RequestResponse | SessionWire.Op.RequestBatchResponse) =>
+          response(message = message)
+        case _ => Left(ObsError.UnexpectedMessage(state = state.phase, opcode = message.op))
+      handled.left.foreach(fail)
+    !terminated
 
   private def hello(data: JsonObject): Either[ObsError, Unit] =
     val handshake = SessionHandshake.identify(
@@ -340,23 +345,25 @@ final private[client] class SessionLogic(
           case EventRepresentation.Typed => decoded
           case EventRepresentation.Raw   => UnknownEvent(eventType = eventType, eventData = eventData)
         subscriber.channel.trySendOrClosed(delivered) match
-          case true  => ()
-          case false =>
-            subscriber.policy match
-              case OverflowPolicy.Fail =>
-                subscriber.channel
-                  .errorOrClosed(SessionTerminated(OverflowPolicy.SubscriptionOverflow))
-                  .discard
-                state = state.copy(subscribers = state.subscribers - id)
-              case OverflowPolicy.DropNewest =>
-                subscriber.dropped.incrementAndGet().discard
-              case OverflowPolicy.DropOldest =>
-                val dropped = SubscriptionDelivery.replaceOldest(
-                  () => subscriber.channel.tryReceiveOrClosed(),
-                  () => subscriber.channel.trySendOrClosed(delivered),
-                )
-                subscriber.dropped.addAndGet(dropped).discard
+          case true             => ()
+          case false            => onFull(id = id, subscriber = subscriber, delivered = delivered)
           case _: ChannelClosed => state = state.copy(subscribers = state.subscribers - id)
+
+  /** Apply the subscriber's overflow policy to an event its full buffer just refused. */
+  private def onFull(id: String, subscriber: Subscriber, delivered: Event): Unit = subscriber.policy match
+    case OverflowPolicy.Fail =>
+      subscriber.channel
+        .errorOrClosed(SessionTerminated(OverflowPolicy.SubscriptionOverflow))
+        .discard
+      state = state.copy(subscribers = state.subscribers - id)
+    case OverflowPolicy.DropNewest =>
+      subscriber.dropped.incrementAndGet().discard
+    case OverflowPolicy.DropOldest =>
+      val dropped = SubscriptionDelivery.replaceOldest(
+        () => subscriber.channel.tryReceiveOrClosed(),
+        () => subscriber.channel.trySendOrClosed(delivered),
+      )
+      subscriber.dropped.addAndGet(dropped).discard
 
 private[client] object SessionLogic:
   /** Reidentify acknowledgements are uncorrelated server messages, so their backlog is bounded by a dedicated constant

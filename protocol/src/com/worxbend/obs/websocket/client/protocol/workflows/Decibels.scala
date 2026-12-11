@@ -27,5 +27,5 @@ object Decibels:
   /** Validates `value`. Left at path `inputVolumeDb` when it lies outside [-100, 26]. */
   def apply(value: BigDecimal): Either[ProtocolError, Decibels] =
     if value < Min || value > Max then
-      Left(ProtocolError(path = "inputVolumeDb", message = "Must be between -100 and 26"))
+      Left(ProtocolError(path = "inputVolumeDb", message = s"Must be between $Min and $Max"))
     else Right(new Decibels(value = value))

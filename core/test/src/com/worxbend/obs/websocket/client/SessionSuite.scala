@@ -787,25 +787,27 @@ class SessionSuite extends FunSuite:
     assertEquals(result, Right(Right(())))
 
   test("parallel batches fail locally before sending any application request"):
+    val parallelRejected = Left(
+      ObsError.InvalidConfiguration(message =
+        "Parallel batches cannot safely correlate results on supported OBS servers"
+      )
+    )
     val result = connected()(_ => ()) { (session, peer) =>
       for policy <- BatchFailurePolicy.values do
-        assert(
-          session
-            .batch(
-              requests      = Vector(RawRequest(requestType = "Echo")),
-              execution     = BatchExecution.Parallel,
-              failurePolicy = policy,
-            )
-            .left
-            .exists(_.isInstanceOf[ObsError.InvalidConfiguration])
+        assertEquals(
+          session.batch(
+            requests      = Vector(RawRequest(requestType = "Echo")),
+            execution     = BatchExecution.Parallel,
+            failurePolicy = policy,
+          ),
+          parallelRejected,
         )
-      assert(
-        session
-          .typedBatch(
-            calls     = Tuple1(BatchCall(request = RawRequest(requestType = "Echo"))),
-            execution = BatchExecution.Parallel,
-          )
-          .isLeft
+      assertEquals(
+        session.typedBatch(
+          calls     = Tuple1(BatchCall(request = RawRequest(requestType = "Echo"))),
+          execution = BatchExecution.Parallel,
+        ),
+        parallelRejected,
       )
       assertEquals(peer.sent.tryReceive(), None)
     }
@@ -930,6 +932,12 @@ class SessionSuite extends FunSuite:
       assertEquals(peer.sent.tryReceive(), None)
     }
 
+  test("readiness delay rejects negative values"):
+    assertEquals(
+      ReadinessPolicy(maxAttempts = 2, delay = (-1).millis).validate,
+      Left(ObsError.InvalidConfiguration(message = "Readiness attempts must be positive and delay nonnegative")),
+    )
+
   test("readiness attempts stop at their configured limit"):
     connected()(peer => peer.respond(request = peer.sent.receive(), code = 207)) { (session, _) =>
       assert(
@@ -979,7 +987,11 @@ class SessionSuite extends FunSuite:
     connected() { peer =>
       peer.respond(request = peer.sent.receive())
     } { (session, _) =>
-      assert(session.withDiagnostics(capacity = 0)(_ => ()).isLeft)
+      for capacity <- Vector(0, -1) do
+        assertEquals(
+          session.withDiagnostics(capacity = capacity)(_ => ()),
+          Left(ObsError.InvalidConfiguration(message = "Diagnostic capacity must be positive")),
+        )
       val observed = session.withDiagnostics(capacity = 1): diagnostics =>
         // The writer fork's traffic accounting trails the wire send and races the statistics read
         // below. This observer receives each Echo record exactly as it lands — send traffic, receive

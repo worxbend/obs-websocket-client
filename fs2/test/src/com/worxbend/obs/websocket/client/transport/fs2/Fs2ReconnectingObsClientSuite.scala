@@ -1,9 +1,9 @@
 package com.worxbend.obs.websocket.client.transport.fs2
 
 import com.worxbend.obs.websocket.client.protocol.Protocol
-import com.worxbend.obs.websocket.client.reconnect.{Reconnect, ReconnectDecision, ReconnectPolicy, ReconnectTiming}
+import com.worxbend.obs.websocket.client.reconnect.{ReconnectDecision, ReconnectPolicy, ReconnectTiming}
 import com.worxbend.obs.websocket.client.transport.{HandshakeHeaders, JdkClientOptions}
-import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
+import com.worxbend.obs.websocket.client.transport.sttp.{rightValue, LocalWebSocketPeer}
 import com.worxbend.obs.websocket.client.{EventSubscriptions, ObsConfig, ObsError, ObsSession}
 import java.net.{Proxy, ProxySelector, SocketAddress, URI}
 import java.io.IOException
@@ -13,8 +13,8 @@ import scala.concurrent.duration.*
 
 class Fs2ReconnectingObsClientSuite extends FunSuite:
   private val policy =
-    ReconnectPolicy.create(maxRetries = 3, initialDelay = 1.millis, jitterFraction = 0.0).toOption.get
-  private val immediate = ReconnectTiming(() => 0.5, _ => ())
+    ReconnectPolicy.create(maxRetries = 3, initialDelay = 1.millis, jitterFraction = 0.0).rightValue
+  private val immediate = ReconnectTiming(nextJitter = () => 0.5, sleep = _ => ())
 
   test("owned-client settings and backend options are forwarded to every attempt and fresh generation"):
     val proxy = new ProxySelector:
@@ -24,7 +24,7 @@ class Fs2ReconnectingObsClientSuite extends FunSuite:
     val clientOptions = JdkClientOptions(proxy = Some(proxy), sslContext = Some(tls))
     val options       = Fs2Options(
       writeTimeout = 2.seconds,
-      headers      = HandshakeHeaders.create(entries = Vector("X-Reconnect" -> "retained")).toOption.get,
+      headers      = HandshakeHeaders.create(entries = Vector("X-Reconnect" -> "retained")).rightValue,
     )
     val transient = ObsError.Transport(message = "opening failed")
     var calls     = Vector.empty[(ObsConfig, Fs2Options, JdkClientOptions)]
@@ -39,10 +39,10 @@ class Fs2ReconnectingObsClientSuite extends FunSuite:
     def serve(socket: java.net.Socket): Unit =
       LocalWebSocketPeer.upgrade(socket = socket)
       LocalWebSocketPeer.send(socket = socket, text = """{"op":0,"d":{"obsWebSocketVersion":"5.7.0","rpcVersion":1}}""")
-      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get.op, 1)
+      assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue.op, 1)
       LocalWebSocketPeer.send(socket = socket, text = """{"op":2,"d":{"negotiatedRpcVersion":1}}""")
-      val request = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get
-      val id      = request.data.string(name = "requestId").toOption.get
+      val request = Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).rightValue
+      val id      = request.data.string(name = "requestId").rightValue
       LocalWebSocketPeer.send(
         socket = socket,
         text   =
@@ -50,15 +50,16 @@ class Fs2ReconnectingObsClientSuite extends FunSuite:
       )
       assertEquals(LocalWebSocketPeer.receive(socket = socket)._1, 8)
 
-    val desired = EventSubscriptions.fromLong(value = 65536).toOption.get
+    val desired = EventSubscriptions.fromLong(value = 65536).rightValue
     val result  = LocalWebSocketPeer.runAll(scripts = List(serve, serve)): uri =>
-      Reconnect.run(
-        connector =
-          Fs2ReconnectingObsClient.connector(options = options, clientOptions = clientOptions, factory = factory),
-        config   = ObsConfig(uri = uri),
-        policy   = policy,
-        timing   = immediate,
-        onNotice = _ => (),
+      Fs2ReconnectingObsClient.runWith(
+        config        = ObsConfig(uri = uri),
+        policy        = policy,
+        timing        = immediate,
+        onNotice      = _ => (),
+        options       = options,
+        clientOptions = clientOptions,
+        factory       = factory,
       ): (generation, _) =>
         if generation.value == 2 then ReconnectDecision.Retry(cause = transient, desiredSubscriptions = desired)
         else ReconnectDecision.Complete(value                       = generation.value)
@@ -73,7 +74,7 @@ class Fs2ReconnectingObsClientSuite extends FunSuite:
 
   test("owned-client default notice handles one retry and preserves the final upgrade error"):
     val oneRetry =
-      ReconnectPolicy.create(maxRetries = 1, initialDelay = 1.millis, jitterFraction = 0.0).toOption.get
+      ReconnectPolicy.create(maxRetries = 1, initialDelay = 1.millis, jitterFraction = 0.0).rightValue
     val attempts                              = new java.util.concurrent.atomic.AtomicInteger()
     def reject(socket: java.net.Socket): Unit =
       val headers = LocalWebSocketPeer.rejectUpgrade(socket = socket, status = "503 Service Unavailable")

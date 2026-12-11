@@ -90,8 +90,12 @@ final case class ObsConfig(
             ObsError
               .InvalidConfiguration(message = "Expected ws/wss URI with host, without credentials, query or fragment")
           )
-        else if parsed.getPort != -1 && (parsed.getPort < 1 || parsed.getPort > 65535) then
-          Left(ObsError.InvalidConfiguration(message = "Explicit WebSocket port must be between 1 and 65535"))
+        else if parsed.getPort != -1 && (parsed.getPort < ObsConfig.MinPort || parsed.getPort > ObsConfig.MaxPort) then
+          Left(
+            ObsError.InvalidConfiguration(message =
+              s"Explicit WebSocket port must be between ${ObsConfig.MinPort} and ${ObsConfig.MaxPort}"
+            )
+          )
         else if List(connectionTimeout, handshakeTimeout, requestTimeout, shutdownTimeout).exists(_ <= Duration.Zero)
         then Left(ObsError.InvalidConfiguration(message = "All deadlines must be positive"))
         else if List(maxInFlight, outgoingCapacity, subscriptionCapacity, maxMessageBytes).exists(_ <= 0) then
@@ -99,7 +103,7 @@ final case class ObsConfig(
         else readiness.map(_.validate).getOrElse(Right(())).map(_ => this)
 
   private def hasWebSocketAddress(parsed: URI): Boolean =
-    Set("ws", "wss").contains(parsed.getScheme) && Option(parsed.getHost).nonEmpty
+    ObsConfig.WebSocketSchemes.contains(parsed.getScheme) && Option(parsed.getHost).nonEmpty
 
   /** True when a resolved password would authenticate over plaintext `ws` to a non-loopback host: the OBS
     * authentication hash then crosses the network in a form an eavesdropper can replay against that session.
@@ -113,7 +117,8 @@ final case class ObsConfig(
         .catching[IllegalArgumentException]
         .toOption
         .exists: parsed =>
-          parsed.getScheme == "ws" && Option(parsed.getHost).exists(host => !ObsConfig.isLoopbackHost(host = host))
+          parsed.getScheme == ObsConfig.PlaintextScheme &&
+            Option(parsed.getHost).exists(host => !ObsConfig.isLoopbackHost(host = host))
 
   private def hasPrivateComponents(parsed: URI): Boolean =
     Option(parsed.getUserInfo).nonEmpty || Option(parsed.getQuery).nonEmpty || Option(parsed.getFragment).nonEmpty
@@ -126,6 +131,11 @@ final case class ObsConfig(
     s"ObsConfig(uri=${ObsConfig.redactedUri(uri = uri)}, passwordProvider=<redacted>, maxInFlight=$maxInFlight, outgoingCapacity=$outgoingCapacity)"
 
 object ObsConfig:
+  private val MinPort: Int                  = 1
+  private val MaxPort: Int                  = 65535
+  private val PlaintextScheme: String       = "ws"
+  private val WebSocketSchemes: Set[String] = Set(PlaintextScheme, "wss")
+
   /** Render a URI without userinfo, query or fragment; unparseable or opaque URIs (such as `ws:foo`) render as
     * `<invalid>` instead of throwing.
     */

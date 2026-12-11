@@ -23,8 +23,9 @@ import sttp.ws.WebSocket
   * [[withBackend]] or to Pekko configuration.
   *
   * sttp's Pekko backend reports a failed upgrade handshake as a delivered response, so an HTTP upgrade rejection
-  * always surfaces as "WebSocket upgrade rejected" through the response-body path; a thrown backend exception means
-  * the connection itself failed and maps to "WebSocket connection failed".
+  * always surfaces as "WebSocket upgrade rejected" through the response-body path. A backend failure that sttp
+  * classifies as an `SttpClientException` means the connection itself failed and maps to "WebSocket connection
+  * failed"; any other exception is a defect and propagates unchanged, as DESIGN.md requires.
   *
   * An acquisition that outlasts `ObsConfig.connectionTimeout` surfaces as `Timeout("connection")`, and an invalid
   * config, invalid options or an unparseable URI surfaces as `InvalidConfiguration` before any socket opens (and, for
@@ -41,11 +42,14 @@ object PekkoObsClient:
     config:  ObsConfig,
     options: PekkoOptions = PekkoOptions(),
   )(use: ObsSession => A): Either[ObsError, A] =
-    config.validate.flatMap: valid =>
-      options.validate.flatMap: validOptions =>
-        resourceScope:
-          val system = useInScope(ActorSystem(name = newSystemName()))(shutdownSystem(_))
-          withNativeSystem(system = system, config = valid, options = validOptions)(use = use)
+    for
+      valid        <- config.validate
+      validOptions <- options.validate
+      _            <- websocketUri(config = valid)
+      result       <- resourceScope:
+                  val system = useInScope(ActorSystem(name = newSystemName()))(shutdownSystem(_))
+                  withNativeSystem(system = system, config = valid, options = validOptions)(use = use)
+    yield result
 
   /** Native factory seam also works with a caller-owned system: only the per-connection transport is aborted. */
   private[pekko] def withNativeSystem[A](system: ActorSystem, config: ObsConfig, options: PekkoOptions)(

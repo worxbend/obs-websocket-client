@@ -34,6 +34,8 @@ class OkHttpClientOptionsSuite extends FunSuite:
     val client = OkHttpClientOptions().build(connectionTimeout = 5.millis)
     assertEquals(client.connectTimeoutMillis, 5)
     assertEquals(client.proxy, null)
+    assert(!client.followRedirects, "Upgrade redirects must not be followed")
+    assert(!client.followSslRedirects, "Upgrade redirects must not downgrade or cross schemes")
 
   test("build applies proxy and every explicit deadline"):
     val proxy   = new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", 8080))

@@ -193,7 +193,7 @@ object Fs2ObsClient:
           catch case NonFatal(error) => interrupted.addSuppressed(error)
           finally Thread.currentThread().interrupt()
           throw interrupted
-    val (dispatcher, releaseDispatcher) = taken.get
+    val (dispatcher, releaseDispatcher) = Fs2Runner.unwrap(outcome = taken)
     // Register only a release that was actually taken, before backend construction can fail. unsafeRunSync is safe
     // here: Ox runs scope finalizers uninterruptibly, so the interrupt hazard described above cannot occur.
     useInScope(dispatcher)(_ => releaseDispatcher.unsafeRunSync())
@@ -205,16 +205,15 @@ object Fs2ObsClient:
     pollPublished: () => Option[Try[(Dispatcher[IO], IO[Unit])]],
     cancel:        () => Future[Unit],
   ): Unit =
-    val cancellation = cancel()
-    pollPublished() match
-      case Some(Success((_, release))) =>
+    def publishedRelease(): Option[IO[Unit]] = pollPublished().collect { case Success((_, release)) => release }
+    val cancellation                         = cancel()
+    publishedRelease() match
+      case Some(release) =>
         try awaitEffect(release)
         finally awaitFuture(cancellation)
-      case _ =>
+      case None =>
         awaitFuture(cancellation)
-        pollPublished() match
-          case Some(Success((_, release))) => awaitEffect(release)
-          case _                           => ()
+        publishedRelease().foreach(awaitEffect)
 
   private def awaitEffect(effect: IO[Unit]): Unit =
     val (future, _) = effect.unsafeToFutureCancelable()
@@ -222,4 +221,4 @@ object Fs2ObsClient:
 
   private def awaitFuture(future: Future[Unit]): Unit =
     uninterruptible:
-      Fs2Runner.park(future = future).get
+      Fs2Runner.unwrap(outcome = Fs2Runner.park(future = future))

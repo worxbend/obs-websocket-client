@@ -6,7 +6,7 @@ import java.util.concurrent.{ConcurrentLinkedQueue, TimeUnit}
 import java.util.concurrent.atomic.AtomicBoolean
 import munit.FunSuite
 import org.apache.pekko.http.scaladsl.model.ws.PeerClosedConnectionException
-import org.apache.pekko.stream.StreamTcpException
+import org.apache.pekko.stream.{StreamDetachedException, StreamTcpException}
 import scala.concurrent.{ExecutionContext, Future, Promise}
 import scala.concurrent.duration.*
 import sttp.monad.FutureMonad
@@ -105,6 +105,20 @@ class PekkoTransportSuite extends FunSuite:
   test("abrupt close without a frame is represented"):
     assertEquals(
       transport(peer = new Peer(frames = Nil, failure = Some(WebSocketClosed(None)))).receive(),
+      Left(ObsError.Transport(message = closedWebSocketMessage, closeCode = None)),
+    )
+
+  test("send after the outbound queue closed maps to the closed transport error"):
+    val peer = new Peer(frames = Nil, failure = Some(new IllegalStateException(WebSocketClosed(None))))
+    assertEquals(
+      transport(peer = peer).send(text = "{}"),
+      Left(ObsError.Transport(message = closedWebSocketMessage, closeCode = None)),
+    )
+
+  test("send racing outbound queue teardown maps to the closed transport error"):
+    val peer = new Peer(frames = Nil, failure = Some(new StreamDetachedException()))
+    assertEquals(
+      transport(peer = peer).send(text = "{}"),
       Left(ObsError.Transport(message = closedWebSocketMessage, closeCode = None)),
     )
 

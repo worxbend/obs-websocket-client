@@ -77,8 +77,10 @@ class ReconnectSuite extends FunSuite:
           peers = peers :+ peer
           ObsClient.withTransport(transport = peer, config = config)(use = use)
 
-  test("reconnect policy validates every bound and caps exponential jitter"):
-    def invalid(message: String): Either[ObsError, Nothing] = Left(ObsError.InvalidConfiguration(message = message))
+  private def invalid(message: String): Either[ObsError, Nothing] =
+    Left(ObsError.InvalidConfiguration(message = message))
+
+  test("reconnect policy creation rejects each invalid bound"):
     val badDelays = invalid(message = "Reconnect delays must be positive and maximum must cover initial delay")
     assertEquals(
       ReconnectPolicy.create(maxRetries = -1),
@@ -96,32 +98,34 @@ class ReconnectSuite extends FunSuite:
         ReconnectPolicy.create(jitterFraction = fraction),
         invalid(message                       = "Reconnect jitter fraction must be finite and between zero and one"),
       )
+
+  test("reconnect policy defaults and rendering"):
     val defaults = ReconnectPolicy.create().toOption.get
     assertEquals(defaults.maxRetries, 5)
     assertEquals(defaults.initialDelay, 250.millis)
     assertEquals(defaults.maxDelay, 10.seconds)
     assertEquals(defaults.jitterFraction, 0.2)
     assertEquals(defaults.resetAfter, 30.seconds)
-    val default = ReconnectPolicy.default
-    assertEquals(defaults.maxRetries, default.maxRetries)
-    assertEquals(defaults.initialDelay, default.initialDelay)
-    assertEquals(defaults.maxDelay, default.maxDelay)
-    assertEquals(defaults.jitterFraction, default.jitterFraction)
-    assertEquals(defaults.resetAfter, default.resetAfter)
     assertEquals(
-      default.toString,
+      ReconnectPolicy.default.toString,
       "ReconnectPolicy(maxRetries=5, initialDelay=250 milliseconds, maxDelay=10 seconds, jitterFraction=0.2, " +
         "resetAfter=30 seconds)",
     )
+
+  test("reconnect delay grows exponentially and is capped at the maximum delay"):
     assertEquals(policy.delay(retry = 0, sample = 0.5), Right(1.millis))
     assertEquals(policy.delay(retry = 1, sample = 0.5), Right(2.millis))
     assertEquals(policy.delay(retry = Int.MaxValue, sample = 1.0), Right(4.millis))
+
+  test("full reconnect jitter spans zero to twice the base delay"):
     val fullJitter = ReconnectPolicy
       .create(maxRetries = 3, initialDelay = 1.millis, maxDelay = 4.millis, jitterFraction = 1.0)
       .toOption
       .get
     assertEquals(fullJitter.delay(retry = 0, sample = 0.0), Right(Duration.Zero))
     assertEquals(fullJitter.delay(retry = 0, sample = 1.0), Right(2.millis))
+
+  test("reconnect delay rejects invalid jitter samples"):
     List(Double.NaN, -0.1, 1.1).foreach: sample =>
       assertEquals(
         policy.delay(retry = 0, sample = sample),
@@ -150,8 +154,16 @@ class ReconnectSuite extends FunSuite:
     assertEquals(result, Right(3L))
     assertEquals(delays, Vector(1.millis, 2.millis))
     assertEquals(
-      notices.filter(_.isInstanceOf[ReconnectNotice.Connected]),
-      Vector(ReconnectNotice.Connected(generation = ConnectionGeneration(value = 3))),
+      notices,
+      Vector(
+        ReconnectNotice.RetryScheduled(retryNumber = 1, delay = 1.millis, cause = transient),
+        ReconnectNotice.RetryScheduled(
+          retryNumber = 2,
+          delay       = 2.millis,
+          cause       = ObsError.Timeout(operation = "connection"),
+        ),
+        ReconnectNotice.Connected(generation = ConnectionGeneration(value = 3)),
+      ),
     )
     assertEquals(connector.calls, 3)
 
@@ -341,12 +353,23 @@ class ReconnectSuite extends FunSuite:
     assertEquals(result, Left(transient))
     assertEquals(connector.calls, 4)
     assertEquals(delays, Vector(1.millis, 2.millis, 4.millis))
-    val retryNumbers = notices.collect:
-      case ReconnectNotice.RetryScheduled(number, _, _) => number
-    val gaps = notices.collect:
-      case ReconnectNotice.EventGap(generation, _) => generation.value
-    assertEquals(retryNumbers, Vector(1, 2, 3))
-    assertEquals(gaps, Vector(1L, 2L, 3L))
+    def generation(value: Long): ConnectionGeneration = ConnectionGeneration(value = value)
+    // Each failed generation reports its event gap before the retry that replaces it is scheduled.
+    assertEquals(
+      notices,
+      Vector(
+        ReconnectNotice.Connected(generation       = generation(value = 1)),
+        ReconnectNotice.EventGap(generation        = generation(value = 1), cause    = transient),
+        ReconnectNotice.RetryScheduled(retryNumber = 1, delay                        = 1.millis, cause = transient),
+        ReconnectNotice.Reconnected(generation     = generation(value = 2), previous = generation(value = 1)),
+        ReconnectNotice.EventGap(generation        = generation(value = 2), cause    = transient),
+        ReconnectNotice.RetryScheduled(retryNumber = 2, delay                        = 2.millis, cause = transient),
+        ReconnectNotice.Reconnected(generation     = generation(value = 3), previous = generation(value = 2)),
+        ReconnectNotice.EventGap(generation        = generation(value = 3), cause    = transient),
+        ReconnectNotice.RetryScheduled(retryNumber = 3, delay                        = 4.millis, cause = transient),
+        ReconnectNotice.Reconnected(generation     = generation(value = 4), previous = generation(value = 3)),
+      ),
+    )
     assert(connector.peers.forall(_.closed))
 
   test("opening failures and unstable generations share one cumulative retry budget"):
@@ -497,6 +520,28 @@ class ReconnectSuite extends FunSuite:
     assert(result.left.exists(_.isInstanceOf[ObsError.InvalidConfiguration]))
     assertEquals(connector.calls, 1)
 
+  for (label, timing) <- Vector(
+                           "jitter" -> ReconnectTiming(
+                             () => throw new IllegalStateException("timing defect"),
+                             _ => fail("must not sleep"),
+                           ),
+                           "sleep" -> ReconnectTiming(() => 0.5, _ => throw new IllegalStateException("timing defect")),
+                         )
+  do
+    test(s"a throwing $label callback propagates unchanged without another connection"):
+      val connector = new Connector(failures = List(transient))
+      val defect    = intercept[IllegalStateException]:
+        Reconnect.run(
+          connector = connector,
+          config    = ObsConfig(),
+          policy    = policy,
+          timing    = timing,
+          _ => (),
+        ): (_, _) =>
+          ReconnectDecision.Complete(value = ())
+      assertEquals(defect.getMessage, "timing defect")
+      assertEquals(connector.calls, 1)
+
   test("cancellation interrupts backoff without opening another scope"):
     val connector = new Connector(failures = List(transient))
     val timing    = ReconnectTiming(() => 0.5, _ => ox.never)
@@ -546,3 +591,5 @@ class ReconnectSuite extends FunSuite:
     val sample = live.nextJitter()
     assert(sample >= 0.0 && sample < 1.0)
     live.sleep(Duration.Zero)
+    ox.timeout(5.seconds):
+      assertEquals(ox.timeoutOption(50.millis)(live.sleep(10.seconds)), None)

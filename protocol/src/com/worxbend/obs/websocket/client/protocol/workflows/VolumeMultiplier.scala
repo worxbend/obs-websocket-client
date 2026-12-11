@@ -34,12 +34,12 @@ object VolumeMultiplier:
   private val Max: BigDecimal = BigDecimal(20)
 
   /** Equals 10^(Decibels.Min / 20): the smallest multiplier with a dB value inside the supported range. */
-  private val DecibelFloorMultiplier: BigDecimal = BigDecimal("0.00001")
+  private val DecibelFloorMultiplier: BigDecimal = BigDecimal(10).pow((Decibels.Min / 20).toIntExact)
 
   /** Validates `value`. Left at path `inputVolumeMul` when it lies outside [0, 20]. */
   def apply(value: BigDecimal): Either[ProtocolError, VolumeMultiplier] =
     if value < Min || value > Max then
-      Left(ProtocolError(path = "inputVolumeMul", message = "Must be between 0 and 20"))
+      Left(ProtocolError(path = "inputVolumeMul", message = s"Must be between $Min and $Max"))
     else Right(new VolumeMultiplier(value = value))
 
   private[workflows] def fromDecibels(value: Decibels): VolumeMultiplier =

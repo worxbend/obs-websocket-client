@@ -80,10 +80,11 @@ object JsonValue:
       case JsonObject(fields) =>
         out.writeObjectStart()
         // Per-object key sorting (O(k log k)) buys canonical, test-deterministic output; accepted at OBS message rates.
-        val ordered = if fields.size < 2 then fields.toVector else fields.toVector.sortBy(_._1)
-        ordered.foreach: (key, entry) =>
+        def writeEntry(key: String, entry: JsonValue): Unit =
           out.writeKey(key)
           encodeValue(value = entry, out = out)
+        if fields.size < 2 then fields.foreach(writeEntry)
+        else fields.toArray.sortInPlaceBy(_._1).foreach(writeEntry)
         out.writeObjectEnd()
       case Str(value)  => out.writeVal(value)
       case Num(value)  => out.writeVal(value)
@@ -158,10 +159,11 @@ final case class JsonObject(fields: Map[String, JsonValue])(private val parent: 
   /** Reads a required number that is a whole value within `Int` range. */
   def int(name: String): Either[ProtocolError, Int] =
     required(name = name, codec = ValueCodec.number).flatMap: value =>
-      value.toBigIntExact
-        .filter(_.isValidInt)
-        .map(_.intValue)
-        .toRight(ProtocolError(path = child(name = name), message = "Expected 32-bit integer"))
+      Either.cond(
+        value.isValidInt,
+        value.toInt,
+        ProtocolError(path = child(name = name), message = "Expected 32-bit integer"),
+      )
 
   /** Reads a required object field; the result carries this field's path for nested errors. */
   def obj(name: String): Either[ProtocolError, JsonObject] = required(name = name, codec = ValueCodec.obj)

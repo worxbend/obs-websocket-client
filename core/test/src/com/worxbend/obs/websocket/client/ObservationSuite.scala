@@ -13,6 +13,20 @@ class ObservationSuite extends FunSuite:
       eventData = JsonObject(fields = Map("index" -> JsonValue.Num(value = BigDecimal(index)))),
     )
 
+  private val second = 1.second.toNanos
+
+  /** Returns `times` one call at a time, then `afterwards`. The channel signals the first call past the script, which
+    * the sampler makes only after it published the last scripted window.
+    */
+  private def scriptedClock(times: Vector[Long], afterwards: Long): (() => Long, Channel[Unit]) =
+    val published = Channel.buffered[Unit](1)
+    val calls     = new java.util.concurrent.atomic.AtomicInteger(0)
+    val clock     = () =>
+      val index = calls.getAndIncrement()
+      if index == times.size then published.send(())
+      times.lift(index).getOrElse(afterwards)
+    (clock, published)
+
   test("diagnostic outcomes omit server comments and preserve rejection codes"):
     assertEquals(DiagnosticOutcome.from(result = Right(())), DiagnosticOutcome.Succeeded)
     val error = ObsError.RequestRejected(requestType = "Read", requestId = "id", code = 207, comment = Some("secret"))
@@ -124,38 +138,40 @@ class ObservationSuite extends FunSuite:
       Right(Next.Ended),
     )
 
-  test("a throwing sampling key function terminates the stream with InternalError and preserves the scope"):
-    val source = Channel.buffered[Event](2)
-    source.send(event(index = 1))
-    val subscription             = new ObsSubscription(channel = source, () => 0L)
-    val failing: Event => String = _ => throw new IllegalStateException("key defect")
-    val result = subscription.withLatestBy(interval = 1.second, maxKeys = 2)(key = failing): sampled =>
-      sampled.flow.runToList()
-    val expected: Either[ObsError, List[Either[ObsError, EventWindow[String]]]] =
-      Right(List(Left(ObsError.InternalError(message =
-        "Sampling key function failed: java.lang.IllegalStateException"
-      ))))
-    assertEquals(result, expected)
-
-  test("a message-less sampling key defect is also described by class name only"):
-    val source = Channel.buffered[Event](2)
-    source.send(event(index = 1))
-    val subscription             = new ObsSubscription(channel = source, () => 0L)
-    val failing: Event => String = _ => throw new IllegalStateException()
-    val result = subscription.withLatestBy(interval = 1.second, maxKeys = 2)(key = failing): sampled =>
-      sampled.flow.runToList()
-    val expected: Either[ObsError, List[Either[ObsError, EventWindow[String]]]] =
-      Right(List(Left(ObsError.InternalError(message =
-        "Sampling key function failed: java.lang.IllegalStateException"
-      ))))
-    assertEquals(result, expected)
+  for (label, defect) <- Vector(
+                           "with a message"    -> new IllegalStateException("key defect"),
+                           "without a message" -> new IllegalStateException(),
+                         )
+  do
+    test(s"a throwing sampling key function $label fails the stream with a redacted InternalError and keeps the scope"):
+      val source = Channel.buffered[Event](2)
+      source.send(event(index = 1))
+      val subscription             = new ObsSubscription(channel = source, () => 0L)
+      val failing: Event => String = _ => throw defect
+      val result = subscription.withLatestBy(interval = 1.second, maxKeys = 2)(key = failing): sampled =>
+        sampled.flow.runToList()
+      val expected: Either[ObsError, List[Either[ObsError, EventWindow[String]]]] =
+        Right(List(Left(ObsError.InternalError(message =
+          "Sampling key function failed: java.lang.IllegalStateException"
+        ))))
+      assertEquals(result, expected)
+      assert(!result.toString.contains("key defect"))
 
   test("latest-value sampling emits a bounded window within a scope"):
     val source = Channel.buffered[Event](3)
     source.send(event(index = 1))
     source.send(event(index = 2))
-    val subscription = new ObsSubscription(channel = source, () => 0L)
-    val result       = subscription.withLatestBy(interval = 20.millis, maxKeys = 1)(key = _.eventType): sampled =>
+    val (clock, _) = scriptedClock(
+      times = Vector(
+        0L,    // window deadline: 1 s
+        0L,    // before taking event 1
+        0L,    // before taking event 2
+        second, // deadline reached: publish the window
+      ),
+      afterwards = second,
+    )
+    val subscription = new ObsSubscription(channel = source, () => 0L, nanoTime = clock)
+    val result       = subscription.withLatestBy(interval = 1.second, maxKeys = 1)(key = _.eventType): sampled =>
       val window = sampled.next() match
         case Next.Item(window) => window
         case other             => fail(s"Expected a window, got $other")
@@ -228,14 +244,14 @@ class ObservationSuite extends FunSuite:
     assert(!removed.hasNext)
 
   test("an empty sampling window is not queued"):
-    val source     = Channel.buffered[Event](1)
-    val published  = Channel.buffered[Unit](1)
-    val clockIndex = new java.util.concurrent.atomic.AtomicInteger(0)
-    val times      = Vector(0L, 1000000000L)
-    val clock      = () =>
-      val index = clockIndex.getAndIncrement()
-      if index == times.size then published.send(())
-      times.lift(index).getOrElse(0L)
+    val source             = Channel.buffered[Event](1)
+    val (clock, published) = scriptedClock(
+      times = Vector(
+        0L,    // window deadline: 1 s
+        second, // deadline reached with no events: nothing to publish
+      ),
+      afterwards = 0L,
+    )
     val subscription = new ObsSubscription(channel = source, () => 0L, nanoTime = clock)
     val result       = subscription.withLatestBy(interval = 1.second, maxKeys = 1)(key = _.eventType): sampled =>
       published.receive()
@@ -248,13 +264,17 @@ class ObservationSuite extends FunSuite:
     val source = Channel.buffered[Event](2)
     source.send(event(index = 1))
     source.send(event(index = 2))
-    val published  = Channel.buffered[Unit](1)
-    val clockIndex = new java.util.concurrent.atomic.AtomicInteger(0)
-    val times      = Vector(0L, 0L, 1000000000L, 1000000000L, 1000000000L, 2000000000L)
-    val clock      = () =>
-      val index = clockIndex.getAndIncrement()
-      if index == times.size then published.send(())
-      times.lift(index).getOrElse(2000000000L)
+    val (clock, published) = scriptedClock(
+      times = Vector(
+        0L,        // first window deadline: 1 s
+        0L,        // before taking event 1
+        second,    // first deadline reached: queue the window holding event 1
+        second,    // second window deadline: 2 s
+        second,    // before taking event 2
+        2 * second, // second deadline reached: replace the unread first window
+      ),
+      afterwards = 2 * second,
+    )
     val subscription = new ObsSubscription(channel = source, () => 0L, nanoTime = clock)
     val result       = subscription.withLatestBy(interval = 1.second, maxKeys = 1)(key = _.eventType): sampled =>
       published.receive()
@@ -263,9 +283,6 @@ class ObservationSuite extends FunSuite:
         case Next.Item(window) => assertEquals(window.values, Vector("Telemetry" -> event(index = 2)))
         case other             => fail(s"Expected a window, got $other")
     assertEquals(result, Right(()))
-
-  test("readiness delay rejects negative values"):
-    assert(ReadinessPolicy(maxAttempts = 2, delay = (-1).millis).validate.isLeft)
 
   test("raw subscription flow emits queued events and completes cleanly"):
     val channel = Channel.buffered[Event](1)

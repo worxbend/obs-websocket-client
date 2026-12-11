@@ -91,25 +91,34 @@ object ObsClient:
       var running = true
       while running do
         outgoing.receiveOrClosed() match
-          case message: WireMessage =>
-            if logic.ask(_.canSend(message = message)) then
-              encode(message = message) match
-                case Left(error) =>
-                  // Unencodable payload: nothing reached the socket, so only this request fails.
-                  logic.ask(_.sendRejected(message = message, error = error))
-                case Right(encoded) =>
-                  transport.send(text = encoded) match
-                    case Left(error: ObsError.MessageTooLarge) =>
-                      // Deterministic local rejection: nothing reached the socket, so only the
-                      // offending request or batch fails and the session keeps running.
-                      logic.ask(_.sendRejected(message = message, error = error))
-                    case Left(error) =>
-                      logic.ask(_.fail(error = error))
-                      running = false
-                    case Right(_) =>
-                      val bytes = Utf8.recordedLength(encodedBytes = Utf8.encodedLength(text = encoded))
-                      logic.ask(_.traffic(direction = TrafficDirection.Sent, bytes = bytes))
-          case _: ChannelClosed => running = false
+          case message: WireMessage => running = writeOne(transport = transport, logic = logic, message = message)
+          case _: ChannelClosed     => running = false
+
+  /** Sends one dequeued message unless it is no longer sendable. Returns whether the writer should keep running: only a
+    * fatal transport send failure stops it, after failing the session.
+    */
+  private def writeOne(transport: ObsTransport, logic: ActorRef[SessionLogic], message: WireMessage): Boolean =
+    if !logic.ask(_.canSend(message = message)) then true
+    else
+      encode(message = message) match
+        case Left(error) =>
+          // Unencodable payload: nothing reached the socket, so only this request fails.
+          logic.ask(_.sendRejected(message = message, error = error))
+          true
+        case Right(encoded) =>
+          transport.send(text = encoded) match
+            case Left(error: ObsError.MessageTooLarge) =>
+              // Deterministic local rejection: nothing reached the socket, so only the
+              // offending request or batch fails and the session keeps running.
+              logic.ask(_.sendRejected(message = message, error = error))
+              true
+            case Left(error) =>
+              logic.ask(_.fail(error = error))
+              false
+            case Right(_) =>
+              val bytes = Utf8.recordedLength(encodedBytes = Utf8.encodedLength(text = encoded))
+              logic.ask(_.traffic(direction = TrafficDirection.Sent, bytes = bytes))
+              true
 
   /** The only encode failure is an unpaired UTF-16 surrogate. The fixed message never echoes payload text. */
   private def encode(message: WireMessage): Either[ObsError, String] =

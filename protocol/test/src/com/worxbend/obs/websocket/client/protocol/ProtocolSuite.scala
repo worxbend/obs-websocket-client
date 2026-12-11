@@ -91,13 +91,19 @@ class ProtocolSuite extends FunSuite:
 
   test("wire envelope rejects malformed fields"):
     List(
-      "[]"                           -> ProtocolError(path = "$", message = "Expected object"),
-      "{}"                           -> ProtocolError(path = "$.op", message = "Required field is missing"),
-      "{\"op\":1.5,\"d\":{}}"        -> ProtocolError(path = "$.op", message = "Expected 32-bit integer"),
-      "{\"op\":2147483648,\"d\":{}}" -> ProtocolError(path = "$.op", message = "Expected 32-bit integer"),
-      "{\"op\":6,\"d\":false}"       -> ProtocolError(path = "$.d", message = "Expected object"),
+      "[]"                            -> ProtocolError(path = "$", message = "Expected object"),
+      "{}"                            -> ProtocolError(path = "$.op", message = "Required field is missing"),
+      "{\"op\":1.5,\"d\":{}}"         -> ProtocolError(path = "$.op", message = "Expected 32-bit integer"),
+      "{\"op\":2147483648,\"d\":{}}"  -> ProtocolError(path = "$.op", message = "Expected 32-bit integer"),
+      "{\"op\":-2147483649,\"d\":{}}" -> ProtocolError(path = "$.op", message = "Expected 32-bit integer"),
+      "{\"op\":1e400,\"d\":{}}"       -> ProtocolError(path = "$.op", message = "Expected 32-bit integer"),
+      "{\"op\":6,\"d\":false}"        -> ProtocolError(path = "$.d", message = "Expected object"),
     ).foreach: (input, expected) =>
       assertEquals(Protocol.decode(text = input), Left(expected))
+
+  test("wire envelope accepts whole-valued decimal and exponent opcodes"):
+    List("{\"op\":6.0,\"d\":{}}", "{\"op\":6e0,\"d\":{}}").foreach: input =>
+      assertEquals(Protocol.decode(text = input).map(_.op), Right(6))
 
   test("JSON byte limit counts UTF-8 bytes"):
     assertEquals(JsonValue.parse(text = "\"α\"", maxBytes = 3), Left(ProtocolError.SizeLimit))

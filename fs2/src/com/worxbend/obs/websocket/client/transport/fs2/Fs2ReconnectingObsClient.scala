@@ -31,9 +31,29 @@ object Fs2ReconnectingObsClient:
     options:       Fs2Options = Fs2Options(),
     clientOptions: JdkClientOptions = JdkClientOptions(),
   )(use: (ConnectionGeneration, ObsSession) => ReconnectDecision[A]): Either[ObsError, A] =
+    runWith(
+      config        = config,
+      policy        = policy,
+      timing        = timing,
+      onNotice      = onNotice,
+      options       = options,
+      clientOptions = clientOptions,
+      factory       = live,
+    )(use = use)
+
+  /** [[run]] with a substitutable per-attempt connector, so tests can observe what `run` forwards. */
+  private[fs2] def runWith[A](
+    config:        ObsConfig,
+    policy:        ReconnectPolicy,
+    timing:        ReconnectTiming,
+    onNotice:      ReconnectNotice => Unit,
+    options:       Fs2Options,
+    clientOptions: JdkClientOptions,
+    factory:       ClientConnector,
+  )(use: (ConnectionGeneration, ObsSession) => ReconnectDecision[A]): Either[ObsError, A] =
     options.validate.flatMap: validOptions =>
       Reconnect.run(
-        connector = connector(options = validOptions, clientOptions = clientOptions),
+        connector = connector(options = validOptions, clientOptions = clientOptions, factory = factory),
         config    = config,
         policy    = policy,
         timing    = timing,

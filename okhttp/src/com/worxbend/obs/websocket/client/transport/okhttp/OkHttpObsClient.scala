@@ -19,7 +19,8 @@ import sttp.client4.okhttp.OkHttpSyncBackend
   * Size enforcement differs likewise: OkHttp aggregates continuation frames internally before delivery, and
   * `OkHttpClient.Builder` (verified against OkHttp 5.5.0) exposes no message or frame size cap, so `maxMessageBytes`
   * is checked on the already-materialized message and a breach aborts the connection — fail-fast, but after one
-  * oversized allocation.
+  * oversized allocation. The private client refuses permessage-deflate, so that allocation tracks wire bytes rather
+  * than an unbounded inflation, and it never follows an upgrade redirect.
   */
 object OkHttpObsClient:
   /** Create and close a private OkHttp client together with the OBS connection. Validates `config`, then `options`,

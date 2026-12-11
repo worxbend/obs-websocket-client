@@ -32,14 +32,20 @@ private[fs2] object Fs2Runner:
   /** Blocks until `future` completes and returns its outcome. The wait stays interruptible; each caller owns its own
     * interrupt handling.
     */
-  private[fs2] def park[A](future: Future[A]): Try[A] =
+  def park[A](future: Future[A]): Try[A] =
     val completion = new LinkedBlockingQueue[Try[A]]()
     future.onComplete(result => completion.put(result))(using ExecutionContext.parasitic)
     completion.take()
 
-  private[fs2] def completed[A](outcome: Try[Either[Throwable, A]]): A = outcome match
-    case Success(Right(value)) => value
-    case Success(Left(error))  => throw error
+  def completed[A](outcome: Try[Either[Throwable, A]]): A = unwrap(outcome = outcome) match
+    case Right(value) => value
+    case Left(error)  => throw error
+
+  /** Returns a successful value or rethrows the failure, unboxing a fatal cause that Promise wrapped in an
+    * `ExecutionException`.
+    */
+  def unwrap[A](outcome: Try[A]): A = outcome match
+    case Success(value)                                                                                        => value
     case Failure(execution: ExecutionException) if execution.getCause != null && !NonFatal(execution.getCause) =>
       throw execution.getCause
     case Failure(error) => throw error
