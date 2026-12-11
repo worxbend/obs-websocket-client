@@ -54,7 +54,7 @@ final private[sttp] class SttpTransport(
     case close: WebSocketFrame.Close                    => TransportFrame.Close(close.statusCode)
 
   // sttp sync backend blocks via cf.get(): JDK send failure arrives as ExecutionException(cause). Unwrap so it maps
-  // like the async adapters; other causes stay "WebSocket operation failed". Other WebSocketException subclasses
+  // like the async adapters; other causes stay TransportErrors.OperationFailed. Other WebSocketException subclasses
   // (OkHttp's SendMessageException when the backend rejects a send) are retryable transport failures, not defects.
   // transportError keeps the close code by matching WebSocketClosed before the generic cases.
   private def socketBoundary[A](operation: => A): Either[ObsError, A] =
@@ -66,4 +66,4 @@ final private[sttp] class SttpTransport(
   private def transportError(failure: Throwable): ObsError = failure match
     case closed: WebSocketClosed => TransportErrors.closed(closeCode = closed.frame.map(_.statusCode))
     case _: IOException          => TransportErrors.IoFailed
-    case _                       => ObsError.Transport(message = "WebSocket operation failed")
+    case _                       => TransportErrors.OperationFailed

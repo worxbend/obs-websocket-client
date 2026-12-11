@@ -15,6 +15,9 @@ private[client] object TransportErrors:
   /** A socket read or write failed after the connection opened. Tests pin the text. */
   val IoFailed: ObsError = ObsError.Transport(message = "WebSocket I/O failed")
 
+  /** A WebSocket operation failed for a reason other than I/O or a close. Tests pin the text. */
+  val OperationFailed: ObsError = ObsError.Transport(message = "WebSocket operation failed")
+
   /** The connection closed, with the peer's close code when it sent one. Tests pin the text. */
   def closed(closeCode: Option[Int]): ObsError = ObsError.Transport(message = "WebSocket closed", closeCode = closeCode)
 

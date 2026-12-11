@@ -43,14 +43,20 @@ private[client] object SampledSubscription:
     if interval <= Duration.Zero || maxKeys <= 0 then
       Left(ObsError.InvalidConfiguration(message = "Sampling interval and key limit must be positive"))
     else
-      Right(supervised:
-        val channel = Channel.buffered[EventWindow[K]](1)
-        val dropped = new AtomicLong(0L)
-        forkDiscard(
-          new Sampler(source = source, interval = interval, maxKeys = maxKeys, nanoTime = nanoTime, key = key)
-            .run(output = channel, dropped = dropped)
-        )
-        consume(new SampledSubscription(channel = channel, drops = dropped, source = source)))
+      val channel = Channel.buffered[EventWindow[K]](1)
+      val dropped = new AtomicLong(0L)
+      // The interrupted sampler leaves the channel open; completing it once the scope has joined ends a stream that
+      // escaped `consume` instead of leaving its reader blocked forever. A terminal state already set is kept.
+      Right(
+        try
+          supervised:
+            forkDiscard(
+              new Sampler(source = source, interval = interval, maxKeys = maxKeys, nanoTime = nanoTime, key = key)
+                .run(output = channel, dropped = dropped)
+            )
+            consume(new SampledSubscription(channel = channel, drops = dropped, source = source))
+        finally channel.doneOrClosed().discard
+      )
 
   /** Holds the inputs fixed for one sampling run so the window loop passes only what changes per step. */
   final private class Sampler[K](
@@ -107,7 +113,11 @@ private[client] object SampledSubscription:
       )
       if lost > 0L then dropped.addAndGet(lost).discard
 
-  /** Counts a window only when it is not left queued. A real removal frees the slot, so `commit` publishes into it. */
+  /** Counts a window only when it is not left queued. A real removal frees the slot, so `commit` publishes into it.
+    * When both non-blocking offers fail and nothing is removable, the window is counted as dropped and not published.
+    * On a source that then goes quiet, the consumer sees nothing newer than the previous window until the next
+    * non-empty interval.
+    */
   private[client] def offerLatest(offer: () => Boolean, remove: () => Option[?], commit: () => Unit): Long =
     @tailrec
     def attempt(remaining: Int): Long =

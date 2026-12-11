@@ -7,6 +7,11 @@ import com.worxbend.obs.websocket.client.protocol.*
   * The `models` package is hand-maintained, not generated: the pinned OBS schema does not describe nested object
   * shapes. A new view must be registered in [[TypedPayloads]] and in `protocol/test/resources/model-fixtures.json`;
   * `ObjectModelSuite` is the drift and compatibility check.
+  *
+  * Not an extension point: implementations outside this package are unsupported and may break when views are added.
+  *
+  * @note
+  *   Equality is the concrete class plus `raw`.
   */
 trait ObjectModel:
   def raw: JsonObject

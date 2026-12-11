@@ -22,9 +22,11 @@ import sttp.capabilities.pekko.PekkoStreams
 import sttp.client4.{BackendOptions, WebSocketStreamBackend}
 import sttp.client4.pekkohttp.{PekkoHttpBackend, PekkoHttpClient}
 
-/** One factory instance per connection, never per shared system/backend. The switch sits at the byte transport,
-  * below HTTP/TLS/WebSocket close handling. Failing both directions reaches Pekko TCP's Abort path rather than
-  * waiting for the peer's WebSocket Close reply. A shared switch remembers abort even before late materialization.
+/** Call [[create]] once per connection and never share the returned [[Connection]] across connections, actor systems
+  * or backends: its kill switch and termination promise belong to exactly one connection. The switch sits at the byte
+  * transport, below HTTP/TLS/WebSocket close handling. Failing both directions reaches Pekko TCP's Abort path rather
+  * than waiting for the peer's WebSocket Close reply. A shared switch remembers abort even before late
+  * materialization.
   */
 private[pekko] object PekkoConnectionFactory:
   final case class Connection(

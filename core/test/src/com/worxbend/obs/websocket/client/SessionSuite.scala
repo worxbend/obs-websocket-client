@@ -531,6 +531,22 @@ class SessionSuite extends FunSuite:
     }
     assertEquals(result, Right(()))
 
+  test("an oversized inbound frame reports an ambiguous outcome for an admitted batch"):
+    val result = connected(cfg = config.copy(maxMessageBytes = 4096)) { peer =>
+      peer.sent.receive().discard
+      peer.emit(op = 5, data = JsonObject(fields = Map("blob" -> JsonValue.Str(value = "x" * 8192))))
+    } { (session, _) =>
+      assertEquals(
+        session.batch(requests = Vector(RawRequest(requestType = "Echo", requestData = empty))),
+        Left(
+          ObsError.AmbiguousBatchOutcome(cause =
+            ObsError.MessageTooLarge(message = "Incoming message exceeds configured byte limit")
+          )
+        ),
+      )
+    }
+    assertEquals(result, Right(()))
+
   test("in-flight bounds reject saturation and cancellation releases capacity"):
     val observed = Channel.buffered[Unit](1)
     val release  = Channel.buffered[Unit](1)
@@ -898,7 +914,13 @@ class SessionSuite extends FunSuite:
       val envelope =
         session.requestEnvelope(request = com.worxbend.obs.websocket.client.protocol.requests.GetVersion()).rightValue
       assertEquals(envelope.raw, payload)
-      assert(envelope.decoded.isLeft)
+      assertEquals(
+        envelope.decoded.left.map:
+          case ObsError.MalformedPayload(path, _) => path
+          case other                              => other
+        ,
+        Left("obsVersion"),
+      )
     }
 
   test("configured facade adapter shares request budget and typed decoder"):
@@ -999,7 +1021,10 @@ class SessionSuite extends FunSuite:
         ),
         Right(true),
       )
-      assert(config.copy(readiness = Some(ReadinessPolicy(maxAttempts = 0))).validate.isLeft)
+      assertEquals(
+        config.copy(readiness = Some(ReadinessPolicy(maxAttempts = 0))).validate,
+        Left(ObsError.InvalidConfiguration(message = "Readiness attempts must be positive and delay nonnegative")),
+      )
 
   test("diagnostics record metadata and complete counters despite bounded observer overflow"):
     connected() { peer =>

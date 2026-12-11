@@ -26,9 +26,8 @@ import javax.net.ssl.SSLContext
 import munit.FunSuite
 import scala.concurrent.duration.*
 import sttp.client4.httpclient.fs2.HttpClientFs2Backend
-import sttp.client4.testing.ResponseStub
-import sttp.capabilities.fs2.Fs2Streams
-import sttp.client4.{GenericRequest, SttpClientException, UriContext, WebSocketStreamBackend}
+import sttp.client4.testing.{ResponseStub, StubBody}
+import sttp.client4.{GenericRequest, Response, SttpClientException, UriContext}
 
 /** fs2-specific client cases; the cross-backend wire contract lives in [[Fs2ContractSuite]]. */
 class Fs2ObsClientSuite extends FunSuite:
@@ -132,27 +131,17 @@ class Fs2ObsClientSuite extends FunSuite:
     assertEquals(result, Right(()))
 
   test("connection deadline keeps a finished upgrade rejection"):
-    val backend = HttpClientFs2Backend
-      .stub[IO]
-      .whenAnyRequest
-      .thenRespondF: (_: GenericRequest[?, ?]) =>
-        IO.sleep(400.millis).flatMap(_ => IO.pure(ResponseStub.exact(Left("late rejection"))))
     assertEquals(
-      connect(backend = backend, connectionTimeout = 50.millis),
+      connect(connectionTimeout = 50.millis)(_ => late(io = IO.pure(ResponseStub.exact(Left("late rejection"))))),
       Left(ObsError.Transport(message = "WebSocket upgrade rejected")),
     )
 
   test("connection deadline keeps a finished connection failure"):
-    val backend = HttpClientFs2Backend
-      .stub[IO]
-      .whenAnyRequest
-      .thenRespondF: (request: GenericRequest[?, ?]) =>
-        IO.sleep(400.millis).flatMap: _ =>
-          IO.raiseError(
-            new SttpClientException.ConnectException(request, new java.net.ConnectException("secret"))
-          )
     assertEquals(
-      connect(backend = backend, connectionTimeout = 50.millis),
+      connect(connectionTimeout = 50.millis): request =>
+        late(io =
+          IO.raiseError(new SttpClientException.ConnectException(request, new java.net.ConnectException("secret")))
+        ),
       Left(ObsError.Transport(message = "WebSocket connection failed")),
     )
 
@@ -171,32 +160,28 @@ class Fs2ObsClientSuite extends FunSuite:
       val _ = Thread.interrupted()
 
   test("connection deadline stays a timeout when acquisition publishes no outcome"):
-    val backend = HttpClientFs2Backend
-      .stub[IO]
-      .whenAnyRequest
-      .thenRespondF: (_: GenericRequest[?, ?]) =>
-        IO.sleep(400.millis).flatMap(_ => IO.raiseError(new IllegalStateException("not a client failure")))
     assertEquals(
-      connect(backend = backend, connectionTimeout = 50.millis),
+      connect(connectionTimeout = 50.millis)(_ =>
+        late(io = IO.raiseError(new IllegalStateException("not a client failure")))
+      ),
       Left(ObsError.Timeout(operation = "connection")),
     )
 
   test("a non-client backend exception raised before the deadline propagates raw"):
-    val defect  = new IllegalStateException("not a client failure")
-    val backend = HttpClientFs2Backend
-      .stub[IO]
-      .whenAnyRequest
-      .thenRespondF((_: GenericRequest[?, ?]) => IO.raiseError(defect))
+    val defect = new IllegalStateException("not a client failure")
     val thrown = intercept[IllegalStateException]:
-      connect(backend = backend, connectionTimeout = 5.seconds)
+      connect(connectionTimeout = 5.seconds)(_ => IO.raiseError(defect))
     assert(thrown eq defect)
 
-  private def connect(
-    backend:           WebSocketStreamBackend[IO, Fs2Streams[IO]],
-    connectionTimeout: FiniteDuration,
+  /** Connects through a stub backend that answers every request with `respond`. */
+  private def connect(connectionTimeout: FiniteDuration)(
+    respond: GenericRequest[?, ?] => IO[Response[StubBody]]
   ): Either[ObsError, Unit] =
     Fs2ObsClient.withBackend(
-      backend         = backend,
+      backend         = HttpClientFs2Backend.stub[IO].whenAnyRequest.thenRespondF(respond),
       config          = ObsConfig(connectionTimeout = connectionTimeout),
       abortConnection = () => fail("No connection acquired"),
     )(_ => ())
+
+  /** Delays `io` past the 50 ms connection deadline used by the deadline tests. */
+  private def late[T](io: IO[T]): IO[T] = IO.sleep(400.millis) *> io

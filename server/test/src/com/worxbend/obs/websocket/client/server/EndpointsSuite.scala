@@ -7,9 +7,9 @@ import _root_.sttp.model.StatusCode
 import _root_.sttp.tapir.PublicEndpoint
 import _root_.sttp.tapir.client.sttp4.SttpClientInterpreter
 import _root_.sttp.tapir.server.stub4.TapirSyncStubInterpreter
-import ch.qos.logback.classic.spi.ILoggingEvent
+import java.util.concurrent.atomic.AtomicInteger
+import LogCapture.{withCapturedLogs, withLogListener}
 import scala.concurrent.duration.*
-import scala.jdk.CollectionConverters.*
 
 class EndpointsSuite extends munit.FunSuite:
   private val httpEndpoint: _root_.sttp.model.Uri = uri"http://localhost"
@@ -50,26 +50,6 @@ class EndpointsSuite extends munit.FunSuite:
   private def validationError(config: ObsConfig): ObsError =
     config.validate.swap.getOrElse(fail(s"configuration unexpectedly valid: $config"))
 
-  /** Feeds every formatted message from `loggerClass` to `onMessage` while `body` runs, then detaches. */
-  private def withLogListener[A](loggerClass: Class[?])(onMessage: String => Unit)(body: => A): A =
-    val logger   = org.slf4j.LoggerFactory.getLogger(loggerClass).asInstanceOf[ch.qos.logback.classic.Logger]
-    val appender = new ch.qos.logback.core.AppenderBase[ILoggingEvent]:
-      override def append(event: ILoggingEvent): Unit = onMessage(event.getFormattedMessage)
-    appender.setContext(logger.getLoggerContext)
-    appender.start()
-    logger.addAppender(appender)
-    try body
-    finally
-      val _ = logger.detachAppender(appender)
-      appender.stop()
-
-  private def withCapturedLogs[A](loggerClass: Class[?])(body: => A): (A, Vector[String]) =
-    val messages                      = java.util.concurrent.ConcurrentLinkedQueue[String]()
-    def record(message: String): Unit =
-      val _ = messages.add(message)
-    val result = withLogListener(loggerClass = loggerClass)(record)(body)
-    (result, messages.asScala.toVector)
-
   private def assertRedactedUnavailable(service: ObsReadService, expectedLog: String): Unit =
     val (response, messages) = withCapturedLogs(loggerClass = Endpoints.getClass):
       call(endpoint = Endpoints.version, base = httpEndpoint, client = backend(service = service))
@@ -89,9 +69,13 @@ class EndpointsSuite extends munit.FunSuite:
     LocalWebSocketPeer.send(socket = socket, text = LocalWebSocketPeer.Identified)
 
   test("health endpoint returns a JSON liveness response without OBS"):
-    val response =
-      call(endpoint = Endpoints.health, base = httpEndpoint, client = backend(result = Left(ObsError.Closed)))
-    assertEquals(response.body, Right(Health(status = "ok")))
+    val calls                                                  = AtomicInteger(0)
+    def countedVersion(): Either[ObsError, VersionInformation] =
+      val _ = calls.incrementAndGet()
+      Left(ObsError.Closed)
+    val service  = fixed(result = countedVersion())
+    val response = call(endpoint = Endpoints.health, base = httpEndpoint, client = backend(service = service))
+    assertEquals((response.body, calls.get()), (Right(Health(status = "ok")), 0))
 
   test("read-only version endpoint returns OBS versions"):
     val expected = VersionInformation(obs = "32.0.0", websocket = "5.6.3")
@@ -112,29 +96,27 @@ class EndpointsSuite extends munit.FunSuite:
 
   test("Swagger serves HTML, JavaScript, CSS and OpenAPI over Netty"):
     ox.supervised:
-      val service = new ObsReadService:
-        def version(): Either[ObsError, VersionInformation] = Right(VersionInformation(obs = "32", websocket = "5"))
+      val service = fixed(result = Right(VersionInformation(obs = "32", websocket = "5")))
       val binding = Main.start(http = HttpConfig(host = "127.0.0.1", port = 0), service = service)
-      val jdk     = ox.useInScope(java.net.http.HttpClient.newHttpClient())(_.close())
-      val client  = _root_.sttp.client4.httpclient.HttpClientSyncBackend.usingClient(jdk)
       val base    = s"http://127.0.0.1:${binding.port}"
-      def get(path: String): Response[Either[String, String]] =
-        basicRequest.get(_root_.sttp.model.Uri.unsafeParse(base + path)).send(client)
-      def assertAsset(path: String, contentType: String): String =
-        val response = get(path = path)
-        assertEquals((path, response.code), (path, StatusCode.Ok))
-        assert(
-          response.contentType.exists(_.startsWith(contentType)),
-          s"$path content type ${response.contentType} does not start with $contentType",
-        )
-        response.body.toOption.filter(_.nonEmpty).getOrElse(fail(s"$path body must not be empty"))
-      val _       = assertAsset(path = "/docs/", contentType = "text/html")
-      val _       = assertAsset(path = "/docs/swagger-ui-bundle.js", contentType = "application/javascript")
-      val _       = assertAsset(path = "/docs/swagger-ui.css", contentType = "text/css")
-      val openApi = assertAsset(path = "/docs/docs.yaml", contentType = "application/yaml")
-      assert(openApi.contains("openapi: 3"), "docs.yaml must be an OpenAPI 3 document")
-      assert(openApi.contains("/health:"), "docs.yaml must declare the /health path")
-      assert(openApi.contains("/obs/version:"), "docs.yaml must declare the /obs/version path")
+      withOwnedClient: client =>
+        def get(path: String): Response[Either[String, String]] =
+          basicRequest.get(_root_.sttp.model.Uri.unsafeParse(base + path)).send(client)
+        def assertAsset(path: String, contentType: String): String =
+          val response = get(path = path)
+          assertEquals((path, response.code), (path, StatusCode.Ok))
+          assert(
+            response.contentType.exists(_.startsWith(contentType)),
+            s"$path content type ${response.contentType} does not start with $contentType",
+          )
+          response.body.toOption.filter(_.nonEmpty).getOrElse(fail(s"$path body must not be empty"))
+        val _       = assertAsset(path = "/docs/", contentType = "text/html")
+        val _       = assertAsset(path = "/docs/swagger-ui-bundle.js", contentType = "application/javascript")
+        val _       = assertAsset(path = "/docs/swagger-ui.css", contentType = "text/css")
+        val openApi = assertAsset(path = "/docs/docs.yaml", contentType = "application/yaml")
+        assert(openApi.contains("openapi: 3"), "docs.yaml must be an OpenAPI 3 document")
+        assert(openApi.contains("/health:"), "docs.yaml must declare the /health path")
+        assert(openApi.contains("/obs/version:"), "docs.yaml must declare the /obs/version path")
 
   test("live service rejects invalid configuration without opening a socket"):
     val config = ObsConfig(uri = "https://localhost")

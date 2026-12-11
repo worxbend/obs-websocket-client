@@ -10,7 +10,10 @@ import sttp.client4.okhttp.OkHttpSyncBackend
 
 /** OkHttp entrypoints own each connection for precisely the callback's lifetime, mirroring `SttpObsClient`. Callers
   * with their own client or backend belong at `SttpObsClient.withBackend` directly, so this module deliberately adds
-  * no injected-backend variant.
+  * no injected-backend variant. A caller-built OkHttp client loses this module's hardening unless it disables
+  * `followRedirects` and `followSslRedirects` and strips `Sec-WebSocket-Extensions` from the request and the response
+  * with an application interceptor (OkHttp skips network interceptors on WebSocket calls). Otherwise redirects are
+  * followed and `maxMessageBytes` measures inflated bytes.
   *
   * One observable difference from the JDK backend: an HTTP upgrade rejection surfaces as "WebSocket connection failed"
   * rather than "WebSocket upgrade rejected", because OkHttp reports it as a generic `ProtocolException` instead of the

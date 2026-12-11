@@ -9,12 +9,25 @@ import scala.jdk.DurationConverters.*
 /** Options for the private OkHttp client owned by `connect`; backend injection remains available through
   * `SttpObsClient.withBackend`. The connection deadline always comes from `ObsConfig.connectionTimeout`, matching the
   * JDK backend entrypoint. The optional deadlines map onto the OkHttp client's own budgets and complement — never
-  * replace — the session-level deadlines in `SttpOptions` and `ObsConfig`.
+  * replace — the session-level deadlines in `SttpOptions` and `ObsConfig`. Every deadline, including
+  * `ObsConfig.connectionTimeout`, is clamped to OkHttp's representable range of 1 ms to `Int.MaxValue` ms rather than
+  * rejected.
   *
+  * A caller-built OkHttp client passed through `SttpObsClient.withBackend` gets none of this hardening: it must disable
+  * `followRedirects` and `followSslRedirects`, and must strip `Sec-WebSocket-Extensions` from the request and the
+  * response with an application interceptor (OkHttp skips network interceptors on WebSocket calls). Otherwise
+  * redirects are followed and `maxMessageBytes` measures inflated bytes.
+  *
+  * @param proxy
+  *   Proxy passed to `OkHttpClient.Builder.proxy`; `None` keeps OkHttp's default proxy selection.
   * @param readTimeout
   *   OkHttp client read budget. The upgrade request carries `ObsConfig.connectionTimeout` as its per-request read
   *   timeout, and sttp's OkHttp backend applies that over the client value, so this field does not affect the
   *   WebSocket connection made by the `OkHttpObsClient` and `OkHttpReconnectingObsClient` entrypoints.
+  * @param writeTimeout
+  *   Budget passed to `OkHttpClient.Builder.writeTimeout`. Must be positive.
+  * @param callTimeout
+  *   Budget passed to `OkHttpClient.Builder.callTimeout`. Must be positive.
   */
 final case class OkHttpClientOptions(
   proxy:        Option[Proxy] = None,

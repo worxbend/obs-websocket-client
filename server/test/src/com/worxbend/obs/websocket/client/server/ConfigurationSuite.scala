@@ -62,6 +62,15 @@ class ConfigurationSuite extends munit.FunSuite:
   test("port above range is rejected"):
     assertEquals(Configuration.load(source = source(port = "65536")), Left(ConfigurationError.InvalidHttpPort))
 
+  test("validation reports host before port and port before OBS settings"):
+    assertEquals(
+      (
+        Configuration.load(source = source(host = "", port = "65536", url = "http://x")),
+        Configuration.load(source = source(port = "65536", url = "http://x")),
+      ),
+      (Left(ConfigurationError.InvalidHttpHost), Left(ConfigurationError.InvalidHttpPort)),
+    )
+
   test("port range boundaries are accepted"):
     for port <- Seq("0", "65535") do
       assertEquals(Configuration.load(source = source(port = port)).map(_.http.port), Right(port.toInt), clue(port))
@@ -79,9 +88,11 @@ class ConfigurationSuite extends munit.FunSuite:
       )
     )
     assertEquals(config.obs.clientConfig.passwordProvider.password(), Right(Some("top-secret")))
+    assertEquals(
+      config.toString,
+      "Configuration(HttpConfig(localhost,8081),ObsSettings(url=ws://localhost:4456, password=<set>))",
+    )
     assert(!config.toString.contains("top-secret"))
-    assert(config.toString.contains("url=ws://localhost:4456"))
-    assert(config.toString.contains("password=<set>"))
 
   test("a blank OBS password is treated as no authentication"):
     val config = loaded(source =

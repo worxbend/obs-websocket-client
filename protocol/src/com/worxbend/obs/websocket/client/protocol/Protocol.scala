@@ -11,14 +11,14 @@ object Protocol:
   private val OpKey: String   = "op"
   private val DataKey: String = "d"
 
-  private val UnpairedSurrogateReason: String = "String contains an unpaired UTF-16 surrogate"
-  private val UnencodableReason: String       = "JSON value cannot be encoded"
-
   /** Parses one obs-websocket frame into its `op` code and `d` payload.
     *
     * Returns `ProtocolError.SizeLimit` when `text` exceeds `maxBytes` UTF-8 bytes or `maxBytes < 1`. Other failures
     * carry a structural path: `$` for malformed JSON or a non-object root, `$.op` for a missing or non-Int32 `op`,
     * and `$.d` for a missing or non-object `d`. Messages never echo the input.
+    *
+    * Accessor errors on the returned `data` object are reported under the `$.d.` prefix. Objects pulled out of it by a
+    * raw `fields` lookup report paths relative to themselves.
     */
   def decode(text: String, maxBytes: Int = defaultMaxBytes): Either[ProtocolError, WireMessage] =
     for
@@ -48,10 +48,4 @@ object Protocol:
     */
   private[client] def encodeChecked(message: WireMessage): Either[ProtocolError, String] =
     try Right(encode(message = message))
-    catch
-      case error: JsonWriterException =>
-        val reason =
-          if JsonValue.isEncodeNesting(error = error) then JsonValue.EncodeNestingReason
-          else if JsonValue.isUnpairedSurrogate(error = error) then UnpairedSurrogateReason
-          else UnencodableReason
-        Left(ProtocolError(path = "$", message = reason))
+    catch case error: JsonWriterException => Left(JsonValue.encodeFailure(error = error))

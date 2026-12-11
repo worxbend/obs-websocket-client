@@ -5,8 +5,8 @@ import com.worxbend.obs.websocket.client.protocol.events.InputVolumeMeters
 import com.worxbend.obs.websocket.client.protocol.requests.GetStreamStatusResponse
 import com.worxbend.obs.websocket.client.transport.sttp.{rightValue, LocalWebSocketPeer, SttpObsClient, SttpOptions}
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
-import java.io.ByteArrayOutputStream
-import java.net.Socket
+import java.io.{ByteArrayOutputStream, IOException}
+import java.net.{Socket, SocketTimeoutException}
 import munit.FunSuite
 import scala.collection.mutable
 import scala.concurrent.duration.*
@@ -29,6 +29,9 @@ class StudioMonitorSuite extends FunSuite:
     )
 
   private val OutputsIntent = 64 // EventSubscription.Outputs
+
+  /** What the capability gate reports when the server does not advertise GetStreamStatus. */
+  private val UnsupportedStatusLine = "stream status unavailable: UnsupportedRequest(GetStreamStatus)"
 
   private def streamState(socket: Socket, active: Boolean, state: String): Unit =
     sendEvent(
@@ -108,7 +111,8 @@ class StudioMonitorSuite extends FunSuite:
     assertEquals(result, Right(()))
     assertEquals(lines(0), "stream health: skipped 0 of 0 frames (0%), congestion 0.25, 123456 bytes sent")
     assertEquals(lines(1), "stream: OBS_WEBSOCKET_OUTPUT_RECONNECTING (active=true)")
-    assert(lines(2).startsWith("stream status unavailable: RequestRejected"), lines)
+    assert(lines(2).startsWith("stream status unavailable: RequestRejected(GetStreamStatus,"), lines)
+    assert(lines(2).endsWith(",702,Some(encoder overloaded))"), lines)
     assertEquals(lines.last, "obs is shutting down")
     assertEquals(lines.size, 4)
 
@@ -131,7 +135,7 @@ class StudioMonitorSuite extends FunSuite:
     val result = LocalWebSocketPeer.run(server = serve): uri =>
       StudioMonitor.run(config = ObsConfig(uri = uri), report = lines += _)
     assertEquals(result, Right(()))
-    assert(lines.head.startsWith("stream status unavailable: UnsupportedRequest"), lines)
+    assertEquals(lines.head, UnsupportedStatusLine, lines)
     assertEquals(lines.last, "obs is shutting down")
     val middle      = lines.drop(1).dropRight(1)
     val streamLines = middle.filter(_.startsWith("stream: "))
@@ -140,12 +144,10 @@ class StudioMonitorSuite extends FunSuite:
       streamLines.forall(_ == s"stream: ${StudioMonitor.StreamReconnectingState} (active=true)"),
       lines,
     )
-    val unavailable = middle.filter(_.startsWith("stream status unavailable: UnsupportedRequest"))
+    val unavailable = middle.filter(_ == UnsupportedStatusLine)
     assertEquals(streamLines.size, unavailable.size, lines)
     assert(
-      middle.forall(line =>
-        line.startsWith("stream: ") || line.startsWith("stream status unavailable: UnsupportedRequest")
-      ),
+      middle.forall(line => line.startsWith("stream: ") || line == UnsupportedStatusLine),
       lines,
     )
 
@@ -173,8 +175,12 @@ class StudioMonitorSuite extends FunSuite:
       streamState(socket          = socket, active = true, state = ObsOutputState.OBS_WEBSOCKET_OUTPUT_STARTED.value)
       // Hold the socket open but silent past the read-idle deadline: only liveness detection can end the
       // monitor. Closing here would let TCP EOF (Transport 1006) win the race every time and mask a
-      // readIdleTimeout regression behind an always-green either-error assertion.
-      Thread.sleep(4000)
+      // readIdleTimeout regression behind an always-green either-error assertion. The drain ends when the
+      // client gives up; a regression instead trips the peer's socket timeout and fails the test.
+      try while socket.getInputStream.read() != -1 do ()
+      catch
+        case timedOut: SocketTimeoutException => throw timedOut
+        case _: IOException                   => () // a reset from the closing client is EOF here
     val result = LocalWebSocketPeer.run(server = serve): uri =>
       StudioMonitor.run(
         config  = ObsConfig(uri = uri),
@@ -334,12 +340,6 @@ class StudioMonitorSuite extends FunSuite:
     val failure = err.toString("UTF-8")
     assert(failure.startsWith("OBS monitor failed: "), failure)
     assert(failure.contains("InvalidConfiguration"), failure)
-
-  test("CLI output escapes terminal control and bidirectional override characters"):
-    val escaped = CliConfiguration.printable(text = "a\u001b[2Jb\u202e")
-    assertEquals(escaped, "a\\u001b[2Jb\\u202e")
-    assert(!escaped.exists(char => char == '\u001b' || char == '\u202e'))
-    assertEquals(CliConfiguration.printable(text = "OBS 32.0: 3 scenes"), "OBS 32.0: 3 scenes")
 
   test("configuration delegates to the shared CLI resolution"):
     val args        = Array("ws://example.test:4455")

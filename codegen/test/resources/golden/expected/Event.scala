@@ -9,7 +9,10 @@ trait Event:
   /** Wire `d.eventType`. */
   def eventType: String
 
-  /** Wire `d.eventData`. */
+  /** Event payload. For [[UnknownEvent]] this is the wire `d.eventData`. For catalog events it is re-encoded from the
+    * typed fields on each call, so unknown wire fields are not included. Subscribe to raw events
+    * (`ObsSession.withRawEvents`) to get the wire object.
+    */
   def eventData: JsonObject
 
 /** Raw representation for events unknown to the pinned catalog. */

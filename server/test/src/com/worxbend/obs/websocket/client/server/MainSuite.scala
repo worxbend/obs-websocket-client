@@ -1,5 +1,8 @@
 package com.worxbend.obs.websocket.client.server
 
+import java.nio.file.Files
+import ox.ExitCode
+
 class MainSuite extends munit.FunSuite:
   private val loopbackSwaggerUrl: String = "http://127.0.0.1:8080/docs"
 
@@ -24,3 +27,16 @@ class MainSuite extends munit.FunSuite:
       Configuration.load(source = Main.configSource(args = Seq.empty)),
       Configuration.load(source = pureconfig.ConfigSource.default),
     )
+
+  test("invalid configuration file exits with status 1 and logs only the error case"):
+    val source = Files.createTempFile("obs-server-invalid", ".conf")
+    try
+      val _                = Files.writeString(source, "secret-token {")
+      val (exit, messages) = LogCapture.withCapturedLogs(loggerClass = Main.getClass):
+        ox.supervised(Main.run(args = Vector(source.toString)))
+      assertEquals(
+        (exit, messages),
+        (ExitCode.Failure(exitCode = 1), Vector("Invalid server configuration: MissingOrMalformed")),
+      )
+      assert(!messages.exists(_.contains("secret-token")), messages)
+    finally Files.delete(source)

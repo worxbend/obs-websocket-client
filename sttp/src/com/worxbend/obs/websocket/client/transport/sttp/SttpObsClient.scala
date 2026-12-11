@@ -23,7 +23,12 @@ import scala.concurrent.duration.*
   * failed")`; and an acquisition that outlasts `ObsConfig.connectionTimeout` as `Timeout("connection")`.
   */
 object SttpObsClient:
-  /** Create and close a private backend together with the OBS connection. */
+  /** Create and close a private backend together with the OBS connection. Validates `config`, then `options`, then
+    * parses the URI, before allocating anything; each failure is `InvalidConfiguration`. `clientOptions` is checked
+    * when the owned JDK client is built, so an uninitialized `SSLContext` surfaces as `InvalidConfiguration("SSL
+    * context is not initialized")` before any connection attempt. Blocks until `use` returns, then returns its result,
+    * or the `ObsError` that ended the connection.
+    */
   def connect[A](
     config:        ObsConfig,
     options:       SttpOptions = SttpOptions(),
@@ -151,6 +156,9 @@ object SttpObsClient:
 
   /** Opens and uses one connection from already validated inputs, in a scope of its own that closes the transport
     * before returning. The caller keeps ownership of `backend` and of whatever `abortConnection` closes.
+    *
+    * Called from the obs-websocket-client-okhttp artifact: treat the signature as binary API and change it only in a
+    * minor release together with okhttp.
     */
   private[transport] def connectValidated[A](
     backend:         WebSocketSyncBackend,
@@ -181,6 +189,9 @@ object SttpObsClient:
 
   /** java.net.URI and sttp tokenize URIs with different grammars, so a validated URI is parsed defensively and any
     * residual failure is reported as configuration rather than as a retryable transport fault.
+    *
+    * Called from the obs-websocket-client-okhttp artifact: treat the signature as binary API and change it only in a
+    * minor release together with okhttp.
     */
   private[transport] def websocketUri(config: ObsConfig): Either[ObsError, Uri] =
     Uri.parse(config.uri).left.map(_ => TransportErrors.InvalidUri)

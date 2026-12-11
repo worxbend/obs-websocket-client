@@ -154,6 +154,17 @@ object JsonValue:
     if reported(reason      = tooLongStringReason) then ProtocolError.SizeLimit
     else ProtocolError(path = "$", message = structuralReasons.find(reported).getOrElse("Malformed JSON"))
 
+  private val UnpairedSurrogateReason: String = "String contains an unpaired UTF-16 surrogate"
+  private val UnencodableReason: String       = "JSON value cannot be encoded"
+
+  /** Classifies a [[render]] failure at path `$`: nesting bound, unpaired surrogate, or a fixed payload-free reason. */
+  private[protocol] def encodeFailure(error: JsonWriterException): ProtocolError =
+    val reason =
+      if isEncodeNesting(error = error) then EncodeNestingReason
+      else if isUnpairedSurrogate(error = error) then UnpairedSurrogateReason
+      else UnencodableReason
+    ProtocolError(path = "$", message = reason)
+
   /** Renders `value` as compact JSON. Throws `com.github.plokhotnyuk.jsoniter_scala.core.JsonWriterException` when a
     * string value or key contains an unpaired UTF-16 surrogate, or when nesting is deeper than 1024 (root at depth 0);
     * callers should treat this as an invalid request, not a transport defect.

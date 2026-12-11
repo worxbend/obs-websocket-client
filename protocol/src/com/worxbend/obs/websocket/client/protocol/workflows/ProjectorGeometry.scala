@@ -47,12 +47,15 @@ object ProjectorGeometry:
     else if right > Int.MaxValue || bottom > Int.MaxValue then
       Left(ProtocolError(path = "geometry", message = "Rectangle exceeds signed 32-bit coordinates"))
     else
-      val data = ByteBuffer.allocate(PayloadBytes)
-      val _    = data.putInt(QtGeometryMagic).putShort(FormatMajor).putShort(FormatMinor)
-      val _    = putRect(buffer = data, x = x, y = y, right = right.toInt, bottom = bottom.toInt)
-      val _    = putRect(buffer = data, x = x, y = y, right = right.toInt, bottom = bottom.toInt)
-      val _    = data.putInt(screen).put(0.toByte).put(0.toByte).putInt(screenWidth)
-      val _    = putRect(buffer = data, x = x, y = y, right = right.toInt, bottom = bottom.toInt)
+      val rightEdge          = right.toInt
+      val bottomEdge         = bottom.toInt
+      val data               = ByteBuffer.allocate(PayloadBytes)
+      def rect(): ByteBuffer = putRect(buffer = data, x = x, y = y, right = rightEdge, bottom = bottomEdge)
+      val _                  = data.putInt(QtGeometryMagic).putShort(FormatMajor).putShort(FormatMinor)
+      val _                  = rect() // frame rectangle
+      val _                  = rect() // normal rectangle
+      val _                  = data.putInt(screen).put(0.toByte).put(0.toByte).putInt(screenWidth)
+      val _                  = rect() // restored rectangle
       Right(new ProjectorGeometry(base64 = Base64.getEncoder.encodeToString(data.array())))
 
   /** QDataStream serializes QRect using inclusive right/bottom coordinates. */

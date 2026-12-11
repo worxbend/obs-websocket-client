@@ -139,6 +139,12 @@ class ObservationSuite extends FunSuite:
       Right(Next.Ended),
     )
 
+  test("a sampled subscription that escapes its scope ends instead of blocking"):
+    val source       = Channel.buffered[Event](1)
+    val subscription = new ObsSubscription(channel = source, () => 0L)
+    val escaped      = subscription.withLatestBy(interval = 1.second, maxKeys = 1)(key = _.eventType)(use = identity)
+    assertEquals(escaped.map(sampled => ox.timeout(2.seconds)(sampled.next())), Right(Next.Ended))
+
   for (label, defect) <- Vector(
                            "with a message"    -> new IllegalStateException("key defect"),
                            "without a message" -> new IllegalStateException(),

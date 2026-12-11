@@ -115,6 +115,7 @@ trait PinnedPython extends mill.pythonlib.PythonModule:
       try
         os.proc(
           command,
+          "-I",
           "-c",
           "import os,sys; print('.'.join(map(str,sys.version_info[:3]))); print(os.path.realpath(sys.executable))",
         ).call(check = false)
@@ -141,8 +142,8 @@ trait PinnedPython extends mill.pythonlib.PythonModule:
     // Keep the executable content fingerprint, not only its stable command path.
     val _         = hostInterpreter()
     val directory = Task.dest / "venv"
-    os.proc(hostPythonCommand(), "-m", "venv", directory).call(stdout = os.Inherit)
-    val pip       = Seq(venvPython(directory).toString, "-m", "pip", "--isolated", "install")
+    os.proc(hostPythonCommand(), "-I", "-m", "venv", directory).call(stdout = os.Inherit)
+    val pip       = Seq(venvPython(directory).toString, "-I", "-m", "pip", "--isolated", "install")
     os.proc(pip ++ Seq("--require-hashes", "--only-binary=:all:") ++ pipInstallArgs().args)
       .call(stdout = os.Inherit)
     PathRef(directory)
@@ -379,7 +380,7 @@ object integration extends ProjectModule:
     def snippetGenerator = Task.Source(mill.api.BuildCtx.workspaceRoot / "tools" / "doc_snippets.py")
     def generatedSources = Task:
       val _ = documentation()
-      os.proc(codegen.hostPythonCommand(), snippetGenerator().path.toString, Task.dest.toString)
+      os.proc(codegen.hostPythonCommand(), "-I", snippetGenerator().path.toString, Task.dest.toString)
         .call(cwd = mill.api.BuildCtx.workspaceRoot, stdout = os.Inherit)
       super.generatedSources() ++ Seq(PathRef(Task.dest))
 
@@ -415,7 +416,7 @@ object site extends Module:
   def build() = Task.Command:
     val docs = Modules.libraries.map(Modules.name).zip(Task.sequence(Modules.libraries.map(_.docJar))())
     os.proc(
-      Seq(codegen.hostPythonCommand(), (mill.api.BuildCtx.workspaceRoot / "tools" / "build_site.py").toString) ++
+      Seq(codegen.hostPythonCommand(), "-I", (mill.api.BuildCtx.workspaceRoot / "tools" / "build_site.py").toString) ++
         docs.map((module, jar) => s"$module=${jar.path}")
     ).call(cwd = mill.api.BuildCtx.workspaceRoot, stdout = os.Inherit)
     ()

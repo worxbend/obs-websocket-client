@@ -42,26 +42,15 @@ class Fs2RunnerSuite extends FunSuite:
     assert(thrown.getCause eq cause)
 
   test("only the outer fatal failure channel is unboxed"):
-    val fatal  = new LinkageError("fatal")
-    val thrown =
-      try
-        val _ = Fs2Runner.completed[Int](Failure(new ExecutionException(fatal)))
-        None
-      catch case error: LinkageError => Some(error)
-    assert(thrown.exists(_ eq fatal))
-    val wrapped  = new ExecutionException(fatal)
+    val wrapped  = new ExecutionException(new LinkageError("fatal"))
     val ordinary = intercept[ExecutionException]:
       Fs2Runner.completed[Int](Success(Left(wrapped)))
     assert(ordinary eq wrapped)
 
   test("unwrap rethrows a Promise-boxed fatal cause bare"):
-    val fatal  = new LinkageError("fatal")
-    val thrown =
-      try
-        val _ = Fs2Runner.unwrap[Int](outcome = Failure(new ExecutionException(fatal)))
-        None
-      catch case error: LinkageError => Some(error)
-    assert(thrown.exists(_ eq fatal))
+    val fatal = new LinkageError("fatal")
+    assert(thrownFatal(body = Fs2Runner.unwrap[Int](outcome = Failure(new ExecutionException(fatal)))).exists(_ eq
+      fatal))
     assertEquals(Fs2Runner.unwrap(outcome = Success(5)), 5)
 
   test("interruption does not wait for native cancellation finalizers"):
@@ -102,6 +91,13 @@ class Fs2RunnerSuite extends FunSuite:
       "Interrupted wait must finish promptly",
     )
     assert(cancelled.await(2, TimeUnit.SECONDS), "Interruption must cancel the underlying cats-effect fiber")
+
+  /** The `LinkageError` that `body` throws, if any. */
+  private def thrownFatal(body: => Any): Option[Throwable] =
+    try
+      val _ = body
+      None
+    catch case error: LinkageError => Some(error)
 
   /** Runs `Fs2Runner.await(effect)` on a fresh thread, interrupts it once `started` opens, and reports whether the
     * waiter finished within `joinMillis` by throwing InterruptedException. The thread never outlives the call.

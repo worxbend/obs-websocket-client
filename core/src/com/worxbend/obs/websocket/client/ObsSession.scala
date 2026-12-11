@@ -35,7 +35,8 @@ final class ObsSession private[client] (
     *
     * A returned [[ObsError.Timeout]] is ambiguous once the request reached the wire: the server may already have
     * executed a mutation. Batches surface this explicitly as [[ObsError.AmbiguousBatchOutcome]]; single requests return
-    * the bare timeout.
+    * the bare timeout. A session-fatal error received while the request was in flight leaves the outcome ambiguous in
+    * the same way.
     */
   def request[A](request: Request[A]): Either[ObsError, A] = requestEnvelope(request = request).flatMap(_.decoded)
 
@@ -130,7 +131,8 @@ final class ObsSession private[client] (
     result
 
   /** Escape hatch for vendor extensions and requests newer than the pinned catalog. A returned [[ObsError.Timeout]]
-    * after the request reached the wire is ambiguous: the server may already have executed a mutation.
+    * after the request reached the wire is ambiguous: the server may already have executed a mutation. A session-fatal
+    * error received while the request was in flight is ambiguous in the same way.
     */
   def rawRequest(
     requestType: String,
@@ -213,7 +215,7 @@ final class ObsSession private[client] (
     *
     * Empty `requests` returns `Right(Vector.empty)` and sends nothing. The first preparation failure
     * (`ObsError.UnsupportedRequest` or `ObsError.InvalidRequest`) rejects the whole batch before anything is sent. A
-    * transport failure, timeout or close after the batch may have been admitted surfaces as
+    * timeout or session-ending failure after the batch may have been admitted surfaces as
     * `ObsError.AmbiguousBatchOutcome`: the server may have run some entries.
     */
   def batch(

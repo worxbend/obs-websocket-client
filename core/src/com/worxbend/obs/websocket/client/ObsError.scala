@@ -40,7 +40,10 @@ enum ObsError:
 
   /** A message exceeded the configured byte limit. Nothing was written to or read from the socket beyond the limit, so
     * the condition recurs identically after reconnect. An outbound occurrence completes only the offending request or
-    * batch; the session stays alive. An inbound occurrence fails the session.
+    * batch; the session stays alive. An inbound occurrence fails the session: every single request still pending at
+    * that moment receives this error even if the server already ran it (for example when its response exceeds
+    * `maxMessageBytes`), so for those requests the outcome is ambiguous. Admitted batches receive
+    * `AmbiguousBatchOutcome(MessageTooLarge)` instead.
     */
   case MessageTooLarge(message: String)
 
@@ -76,7 +79,8 @@ enum ObsError:
   case UnsupportedRequest(requestType: String)
 
   /** The batch reached the server but its outcome is unknown: a mutation may already have executed. Wraps the
-    * underlying transport, timeout or close failure.
+    * underlying timeout or any session-ending failure (transport, close, oversized inbound frame and others) that
+    * reaches an admitted batch.
     */
   case AmbiguousBatchOutcome(cause: ObsError)
 

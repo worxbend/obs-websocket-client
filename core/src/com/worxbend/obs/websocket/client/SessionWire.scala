@@ -95,11 +95,13 @@ private[client] object SessionWire:
             )
           )
         else
+          // Raw lookup: eventData errors report paths relative to eventData itself, deliberately.
           event.fields.get("eventData") match
             case None                    => Right(JsonObject.empty)
             case Some(value: JsonObject) => Right(value)
             case _ => Left(ObsError.MalformedPayload(path = "eventData", message = "Expected object"))
 
+  // Errors from `data` accessors carry the `$.d.` prefix from Protocol.decode; locally built errors use relative paths.
   def responseData(data: JsonObject, expectedType: String, id: String): Either[ObsError, JsonObject] =
     for
       actualType <- data.string(name = "requestType").left.map(malformed)

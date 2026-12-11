@@ -62,7 +62,9 @@ final private[client] class SessionLogic(
       // Observers learn the concrete failure exactly like event subscribers do; a clean close completes them silently.
       if error == ObsError.Closed then state.diagnostics.close()
       else state.diagnostics.fail(error = error)
-      state.pending.values.foreach(_.reply.trySend(Left(error)).discard)
+      state.pending.values.foreach(pending =>
+        pending.reply.trySend(Left(pendingFailure(pending = pending, error = error))).discard
+      )
       state.subscribers.values.foreach(_.channel.errorOrClosed(SessionTerminated(error)).discard)
       identified.trySendOrClosed(Left(error)).discard
       outgoing.errorOrClosed(SessionTerminated(error)).discard
@@ -73,6 +75,11 @@ final private[client] class SessionLogic(
         pending     = Map.empty,
         subscribers = Map.empty,
       )
+
+  /** An admitted batch may have run some entries before the session ended, so its failure is always ambiguous. */
+  private def pendingFailure(pending: Pending, error: ObsError): ObsError =
+    if pending.opcode == SessionWire.Op.RequestBatchResponse then ObsError.AmbiguousBatchOutcome(cause = error)
+    else error
 
   def close(): Unit =
     // fail is idempotent, so a prior failure keeps Failed visible; the guard only skips a redundant call.

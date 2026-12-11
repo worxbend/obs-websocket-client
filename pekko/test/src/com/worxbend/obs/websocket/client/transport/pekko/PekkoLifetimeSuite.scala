@@ -20,15 +20,17 @@ import sttp.model.Uri
 /** Real RFC6455/TCP peer assertions made before the session callback exits: teardown must not hide broken abort. */
 class PekkoLifetimeSuite extends FunSuite:
   test("a quiet native session outlives acquisition timeout with no read-idle policy"):
-    val quiet  = Promise[Unit]()
-    val result = LocalWebSocketPeer.run(server = socket =>
+    val acquisition = 1.second
+    val quietWindow = acquisition + 400.millis
+    val quiet       = Promise[Unit]()
+    val result      = LocalWebSocketPeer.run(server = socket =>
       identifyAndDiscover(socket)
-      socket.setSoTimeout(1400)
+      socket.setSoTimeout(quietWindow.toMillis.toInt)
       val _ = intercept[SocketTimeoutException](socket.getInputStream.read())
       val _ = quiet.success(())
       socket.setSoTimeout(3000)
       completeClose(socket)): uri =>
-      PekkoObsClient.connect(config = ObsConfig(uri = uri, connectionTimeout = 1.second)): session =>
+      PekkoObsClient.connect(config = ObsConfig(uri = uri, connectionTimeout = acquisition)): session =>
         PekkoRunner.await(quiet.future)
         assertEquals(session.state, Right(ConnectionState.Ready))
     assertEquals(result, Right(()))
@@ -51,15 +53,16 @@ class PekkoLifetimeSuite extends FunSuite:
     assertEquals(result, Right(()))
 
   test("native oversized delivery physically releases TCP while the callback remains alive"):
+    val limit    = 1024
     val entered  = Promise[Unit]()
     val released = Promise[Unit]()
     val result   = LocalWebSocketPeer.run(server = socket =>
       identifyAndDiscover(socket)
       PekkoRunner.await(entered.future)
-      LocalWebSocketPeer.send(socket, "x" * 1025)
+      LocalWebSocketPeer.send(socket, "x" * (limit + 1))
       awaitRelease(socket)
       val _ = released.success(())): uri =>
-      PekkoObsClient.connect(config = ObsConfig(uri = uri, maxMessageBytes = 1024)): session =>
+      PekkoObsClient.connect(config = ObsConfig(uri = uri, maxMessageBytes = limit)): session =>
         val _ = entered.success(())
         PekkoRunner.await(released.future)
         awaitFailed(() => session.state)
@@ -142,13 +145,18 @@ class PekkoLifetimeSuite extends FunSuite:
       val result = LocalWebSocketPeer.run(server = socket =>
         identifyAndDiscover(socket)
         completeClose(socket)): uri =>
-        val connection = PekkoConnectionFactory.create(system = system, connectionTimeout = 1.second)
+        val config     = ObsConfig(uri = uri, connectionTimeout = 3.seconds)
+        val connection = PekkoConnectionFactory.create(
+          system            = system,
+          connectionTimeout = 1.second,
+          maxMessageBytes   = config.maxMessageBytes,
+        )
         // The injected factory independently bounds acquisition, including an upgrade that never answers.
         val deadline = system.scheduler.scheduleOnce(2.seconds)(connection.abort())(using system.dispatcher)
         try
           PekkoObsClient.withBackend(
             backend         = connection.backend,
-            config          = ObsConfig(uri = uri, connectionTimeout = 3.seconds),
+            config          = config,
             abortConnection = () =>
               // withBackend has no native awaitClosed hook. Allow the enqueued Close to reach the wire before
               // force-aborting, but never let an unresponsive peer keep this abort pending indefinitely.
@@ -177,8 +185,10 @@ class PekkoLifetimeSuite extends FunSuite:
     finally OwnedActorSystem.shutdown(system)
 
   test("native factory delegates ordinary HTTP requests to a real local HTTP peer"):
-    val system     = ActorSystem("pekko-native-http-delegation")
-    val connection = PekkoConnectionFactory.create(system = system, connectionTimeout = 1.second)
+    val system = ActorSystem("pekko-native-http-delegation")
+    // Plain HTTP responses never pass the inbound WebSocket bound, so this test leaves it unbounded.
+    val connection =
+      PekkoConnectionFactory.create(system = system, connectionTimeout = 1.second, maxMessageBytes = Int.MaxValue)
     try
       val result = LocalWebSocketPeer.run(server = socket =>
         val headers = LocalWebSocketPeer.readHeaders(socket)
@@ -198,8 +208,10 @@ class PekkoLifetimeSuite extends FunSuite:
       OwnedActorSystem.shutdown(system)
 
   test("a native TCP reset mid-session surfaces as the retryable I/O error"):
+    val limit      = 1024
     val system     = ActorSystem("pekko-native-reset")
-    val connection = PekkoConnectionFactory.create(system = system, connectionTimeout = 1.second)
+    val connection =
+      PekkoConnectionFactory.create(system = system, connectionTimeout = 1.second, maxMessageBytes = limit)
     try
       val result = LocalWebSocketPeer.run(server = socket =>
         LocalWebSocketPeer.upgrade(socket)
@@ -210,7 +222,7 @@ class PekkoLifetimeSuite extends FunSuite:
         )
         val transport = new PekkoTransport(
           socket          = socket.body,
-          maxMessageBytes = 1024,
+          maxMessageBytes = limit,
           shutdownTimeout = 200.millis,
           abortConnection = () => connection.abort(),
         )
@@ -221,8 +233,10 @@ class PekkoLifetimeSuite extends FunSuite:
       OwnedActorSystem.shutdown(system)
 
   test("a native oversized message in many fragments fails as too large and releases TCP"):
-    val fragments = Vector.fill(64)("x" * 64) // 4096 chars against a 1024-byte limit
-    val result    = LocalWebSocketPeer.run(server = socket =>
+    val limit        = 1024
+    val fragmentSize = 64
+    val fragments    = Vector.fill(4 * limit / fragmentSize)("x" * fragmentSize) // 4x the byte limit in total
+    val result       = LocalWebSocketPeer.run(server = socket =>
       LocalWebSocketPeer.identify(socket)
       val _ = LocalWebSocketPeer.receive(socket) // discovery GetVersion, withheld
       fragments.zipWithIndex.foreach: (fragment, index) =>
@@ -233,7 +247,7 @@ class PekkoLifetimeSuite extends FunSuite:
           finalFragment = index == fragments.size - 1,
         )
       awaitRelease(socket)): uri =>
-      PekkoObsClient.connect(config = ObsConfig(uri = uri, maxMessageBytes = 1024))(use =
+      PekkoObsClient.connect(config = ObsConfig(uri = uri, maxMessageBytes = limit))(use =
         _ =>
           fail(message = "discovery is withheld; the callback must not run")
       )

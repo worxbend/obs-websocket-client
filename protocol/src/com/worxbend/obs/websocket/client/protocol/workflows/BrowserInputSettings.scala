@@ -5,7 +5,7 @@ import com.worxbend.obs.websocket.client.protocol.requests.SetInputSettings
 
 /** An immutable browser-source patch. Unknown existing settings survive mergeInto and OBS overlay mode. */
 final class BrowserInputSettings private (val toJson: JsonObject):
-  import BrowserInputSettings.{RestartWhenActiveKey, ShutdownKey}
+  import BrowserInputSettings.{CssKey, FpsCustomKey, FpsKey, HeightKey, RestartWhenActiveKey, ShutdownKey, WidthKey}
 
   /** Sets `width` and `height`. Left at path `browser.size` unless both are positive. */
   def withSize(width: Int, height: Int): Either[ProtocolError, BrowserInputSettings] =
@@ -15,8 +15,8 @@ final class BrowserInputSettings private (val toJson: JsonObject):
       Right(
         updated(fields =
           Map(
-            "width"  -> JsonValue.Num(value = BigDecimal(width)),
-            "height" -> JsonValue.Num(value = BigDecimal(height)),
+            WidthKey  -> JsonValue.Num(value = BigDecimal(width)),
+            HeightKey -> JsonValue.Num(value = BigDecimal(height)),
           )
         )
       )
@@ -27,12 +27,12 @@ final class BrowserInputSettings private (val toJson: JsonObject):
     else
       Right(
         updated(fields =
-          Map("fps" -> JsonValue.Num(value = BigDecimal(fps)), "fps_custom" -> JsonValue.Bool(value = true))
+          Map(FpsKey -> JsonValue.Num(value = BigDecimal(fps)), FpsCustomKey -> JsonValue.Bool(value = true))
         )
       )
 
   /** Sets the custom `css` injected into the page. */
-  def withCss(css: String): BrowserInputSettings = updated(fields = Map("css" -> JsonValue.Str(value = css)))
+  def withCss(css: String): BrowserInputSettings = updated(fields = Map(CssKey -> JsonValue.Str(value = css)))
 
   /** Sets `shutdown` so OBS unloads the page while the source is hidden. */
   def shutdownWhenHidden: BrowserInputSettings = flag(key = ShutdownKey, enabled = true)
@@ -80,6 +80,11 @@ object BrowserInputSettings:
   private val IsLocalFileKey: String       = "is_local_file"
   private val ShutdownKey: String          = "shutdown"
   private val RestartWhenActiveKey: String = "restart_when_active"
+  private val WidthKey: String             = "width"
+  private val HeightKey: String            = "height"
+  private val FpsKey: String               = "fps"
+  private val FpsCustomKey: String         = "fps_custom"
+  private val CssKey: String               = "css"
 
   /** A patch that changes nothing and sets no location; start here to patch only other settings (for example
     * `empty.withCss(css).set(input)`), keeping the source's current url or file.
@@ -87,18 +92,20 @@ object BrowserInputSettings:
   val empty: BrowserInputSettings = new BrowserInputSettings(toJson = JsonObject.empty)
 
   /** Starts a patch that loads `url`. Left at path `browser.url` when it is blank. */
-  def remote(url: String): Either[ProtocolError, BrowserInputSettings] = location(key = UrlKey, value = url)
+  def remote(url: String): Either[ProtocolError, BrowserInputSettings] =
+    location(key = UrlKey, isLocalFile = false, value = url)
 
   /** Starts a patch that loads the local file at `path`. Left at path `browser.local_file` when it is blank. */
-  def local(path: String): Either[ProtocolError, BrowserInputSettings] = location(key = LocalFileKey, value = path)
+  def local(path: String): Either[ProtocolError, BrowserInputSettings] =
+    location(key = LocalFileKey, isLocalFile = true, value = path)
 
-  /** Sets `is_local_file` from `key`, so the flag cannot disagree with the location key. */
-  private def location(key: String, value: String): Either[ProtocolError, BrowserInputSettings] =
+  /** Builds a location patch: `key` holds the non-blank `value` and `is_local_file` is set to `isLocalFile`. */
+  private def location(key: String, isLocalFile: Boolean, value: String): Either[ProtocolError, BrowserInputSettings] =
     Selector
       .nonBlank(value = value, path = s"browser.$key", message = "Location must not be blank")
       .map: location =>
         new BrowserInputSettings(toJson =
           JsonObject(fields =
-            Map(key -> JsonValue.Str(value = location), IsLocalFileKey -> JsonValue.Bool(value = key == LocalFileKey))
+            Map(key -> JsonValue.Str(value = location), IsLocalFileKey -> JsonValue.Bool(value = isLocalFile))
           )
         )

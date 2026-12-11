@@ -2,6 +2,7 @@ package com.worxbend.obs.websocket.client.transport.fs2
 
 import cats.effect.IO
 import cats.effect.std.Dispatcher
+import com.worxbend.obs.websocket.client.transport.FutureAwait
 import Fs2Runner.given
 import ox.{uninterruptible, useInScope, ResourceScope}
 import scala.concurrent.Future
@@ -22,7 +23,7 @@ private[fs2] object Fs2Dispatcher:
     // queued is not dequeued, and cancelling the completed fiber does not run Resource.allocated's release.
     val (future, cancel) = Dispatcher.parallel[IO].allocated.unsafeToFutureCancelable()
     val taken            =
-      try Fs2Runner.park(future = future)
+      try FutureAwait.park(future = future)
       catch
         case interrupted: InterruptedException =>
           try releaseInterruptedAllocation(pollPublished = () => future.value, cancel = cancel)
@@ -57,4 +58,4 @@ private[fs2] object Fs2Dispatcher:
 
   private def awaitFuture(future: Future[Unit]): Unit =
     uninterruptible:
-      Fs2Runner.unwrap(outcome = Fs2Runner.park(future = future))
+      Fs2Runner.unwrap(outcome = FutureAwait.park(future = future))

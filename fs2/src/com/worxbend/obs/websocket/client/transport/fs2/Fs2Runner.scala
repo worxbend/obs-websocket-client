@@ -4,7 +4,6 @@ import cats.effect.IO
 import cats.effect.unsafe.IORuntime
 import com.worxbend.obs.websocket.client.transport.FutureAwait
 import java.util.concurrent.ExecutionException
-import scala.concurrent.Future
 import scala.util.{Failure, Success, Try}
 import scala.util.control.NonFatal
 
@@ -23,15 +22,12 @@ private[fs2] object Fs2Runner:
   def await[A](effect: IO[A]): A =
     val (future, cancel) = effect.attempt.unsafeToFutureCancelable()
     val outcome          =
-      try park(future = future)
+      try FutureAwait.park(future = future)
       catch
         case interrupted: InterruptedException =>
           val _ = cancel()
           throw interrupted
     completed(outcome)
-
-  /** Delegates to [[FutureAwait.park]]: an interruptible wait whose interrupt handling each caller owns. */
-  def park[A](future: Future[A]): Try[A] = FutureAwait.park(future = future)
 
   def completed[A](outcome: Try[Either[Throwable, A]]): A = unwrap(outcome = outcome) match
     case Right(value) => value

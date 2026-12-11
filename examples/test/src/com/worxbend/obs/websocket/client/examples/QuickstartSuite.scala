@@ -7,16 +7,20 @@ import java.net.Socket
 import munit.FunSuite
 
 class QuickstartSuite extends FunSuite:
+  /** The internal GetVersion capability probe that ObsClient.run sends before invoking user code, then Quickstart's
+    * own GetVersion and GetSceneList, in that order.
+    */
+  private val ExpectedRequests = Vector("GetVersion", "GetVersion", "GetSceneList")
+
   private def serve(socket: Socket): Unit =
     LocalWebSocketPeer.identify(socket = socket)
-    // Three requests arrive in order: the internal GetVersion capability probe that ObsClient.run sends before
-    // invoking user code, then Quickstart's own GetVersion and GetSceneList. The probe has no shared named
-    // constant; removing it or the discovery requests requires adjusting this count.
-    for _ <- 1 to 3 do
+    val kinds = Vector.newBuilder[String]
+    for _ <- ExpectedRequests do
       val request = LocalWebSocketPeer.receiveMessage(socket = socket).data
       val kind    = request.string(name = "requestType").rightValue
-      val id      = request.string(name = "requestId").rightValue
-      val data    = if kind == "GetVersion" then
+      kinds += kind
+      val id   = request.string(name = "requestId").rightValue
+      val data = if kind == "GetVersion" then
         """{"obsVersion":"32.0","obsWebSocketVersion":"5.7.0","rpcVersion":1,"availableRequests":["GetVersion","GetSceneList"],"supportedImageFormats":["png"],"platform":"linux","platformDescription":"test peer"}"""
       else
         """{"currentProgramSceneName":null,"currentProgramSceneUuid":null,"currentPreviewSceneName":null,"currentPreviewSceneUuid":null,"scenes":[]}"""
@@ -25,6 +29,7 @@ class QuickstartSuite extends FunSuite:
         text   =
           s"""{"op":7,"d":{"requestType":"$kind","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":$data}}""",
       )
+    assertEquals(kinds.result(), ExpectedRequests)
     LocalWebSocketPeer.expectClose(socket = socket)
 
   test("read-only discovery returns version and scene catalog"):

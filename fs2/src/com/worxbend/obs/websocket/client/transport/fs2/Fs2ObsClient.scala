@@ -41,10 +41,8 @@ object Fs2ObsClient:
     clientOptions: JdkClientOptions = JdkClientOptions(),
   )(use: ObsSession => A): Either[ObsError, A] =
     for
-      valid        <- config.validate
-      validOptions <- options.validate
-      uri          <- websocketUri(config = valid)
-      result       <-
+      (valid, validOptions, uri) <- validated(config = config, options = options)
+      result                     <-
         try
           resourceScope:
             clientOptions.buildChecked(connectionTimeout = valid.connectionTimeout).flatMap: built =>
@@ -83,10 +81,8 @@ object Fs2ObsClient:
     use: ObsSession => A
   ): Either[ObsError, A] =
     for
-      valid        <- config.validate
-      validOptions <- options.validate
-      uri          <- websocketUri(config = valid)
-      result       <- connectValidated(
+      (valid, validOptions, uri) <- validated(config = config, options = options)
+      result                     <- connectValidated(
                   backend         = backend,
                   config          = valid,
                   uri             = uri,
@@ -96,6 +92,15 @@ object Fs2ObsClient:
                   use = use
                 )
     yield result
+
+  /** Shared head of both entrypoints: validates config, then options, then parses the URI, stopping at the first error.
+    */
+  private def validated(config: ObsConfig, options: Fs2Options): Either[ObsError, (ObsConfig, Fs2Options, Uri)] =
+    for
+      valid        <- config.validate
+      validOptions <- options.validate
+      uri          <- websocketUri(config = valid)
+    yield (valid, validOptions, uri)
 
   /** Shared tail of both entrypoints once config, options and URI are valid: acquire the transport and run the session
     * inside one resource scope.

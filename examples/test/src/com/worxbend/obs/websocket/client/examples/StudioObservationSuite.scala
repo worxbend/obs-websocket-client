@@ -24,13 +24,23 @@ class StudioObservationSuite extends FunSuite:
     reader:        Int => () => Next[Event],
     snapshot:      StudioObservation.SnapshotKind => Either[ObsError, Vector[String]],
     subscriptions: AtomicInteger = new AtomicInteger(0),
+    releases:      AtomicInteger = new AtomicInteger(0),
   ): StudioObservation.Source =
     val takeSnapshot = snapshot
     new StudioObservation.Source:
       def withEvents[A](use: (() => Next[Event]) => A): Either[ObsError, A] =
         val generation = subscriptions.getAndIncrement()
-        Right(use(reader(generation)))
+        try Right(use(reader(generation)))
+        finally releases.incrementAndGet().discard
       def snapshot(kind: StudioObservation.SnapshotKind): Either[ObsError, Vector[String]] = takeSnapshot(kind)
+
+  /** Runs the monitor under the production policy so each test names only what it varies. */
+  private def runMonitor(
+    source:  StudioObservation.Source,
+    report:  String => Unit = _ => (),
+    options: MonitorOptions = MonitorOptions(),
+  ): Either[ObsError, Unit] =
+    StudioObservation.run(source = source, report = report, options = options, policy = StudioMonitor.policy)
 
   test("a slow reporter cannot block control drain; pending lines and snapshot triggers coalesce"):
     timeout(5.seconds):
@@ -59,16 +69,15 @@ class StudioObservationSuite extends FunSuite:
             Right(Vector(s"snapshot: $kind")),
         )
         val monitor = fork:
-          StudioObservation.run(
-            source,
-            line =>
+          runMonitor(
+            source = source,
+            report = line =>
               lines += line
               if line == "snapshot: Baseline" then
                 reporting.countDown()
                 release.receive()
             ,
-            MonitorOptions(pendingCapacity = 2, shutdownTimeout = 3.seconds),
-            StudioMonitor.policy,
+            options = MonitorOptions(pendingCapacity = 2, shutdownTimeout = 3.seconds),
           )
         await(drained) // all events AND ExitStarted are read while the reporter is still blocked
         release.send(())
@@ -109,12 +118,7 @@ class StudioObservationSuite extends FunSuite:
             Right(Vector.empty),
         )
         val monitor = fork:
-          StudioObservation.run(
-            source,
-            line => lines += line,
-            MonitorOptions(pendingCapacity = 2),
-            StudioMonitor.policy,
-          )
+          runMonitor(source = source, report = line => lines += line, options = MonitorOptions(pendingCapacity = 2))
         await(drained)
         release.send(())
         assertEquals(monitor.join(), Right(()))
@@ -155,12 +159,7 @@ class StudioObservationSuite extends FunSuite:
             Right(Vector.empty),
         )
         val monitor = fork:
-          StudioObservation.run(
-            source,
-            _ => (),
-            MonitorOptions(pendingCapacity = 2, shutdownTimeout = 3.seconds),
-            StudioMonitor.policy,
-          )
+          runMonitor(source = source, options = MonitorOptions(pendingCapacity = 2, shutdownTimeout = 3.seconds))
         await(drained)
         assertEquals(calls.get(), 1) // requests did not fork per event while the baseline was stalled
         release.send(())
@@ -183,7 +182,7 @@ class StudioObservationSuite extends FunSuite:
           Right(Vector.empty),
       )
       assertEquals(
-        StudioObservation.run(source, _ => (), MonitorOptions(shutdownTimeout = 100.millis), StudioMonitor.policy),
+        runMonitor(source = source, options = MonitorOptions(shutdownTimeout = 100.millis)),
         Left(ObsError.Timeout(operation = "studio monitor shutdown")),
       )
 
@@ -197,44 +196,44 @@ class StudioObservationSuite extends FunSuite:
       val authoritativeReported = new CountDownLatch(2)
       val blocked               = Channel.rendezvous[Unit]
       val lines                 = mutable.Buffer.empty[String]
-      val source                = new StudioObservation.Source:
-        def withEvents[A](use: (() => Next[Event]) => A): Either[ObsError, A] =
-          val generation = subscriptions.getAndIncrement()
-          var index      = 0
-          try Right(use(() =>
-              if generation == 0 then
-                await(baselineStarted)
-                Next.Failed(overflow)
-              else if index == 0 then
-                await(recoveryStarted)
-                index += 1
-                Next.Item(stream(1))
-              else if index == 1 then
-                staleDrained.countDown()
-                await(authoritativeReported)
-                index += 1
-                Next.Item(stream(2))
-              else exit
-            ))
-          finally releases.incrementAndGet().discard
-        def snapshot(kind: StudioObservation.SnapshotKind): Either[ObsError, Vector[String]] = kind match
-          case StudioObservation.SnapshotKind.Baseline =>
-            baselineStarted.countDown()
-            blocked.receive()
-            Right(Vector("stale baseline"))
-          case StudioObservation.SnapshotKind.Recovery =>
-            recoveryStarted.countDown()
-            await(staleDrained)
-            Right(Vector("authoritative stream and record"))
-          case StudioObservation.SnapshotKind.Transition => fail("stale event must not trigger another snapshot")
-      val result = StudioObservation.run(
-        source,
-        line =>
-          lines += line
-          if line == "authoritative stream and record" then authoritativeReported.countDown()
+      val source                = fakeSource(
+        reader = generation =>
+          var index = 0
+          () =>
+            if generation == 0 then
+              await(baselineStarted)
+              Next.Failed(overflow)
+            else if index == 0 then
+              await(recoveryStarted)
+              index += 1
+              Next.Item(stream(1))
+            else if index == 1 then
+              staleDrained.countDown()
+              await(authoritativeReported)
+              index += 1
+              Next.Item(stream(2))
+            else exit
         ,
-        MonitorOptions(),
-        StudioMonitor.policy,
+        snapshot = kind =>
+          kind match
+            case StudioObservation.SnapshotKind.Baseline =>
+              baselineStarted.countDown()
+              blocked.receive()
+              Right(Vector("stale baseline"))
+            case StudioObservation.SnapshotKind.Recovery =>
+              recoveryStarted.countDown()
+              await(staleDrained)
+              Right(Vector("authoritative stream and record"))
+            case StudioObservation.SnapshotKind.Transition => fail("stale event must not trigger another snapshot")
+        ,
+        subscriptions = subscriptions,
+        releases      = releases,
+      )
+      val result = runMonitor(
+        source = source,
+        report = line =>
+          lines += line
+          if line == "authoritative stream and record" then authoritativeReported.countDown(),
       )
       assertEquals(result, Right(()))
       assertEquals(subscriptions.get(), 2)
@@ -289,14 +288,11 @@ class StudioObservationSuite extends FunSuite:
           else Right(Vector("fresh authoritative stream and recording")),
         subscriptions = subscriptions,
       )
-      val result = StudioObservation.run(
-        source,
-        line =>
+      val result = runMonitor(
+        source = source,
+        report = line =>
           lines += line
-          if line == "fresh authoritative stream and recording" then freshReported.countDown()
-        ,
-        MonitorOptions(),
-        StudioMonitor.policy,
+          if line == "fresh authoritative stream and recording" then freshReported.countDown(),
       )
       assertEquals(result, Right(()))
       assertEquals(snapshots.get(), 2)
@@ -332,12 +328,7 @@ class StudioObservationSuite extends FunSuite:
     timeout(5.seconds):
       val subscriptions = new AtomicInteger(0)
       assertEquals(
-        StudioObservation.run(
-          persistentOverload(subscriptions),
-          _ => (),
-          MonitorOptions(maxOverflowRecoveries = 2),
-          StudioMonitor.policy,
-        ),
+        runMonitor(source = persistentOverload(subscriptions), options = MonitorOptions(maxOverflowRecoveries = 2)),
         Left(overflow),
       )
       assertEquals(subscriptions.get(), 3)
@@ -346,12 +337,7 @@ class StudioObservationSuite extends FunSuite:
     timeout(5.seconds):
       val subscriptions = new AtomicInteger(0)
       assertEquals(
-        StudioObservation.run(
-          persistentOverload(subscriptions),
-          _ => (),
-          MonitorOptions(maxOverflowRecoveries = 0),
-          StudioMonitor.policy,
-        ),
+        runMonitor(source = persistentOverload(subscriptions), options = MonitorOptions(maxOverflowRecoveries = 0)),
         Left(overflow),
       )
       assertEquals(subscriptions.get(), 1)
@@ -380,7 +366,7 @@ class StudioObservationSuite extends FunSuite:
           else Left(failure),
         subscriptions = subscriptions,
       )
-      assertEquals(StudioObservation.run(source, _ => (), MonitorOptions(), StudioMonitor.policy), Left(failure))
+      assertEquals(runMonitor(source = source), Left(failure))
       assertEquals(subscriptions.get(), 2)
 
   test("failed follow-up recovery terminates without treating stale state as usable"):
@@ -415,12 +401,9 @@ class StudioObservationSuite extends FunSuite:
           else Left(failure),
         subscriptions = subscriptions,
       )
-      val result = StudioObservation.run(
-        source,
-        line =>
-          if line == "initial recovery" then recoveryReported.countDown(),
-        MonitorOptions(),
-        StudioMonitor.policy,
+      val result = runMonitor(
+        source = source,
+        report = line => if line == "initial recovery" then recoveryReported.countDown(),
       )
       assertEquals(result, Left(failure))
       assertEquals(snapshots.get(), 2)
@@ -445,7 +428,7 @@ class StudioObservationSuite extends FunSuite:
         ,
         subscriptions = subscriptions,
       )
-      assertEquals(StudioObservation.run(source, _ => (), MonitorOptions(), StudioMonitor.policy), Left(failure))
+      assertEquals(runMonitor(source = source), Left(failure))
       assertEquals(subscriptions.get(), 1)
 
   test("report defects cancel the control reader and surface as an internal failure"):
@@ -459,12 +442,7 @@ class StudioObservationSuite extends FunSuite:
         ,
         snapshot = _ => Right(Vector("baseline")),
       )
-      val result = StudioObservation.run(
-        source,
-        _ => throw new IllegalStateException("report defect"),
-        MonitorOptions(),
-        StudioMonitor.policy,
-      )
+      val result = runMonitor(source = source, report = _ => throw new IllegalStateException("report defect"))
       assertEquals(
         result,
         Left(ObsError.InternalError(message = "Studio monitor worker failed: java.lang.IllegalStateException")),
@@ -481,7 +459,7 @@ class StudioObservationSuite extends FunSuite:
                    )
     do
       assertEquals(
-        StudioObservation.run(source, _ => (), options, StudioMonitor.policy),
+        runMonitor(source = source, options = options),
         Left(ObsError.InvalidConfiguration(message =
           "Monitor needs capacity >= 2, nonnegative recoveries, and positive shutdown deadline"
         )),

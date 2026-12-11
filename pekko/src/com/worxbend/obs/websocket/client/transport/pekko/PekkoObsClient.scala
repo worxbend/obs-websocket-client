@@ -81,14 +81,15 @@ object PekkoObsClient:
     * cannot enforce a finite upgrade deadline without imposing idle policy. Use a custom native client/factory to
     * supply that guarantee. This entrypoint shields acquisition until that backend deadline, so cancellation may
     * exceed `connectionTimeout`; late sockets are registered before cancellation is unmasked.
-    * `abortConnection` must promptly and idempotently
-    * force-close this connection, without closing a shared backend, and unblock any pending read/write. It runs on
-    * write timeout/interruption and after the bounded Close attempt, including late acquisition and callback failure.
-    * Repeated invocations must be harmless. Library does not wait for native stream termination on a caller backend:
-    * `abortConnection` runs right after the Close frame is enqueued, so it must not discard queued outbound frames
-    * (or must delay until the stream completes). The library cannot bound inbound buffering inside a caller backend:
-    * sttp aggregates each streamed message in full before `ObsConfig.maxMessageBytes` is checked. Errors follow the
-    * object contract above.
+    *
+    * `abortConnection` must promptly and idempotently force-close this connection, without closing a shared backend,
+    * and unblock any pending read/write. It runs on write timeout/interruption and after the bounded Close attempt,
+    * including late acquisition and callback failure. Repeated invocations must be harmless. The library does not
+    * wait for native stream termination on a caller backend: `abortConnection` runs right after the Close frame is
+    * enqueued, so it must not discard queued outbound frames (or must delay until the stream completes).
+    *
+    * The library cannot bound inbound buffering inside a caller backend: sttp aggregates each streamed message in full
+    * before `ObsConfig.maxMessageBytes` is checked. Errors follow the object contract above.
     */
   def withBackend[A](
     backend:         WebSocketStreamBackend[Future, PekkoStreams],
