@@ -160,3 +160,26 @@ class WorkflowSuite extends FunSuite:
     assert(BrowserInputSettings.empty.withSize(width = 0, height = 1).isLeft)
     assert(BrowserInputSettings.empty.withSize(width = 1, height = 0).isLeft)
     assert(BrowserInputSettings.empty.withFrameRate(fps = 0).isLeft)
+
+  test("validated workflow values compare structurally"):
+    def assertStructural(first: Any, second: Any): Unit =
+      assertEquals(first, second)
+      assertEquals(first.hashCode, second.hashCode)
+    assertStructural(
+      first  = Decibels(value = BigDecimal(-6)).toOption.get,
+      second = Decibels(value = BigDecimal(-6)).toOption.get,
+    )
+    assertStructural(
+      first  = VolumeMultiplier(value = BigDecimal("0.5")).toOption.get,
+      second = VolumeMultiplier(value = BigDecimal("0.5")).toOption.get,
+    )
+    assertStructural(
+      first  = BrowserInputSettings.empty.withCss(css = "body{}"),
+      second = BrowserInputSettings.empty.withCss(css = "body{}"),
+    )
+    assertStructural(
+      first  = ProjectorGeometry.window(x = 0, y = 0, width = 1, height = 1, screen = 0, screenWidth = 1).toOption.get,
+      second = ProjectorGeometry.window(x = 0, y = 0, width = 1, height = 1, screen = 0, screenWidth = 1).toOption.get,
+    )
+    assertNotEquals(Decibels(value = BigDecimal(-6)).toOption.get, Decibels(value = BigDecimal(-7)).toOption.get)
+    assertEquals(Decibels(value = BigDecimal(-6)).toOption.get.toString, "Decibels(-6)")

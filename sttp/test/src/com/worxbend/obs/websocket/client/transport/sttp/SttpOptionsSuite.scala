@@ -45,13 +45,8 @@ class SttpOptionsSuite extends FunSuite:
 
   test("custom upgrade header reaches a real peer without redirects or response disclosure"):
     def reject(socket: java.net.Socket): Unit =
-      val headers = LocalWebSocketPeer.readHeaders(socket = socket)
+      val headers = LocalWebSocketPeer.rejectUpgrade(socket = socket, status = "403 Forbidden")
       assert(headers.toLowerCase.contains("authorization: bearer secret\r\n"))
-      socket.getOutputStream.write(
-        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-          .getBytes(java.nio.charset.StandardCharsets.US_ASCII)
-      )
-      socket.getOutputStream.flush()
     val options =
       SttpOptions(headers = HandshakeHeaders.create(entries = Vector("Authorization" -> "Bearer secret")).toOption.get)
     val result = LocalWebSocketPeer.run(server = reject): uri =>
@@ -60,12 +55,8 @@ class SttpOptionsSuite extends FunSuite:
 
   test("reconnect entrypoint propagates transport headers to its owned connection"):
     def reject(socket: java.net.Socket): Unit =
-      assert(LocalWebSocketPeer.readHeaders(socket = socket).toLowerCase.contains("x-reconnect: retained\r\n"))
-      socket.getOutputStream.write(
-        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-          .getBytes(java.nio.charset.StandardCharsets.US_ASCII)
-      )
-      socket.getOutputStream.flush()
+      val headers = LocalWebSocketPeer.rejectUpgrade(socket = socket, status = "403 Forbidden")
+      assert(headers.toLowerCase.contains("x-reconnect: retained\r\n"))
     val options =
       SttpOptions(headers = HandshakeHeaders.create(entries = Vector("X-Reconnect" -> "retained")).toOption.get)
     val result = LocalWebSocketPeer.run(server = reject): uri =>

@@ -1,6 +1,6 @@
 package com.worxbend.obs.websocket.client
 
-import java.net.URI
+import java.net.{URI, URISyntaxException}
 import scala.concurrent.duration.*
 import com.worxbend.obs.websocket.client.protocol.Protocol
 import com.worxbend.obs.websocket.client.protocol.enums.EventSubscription
@@ -8,7 +8,10 @@ import ox.either.catching
 
 /** Supplies credentials at connection time. Rendering never evaluates or exposes the secret. */
 trait PasswordProvider:
-  /** Resolve the password once per connection attempt; `None` attempts an unauthenticated session. */
+  /** Resolve the password once per connection attempt; `None` attempts an unauthenticated session. Report expected
+    * lookup failures as `Left` (e.g. `ObsError.InvalidConfiguration` or `ObsError.Authentication`); a thrown exception
+    * is a defect and propagates raw from `ObsClient.withTransport` after the transport is closed.
+    */
   def password(): Either[ObsError, Option[String]]
   final override def toString: String = "PasswordProvider(<redacted>)"
 
@@ -113,16 +116,18 @@ final case class ObsConfig(
     * Unvalidated copies still have those components stripped defensively; passwords never render.
     */
   override def toString: String =
-    val safeUri = URI
-      .create(uri)
-      .catching[IllegalArgumentException]
-      .map(parsed =>
-        new URI(parsed.getScheme, null, parsed.getHost, parsed.getPort, parsed.getPath, null, null).toString
-      )
-      .getOrElse("<invalid>")
-    s"ObsConfig(uri=$safeUri, passwordProvider=<redacted>, maxInFlight=$maxInFlight, outgoingCapacity=$outgoingCapacity)"
+    s"ObsConfig(uri=${ObsConfig.redactedUri(uri = uri)}, passwordProvider=<redacted>, maxInFlight=$maxInFlight, outgoingCapacity=$outgoingCapacity)"
 
 object ObsConfig:
+  /** Render a URI without userinfo, query or fragment; unparseable or opaque URIs (such as `ws:foo`) render as
+    * `<invalid>` instead of throwing.
+    */
+  private[client] def redactedUri(uri: String): String =
+    try
+      val parsed = URI.create(uri)
+      new URI(parsed.getScheme, null, parsed.getHost, parsed.getPort, parsed.getPath, null, null).toString
+    catch case _: IllegalArgumentException | _: URISyntaxException => "<invalid>"
+
   /** Loopback spellings recognized without DNS resolution: `localhost`, the 127.0.0.0/8 IPv4 range, and `::1` (URI
     * hosts retain their brackets). Every other host is treated as remote.
     */

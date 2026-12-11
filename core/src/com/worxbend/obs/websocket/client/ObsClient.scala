@@ -1,7 +1,7 @@
 package com.worxbend.obs.websocket.client
 
 import com.worxbend.obs.websocket.client.protocol.*
-import com.worxbend.obs.websocket.client.util.{Defect, Utf8}
+import com.worxbend.obs.websocket.client.util.{Defect, TimedTake, Utf8}
 import ox.*
 import com.worxbend.obs.websocket.client.SessionActor.closeUninterruptibly
 import ox.channels.{Actor, ActorRef, BufferCapacity, Channel, ChannelClosed}
@@ -24,7 +24,7 @@ object ObsClient:
     *
     * Expected failures — transport loss, protocol violations, timeouts — are reported as `Left(ObsError)`. An exception
     * thrown by the `use` callback is a defect: it propagates raw after the transport is closed, never wrapped in an
-    * `ObsError`.
+    * `ObsError`. The same holds for an exception thrown by `PasswordProvider.password()`.
     */
   def withTransport[A](
     transport:    ObsTransport,
@@ -61,7 +61,7 @@ object ObsClient:
     forkDiscard(writerLoop(transport = transport, outgoing = outgoing, logic = logic))
     forkDiscard(readerLoop(transport = transport, config = config, logic = logic))
     try
-      timeoutOption(config.handshakeTimeout)(identified.receive())
+      TimedTake.within(timeout = config.handshakeTimeout)(take = identified.receive())
         .getOrElse(identifiedOrTimeout(identified))
         .flatMap: initial =>
           val provisional =
@@ -123,7 +123,9 @@ object ObsClient:
             val bytes = Utf8.recordedLength(encodedBytes = Utf8.encodedLength(text = text))
             running = logic.ask(_.received(bytes = bytes, decoded = decoded))
 
-  /** A defect in a transport loop is a client bug, not a retryable transport fault; keep the cause for diagnosis. */
+  /** A defect in a transport loop is a client bug, not a retryable transport fault. Keep the cause's class name for
+    * diagnosis; its message may carry peer data and is never rendered.
+    */
   private def failOnDefect(logic: ActorRef[SessionLogic], stage: String)(loop: => Unit): Unit =
     try loop
     catch
@@ -145,7 +147,8 @@ object ObsClient:
           case (_, _)                      =>
             Left(ObsError.MalformedPayload(path = "availableRequests", message = "Expected request names"))
 
-  // Ox cancels the losing receive; a queued Identified value stays in the buffer.
+  // An interrupted blocked receive leaves Identified buffered, and a receive that completed but lost the deadline race
+  // is recovered by TimedTake. This last poll catches a value queued after the receive was interrupted.
   private[client] def identifiedOrTimeout(
     identified: Channel[Either[ObsError, ConnectionMetadata]]
   ): Either[ObsError, ConnectionMetadata] =

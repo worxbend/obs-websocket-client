@@ -12,11 +12,16 @@ object JsonValue:
   final case class Arr(value: Vector[JsonValue]) extends JsonValue
   case object Null                               extends JsonValue
 
+  /** Nesting budget shared by objects and arrays; the reasons below are whitelisted in [[structuralReasons]]. */
+  private val MaxDepth           = 64
+  private val NestingReason      = s"JSON nesting exceeds $MaxDepth"
+  private val DuplicateKeyReason = "duplicate JSON key"
+
   given codec: JsonValueCodec[JsonValue] with
     def nullValue: JsonValue                                       = Null
     def decodeValue(in: JsonReader, default: JsonValue): JsonValue = read(in = in, depth = 0)
     private def read(in: JsonReader, depth: Int): JsonValue        =
-      if depth > 64 then in.decodeError("JSON nesting exceeds 64")
+      if depth > MaxDepth then in.decodeError(NestingReason)
       in.nextToken() match
         case '{' => readObject(in = in, depth = depth)
         case '[' => readArray(in = in, depth = depth)
@@ -43,7 +48,7 @@ object JsonValue:
         var more = true
         while more do
           val key = in.readKeyAsString()
-          if !keys.add(key) then in.decodeError("duplicate JSON key")
+          if !keys.add(key) then in.decodeError(DuplicateKeyReason)
           val _ = fields += key -> read(in = in, depth = depth + 1)
           more = in.isNextToken(',')
         if !in.isCurrentToken('}') then in.decodeError("expected object end")
@@ -103,8 +108,8 @@ object JsonValue:
 
   /** Fixed structural reasons from this codec and jsoniter's numeric limits; they describe shape, never content. */
   private val structuralReasons = List(
-    "JSON nesting exceeds 64",
-    "duplicate JSON key",
+    NestingReason,
+    DuplicateKeyReason,
     "value exceeds limit for number of digits",
     "value exceeds limit for scale",
   )

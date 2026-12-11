@@ -102,6 +102,9 @@ object StudioMonitor:
                 s"record snapshot: active=${record.outputActive} (paused=${record.outputPaused})",
               )
 
+  /** Transport options `run` uses when the caller supplies none. */
+  private[examples] val DefaultTransportOptions: SttpOptions = SttpOptions()
+
   /** Healthy OBS sessions can be indefinitely quiet: lack of application events is not proof of transport death.
     * Default backend policy therefore has no read-idle deadline. An explicitly supplied `readIdleTimeout` still
     * fails silent receives (including HEALTHY quiet sessions); it is not a heartbeat. Half-open detection without
@@ -110,7 +113,7 @@ object StudioMonitor:
   def run(
     config:         ObsConfig,
     report:         String => Unit,
-    options:        SttpOptions = SttpOptions(),
+    options:        SttpOptions = DefaultTransportOptions,
     monitorOptions: MonitorOptions = MonitorOptions(),
   ): Either[ObsError, Unit] =
     SttpObsClient

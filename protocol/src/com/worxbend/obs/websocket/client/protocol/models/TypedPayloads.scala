@@ -11,71 +11,78 @@ import com.worxbend.obs.websocket.client.protocol.events.{
 /** Opt-in typed nested views. Import `TypedPayloads.*`; existing raw catalog payloads remain source-compatible. */
 object TypedPayloads:
   extension (payload: GetCanvasListResponse)
+    /** Typed `canvases` as [[Canvas]]; Left names the first failing element, `canvases[i]...`. */
     def typedCanvases: Either[ProtocolError, Vector[Canvas]] =
-      ValueCodec
-        .array(element = Canvas.codec)
-        .decode(value = JsonValue.Arr(value = payload.canvases), path = "canvases")
+      decodeAll(codec = Canvas.codec, values = payload.canvases, path = "canvases")
 
   extension (payload: GetSceneListResponse)
+    /** Typed `scenes` as [[Scene]]; Left names the first failing element, `scenes[i]...`. */
     def typedScenes: Either[ProtocolError, Vector[Scene]] =
-      ValueCodec.array(element = Scene.codec).decode(value = JsonValue.Arr(value = payload.scenes), path = "scenes")
+      decodeAll(codec = Scene.codec, values = payload.scenes, path = "scenes")
 
   extension (payload: GetInputListResponse)
+    /** Typed `inputs` as [[Input]]; Left names the first failing element, `inputs[i]...`. */
     def typedInputs: Either[ProtocolError, Vector[Input]] =
-      ValueCodec.array(element = Input.codec).decode(value = JsonValue.Arr(value = payload.inputs), path = "inputs")
+      decodeAll(codec = Input.codec, values = payload.inputs, path = "inputs")
 
   extension (payload: GetSceneItemListResponse)
+    /** Typed `sceneItems` as [[SceneItem]]; Left names the first failing element, `sceneItems[i]...`. */
     def typedSceneItems: Either[ProtocolError, Vector[SceneItem]] =
-      ValueCodec
-        .array(element = SceneItem.codec)
-        .decode(value = JsonValue.Arr(value = payload.sceneItems), path = "sceneItems")
+      decodeAll(codec = SceneItem.codec, values = payload.sceneItems, path = "sceneItems")
 
   extension (payload: GetGroupSceneItemListResponse)
+    /** Typed `sceneItems` as [[SceneItem]]; Left names the first failing element, `sceneItems[i]...`. */
     def typedSceneItems: Either[ProtocolError, Vector[SceneItem]] =
-      ValueCodec
-        .array(element = SceneItem.codec)
-        .decode(value = JsonValue.Arr(value = payload.sceneItems), path = "sceneItems")
+      decodeAll(codec = SceneItem.codec, values = payload.sceneItems, path = "sceneItems")
 
   extension (payload: GetSceneItemTransformResponse)
+    /** Typed `sceneItemTransform`; Left carries the failing path under `sceneItemTransform`. */
     def typedSceneItemTransform: Either[ProtocolError, SceneItemTransform] =
       SceneItemTransform.codec.decode(value = payload.sceneItemTransform, path = "sceneItemTransform")
 
   extension (payload: GetMonitorListResponse)
+    /** Typed `monitors` as [[Monitor]]; Left names the first failing element, `monitors[i]...`. */
     def typedMonitors: Either[ProtocolError, Vector[Monitor]] =
-      ValueCodec
-        .array(element = Monitor.codec)
-        .decode(value = JsonValue.Arr(value = payload.monitors), path = "monitors")
+      decodeAll(codec = Monitor.codec, values = payload.monitors, path = "monitors")
 
   extension (payload: GetSourceFilterListResponse)
+    /** Typed `filters` as [[Filter]]; Left names the first failing element, `filters[i]...`. */
     def typedFilters: Either[ProtocolError, Vector[Filter]] =
-      ValueCodec.array(element = Filter.codec).decode(value = JsonValue.Arr(value = payload.filters), path = "filters")
+      decodeAll(codec = Filter.codec, values = payload.filters, path = "filters")
 
   extension (payload: GetOutputListResponse)
+    /** Typed `outputs` as [[Output]]; Left names the first failing element, `outputs[i]...`. */
     def typedOutputs: Either[ProtocolError, Vector[Output]] =
-      ValueCodec.array(element = Output.codec).decode(value = JsonValue.Arr(value = payload.outputs), path = "outputs")
+      decodeAll(codec = Output.codec, values = payload.outputs, path = "outputs")
 
   extension (payload: GetSceneTransitionListResponse)
+    /** Typed `transitions` as [[Transition]]; Left names the first failing element, `transitions[i]...`. */
     def typedTransitions: Either[ProtocolError, Vector[Transition]] =
-      ValueCodec
-        .array(element = Transition.codec)
-        .decode(value = JsonValue.Arr(value = payload.transitions), path = "transitions")
+      decodeAll(codec = Transition.codec, values = payload.transitions, path = "transitions")
 
   extension (payload: GetInputPropertiesListPropertyItemsResponse)
+    /** Typed `propertyItems` as [[PropertyItem]]; Left names the first failing element, `propertyItems[i]...`. */
     def typedPropertyItems: Either[ProtocolError, Vector[PropertyItem]] =
-      ValueCodec
-        .array(element = PropertyItem.codec)
-        .decode(value = JsonValue.Arr(value = payload.propertyItems), path = "propertyItems")
+      decodeAll(codec = PropertyItem.codec, values = payload.propertyItems, path = "propertyItems")
 
   extension (payload: InputVolumeMeters)
+    /** Typed `inputs` as [[InputVolumeMeter]]; Left names the first failing element, `inputs[i]...`. */
     def typedInputs: Either[ProtocolError, Vector[InputVolumeMeter]] =
-      ValueCodec
-        .array(element = InputVolumeMeter.codec)
-        .decode(value = JsonValue.Arr(value = payload.inputs), path = "inputs")
+      decodeAll(codec = InputVolumeMeter.codec, values = payload.inputs, path = "inputs")
 
   extension (payload: SceneItemTransformChanged)
+    /** Typed `sceneItemTransform`; Left carries the failing path under `sceneItemTransform`. */
     def typedSceneItemTransform: Either[ProtocolError, SceneItemTransform] =
       SceneItemTransform.codec.decode(value = payload.sceneItemTransform, path = "sceneItemTransform")
 
   extension (payload: SceneListChanged)
+    /** Typed `scenes` as [[Scene]]; Left names the first failing element, `scenes[i]...`. */
     def typedScenes: Either[ProtocolError, Vector[Scene]] =
-      ValueCodec.array(element = Scene.codec).decode(value = JsonValue.Arr(value = payload.scenes), path = "scenes")
+      decodeAll(codec = Scene.codec, values = payload.scenes, path = "scenes")
+
+  private def decodeAll[A](
+    codec:  ValueCodec[A],
+    values: Vector[JsonValue],
+    path:   String,
+  ): Either[ProtocolError, Vector[A]] =
+    ValueCodec.array(element = codec).decode(value = JsonValue.Arr(value = values), path = path)

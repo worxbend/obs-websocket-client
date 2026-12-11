@@ -1,7 +1,7 @@
 package com.worxbend.obs.websocket.client
 
 import com.worxbend.obs.websocket.client.protocol.Event
-import com.worxbend.obs.websocket.client.util.Defect
+import com.worxbend.obs.websocket.client.util.{Defect, TimedTake}
 import ox.*
 import ox.channels.{Channel, ChannelClosed}
 import ox.flow.Flow
@@ -85,7 +85,7 @@ private[client] object SampledSubscription:
     @tailrec
     def collect(window: EventWindow[K]): Next[EventWindow[K]] =
       val remaining = deadline - nanoTime()
-      val event     = if remaining <= 0 then None else timeoutOption(remaining.nanos)(source.next())
+      val event     = if remaining <= 0 then None else TimedTake.within(timeout = remaining.nanos)(take = source.next())
       event match
         case Some(Next.Item(value)) =>
           addEvent(window = window, value = value, maxKeys = maxKeys)(key = key) match

@@ -13,7 +13,8 @@ class MainSuite extends munit.FunSuite:
     assertEquals(Main.swaggerUrl(host = "::1", port = 8080), "http://[::1]:8080/docs")
 
   test("swagger URL keeps a routable host unchanged"):
-    assertEquals(Main.swaggerUrl(host = "127.0.0.1", port = 8080), loopbackSwaggerUrl)
+    // TEST-NET-1 literal: never the loopback substitute and resolves without DNS.
+    assertEquals(Main.swaggerUrl(host = "192.0.2.10", port = 8080), "http://192.0.2.10:8080/docs")
 
   test("swagger URL keeps an unresolvable host instead of failing"):
     assertEquals(Main.swaggerUrl(host = "no-such-host.invalid", port = 8080), "http://no-such-host.invalid:8080/docs")

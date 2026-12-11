@@ -283,27 +283,47 @@ class StudioObservationSuite extends FunSuite:
         ),
       )
 
+  /** Every subscription overflows as soon as its snapshot starts, and every snapshot then blocks. */
+  private def persistentOverload(subscriptions: AtomicInteger): StudioObservation.Source =
+    val ready   = Channel.rendezvous[Unit]
+    val blocked = Channel.rendezvous[Unit]
+    new StudioObservation.Source:
+      def withEvents[A](use: (() => Next[Event]) => A): Either[ObsError, A] =
+        subscriptions.incrementAndGet().discard
+        Right(use(() =>
+          ready.receive()
+          Next.Failed(overflow)
+        ))
+      def snapshot(kind: StudioObservation.SnapshotKind): Either[ObsError, Vector[String]] =
+        ready.send(())
+        blocked.receive()
+        Right(Vector.empty)
+
   test("persistent subscription overload exhausts a cumulative recovery budget"):
     timeout(5.seconds):
       val subscriptions = new AtomicInteger(0)
-      val ready         = Channel.rendezvous[Unit]
-      val blocked       = Channel.rendezvous[Unit]
-      val source        = new StudioObservation.Source:
-        def withEvents[A](use: (() => Next[Event]) => A): Either[ObsError, A] =
-          subscriptions.incrementAndGet().discard
-          Right(use(() =>
-            ready.receive()
-            Next.Failed(overflow)
-          ))
-        def snapshot(kind: StudioObservation.SnapshotKind): Either[ObsError, Vector[String]] =
-          ready.send(())
-          blocked.receive()
-          Right(Vector.empty)
       assertEquals(
-        StudioObservation.run(source, _ => (), StudioMonitor.MonitorOptions(maxOverflowRecoveries = 2)),
+        StudioObservation.run(
+          persistentOverload(subscriptions),
+          _ => (),
+          StudioMonitor.MonitorOptions(maxOverflowRecoveries = 2),
+        ),
         Left(overflow),
       )
       assertEquals(subscriptions.get(), 3)
+
+  test("a zero recovery budget makes the first overload terminal"):
+    timeout(5.seconds):
+      val subscriptions = new AtomicInteger(0)
+      assertEquals(
+        StudioObservation.run(
+          persistentOverload(subscriptions),
+          _ => (),
+          StudioMonitor.MonitorOptions(maxOverflowRecoveries = 0),
+        ),
+        Left(overflow),
+      )
+      assertEquals(subscriptions.get(), 1)
 
   test("failed authoritative recovery terminates even while the new control reader waits"):
     timeout(5.seconds):
@@ -406,7 +426,10 @@ class StudioObservationSuite extends FunSuite:
         _ => throw new IllegalStateException("report defect"),
         StudioMonitor.MonitorOptions(),
       )
-      assert(result.left.toOption.exists(_.isInstanceOf[ObsError.InternalError]), result)
+      assertEquals(
+        result,
+        Left(ObsError.InternalError(message = "Studio monitor worker failed: java.lang.IllegalStateException")),
+      )
 
   test("invalid worker policy fails before creating a subscription"):
     val source = new StudioObservation.Source:
@@ -418,5 +441,13 @@ class StudioObservationSuite extends FunSuite:
                      StudioMonitor.MonitorOptions(shutdownTimeout       = Duration.Zero),
                    )
     do
-      val result = StudioObservation.run(source, _ => (), options)
-      assert(result.left.toOption.exists(_.isInstanceOf[ObsError.InvalidConfiguration]), result)
+      assertEquals(
+        StudioObservation.run(source, _ => (), options),
+        Left(ObsError.InvalidConfiguration(message =
+          "Monitor needs capacity >= 2, nonnegative recoveries, and positive shutdown deadline"
+        )),
+        clue(options),
+      )
+
+  test("worker policy accepts its boundary values"):
+    assertEquals(StudioMonitor.MonitorOptions(pendingCapacity = 2, maxOverflowRecoveries = 0).validate, Right(()))

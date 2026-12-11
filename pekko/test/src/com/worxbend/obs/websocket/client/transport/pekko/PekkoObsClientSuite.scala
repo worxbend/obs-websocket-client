@@ -171,12 +171,7 @@ class PekkoObsClientSuite extends FunSuite:
     try
       val backend                               = PekkoHttpBackend.usingActorSystem(actorSystem = system)
       def reject(socket: java.net.Socket): Unit =
-        val _ = LocalWebSocketPeer.readHeaders(socket = socket)
-        socket.getOutputStream.write(
-          "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            .getBytes(java.nio.charset.StandardCharsets.UTF_8)
-        )
-        socket.getOutputStream.flush()
+        val _ = LocalWebSocketPeer.rejectUpgrade(socket = socket, status = "403 Forbidden")
       for _ <- 1 to 2 do
         val result = LocalWebSocketPeer.run(server = reject): uri =>
           PekkoObsClient.withBackend(

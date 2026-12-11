@@ -9,29 +9,39 @@ import scala.util.control.Exception.catching
 final class Screenshot private (val mediaType: String, val bytes: Vector[Byte])
 
 object Screenshot:
-  /** Bounds allocations before decoding. Only base64 image data URIs are accepted. */
-  def decode(dataUri: String, maxBytes: Int = 16 * 1024 * 1024): Either[ProtocolError, Screenshot] =
+  private val DefaultMaxBytes: Int = 16 * 1024 * 1024
+
+  /** Full-match `data:<image media type>;base64` header; the group captures the media type. */
+  private val DataUriHeader: scala.util.matching.Regex = "data:(image/[A-Za-z0-9.+-]+);base64".r
+
+  /** Bounds allocations before decoding. Only base64 image data URIs are accepted. Left at path `maxBytes` for a
+    * non-positive limit; otherwise at path `imageData` for a malformed header, invalid or empty base64, or data over
+    * `maxBytes`.
+    */
+  def decode(dataUri: String, maxBytes: Int = DefaultMaxBytes): Either[ProtocolError, Screenshot] =
     val separator = dataUri.indexOf(',')
     if maxBytes <= 0 then Left(ProtocolError(path = "maxBytes", message = "Must be positive"))
     else if separator < 0 || separator > 128 then invalid(message = "Expected base64 image data URI")
     else
-      val header = dataUri.take(separator)
-      if !header.matches("data:image/[A-Za-z0-9.+-]+;base64") then invalid(message = "Expected base64 image data URI")
-      else if dataUri.length.toLong - separator - 1 > ((maxBytes.toLong + 2) / 3) * 4 then
-        invalid(message = "Image exceeds configured byte limit")
-      else
-        catching(classOf[IllegalArgumentException])
-          .either(Base64.getDecoder.decode(dataUri.substring(separator + 1)))
-          .left
-          .map(_ => ProtocolError(path = "imageData", message = "Invalid base64 image data"))
-          .flatMap: decoded =>
-            if decoded.isEmpty then invalid(message = "Image data is empty")
-            else if decoded.length > maxBytes then invalid(message = "Image exceeds configured byte limit")
-            else Right(new Screenshot(mediaType = header.substring(5, header.length - 7), bytes = decoded.toVector))
+      dataUri.take(separator) match
+        case DataUriHeader(mediaType) =>
+          if dataUri.length.toLong - separator - 1 > ((maxBytes.toLong + 2) / 3) * 4 then
+            invalid(message = "Image exceeds configured byte limit")
+          else
+            catching(classOf[IllegalArgumentException])
+              .either(Base64.getDecoder.decode(dataUri.substring(separator + 1)))
+              .left
+              .map(_ => ProtocolError(path = "imageData", message = "Invalid base64 image data"))
+              .flatMap: decoded =>
+                if decoded.isEmpty then invalid(message = "Image data is empty")
+                else if decoded.length > maxBytes then invalid(message = "Image exceeds configured byte limit")
+                else Right(new Screenshot(mediaType = mediaType, bytes = decoded.toVector))
+        case _ => invalid(message = "Expected base64 image data URI")
 
+  /** Decodes `response.imageData` with [[decode]]; same limits and Left cases. */
   def fromResponse(
     response: GetSourceScreenshotResponse,
-    maxBytes: Int = 16 * 1024 * 1024,
+    maxBytes: Int = DefaultMaxBytes,
   ): Either[ProtocolError, Screenshot] =
     decode(dataUri = response.imageData, maxBytes = maxBytes)
 

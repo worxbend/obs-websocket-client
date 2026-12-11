@@ -5,13 +5,14 @@ import org.apache.pekko.actor.ActorSystem
 
 import ox.either.catching
 import ox.{resourceScope, timeoutOption, uninterruptible, useInScope, ResourceScope}
-import scala.concurrent.Future
+import scala.concurrent.{ExecutionContext, Future}
 import scala.concurrent.duration.*
 import sttp.capabilities.pekko.PekkoStreams
 
 import sttp.client4.ws.async.asWebSocketUnsafe
 import sttp.client4.{basicRequest, SttpClientException, WebSocketStreamBackend}
 import sttp.model.{Header, Uri}
+import sttp.ws.WebSocket
 
 /** Pekko entrypoints own each connection for precisely the callback's lifetime, mirroring `SttpObsClient`. The
   * blocking direct-style session API is presented unchanged; the `ActorSystem` stays an internal implementation
@@ -28,8 +29,8 @@ object PekkoObsClient:
   /** Create and terminate a private actor system and Pekko backend together with the OBS connection. Abortion fails
     * this connection's byte transport, promptly unblocking reads/writes without relying on connection pools or a
     * peer Close reply. The finite acquisition deadline does not become live TCP idle policy. Scope exit waits
-    * for `whenTerminated`, bounded at 5 seconds, before returning; after expiry termination continues in the
-    * background.
+    * for `whenTerminated` with a bounded wait (see [[shutdownSystem]]) before returning; after expiry termination
+    * continues in the background.
     */
   def connect[A](
     config:  ObsConfig,
@@ -96,6 +97,8 @@ object PekkoObsClient:
                        abortConnection = abortConnection,
                        options         = transportOptions,
                        ownership       = AcquisitionOwnership.CallerBackend,
+                       // A caller backend exposes no native termination hook, so Close cannot await stream completion.
+                       awaitClosed = () => (),
                      )
         result <- ObsClient.withTransport(transport = transport, config = valid)(use = use)
       yield result
@@ -113,43 +116,18 @@ object PekkoObsClient:
     abortConnection: () => Unit,
     options:         PekkoOptions,
     ownership:       AcquisitionOwnership,
-    awaitClosed:     () => Unit = () => (),
+    awaitClosed:     () => Unit,
   )(using ResourceScope): Either[ObsError, PekkoTransport] =
     timeoutOption(config.connectionTimeout):
       def acquire(): Either[ObsError, PekkoTransport] =
-        PekkoRunner
-          .await(future =
-            basicRequest
-              .get(uri)
-              .headers(options.headers.entries.map((name, value) => Header(name, value))*)
-              .followRedirects(false)
-              .readTimeout(Duration.Inf)
-              .response(asWebSocketUnsafe)
-              .send(backend)
-              .map(_.body)(using scala.concurrent.ExecutionContext.parasitic)
+        upgrade(backend = backend, uri = uri, options = options).map: socket =>
+          register(
+            socket          = socket,
+            config          = config,
+            abortConnection = abortConnection,
+            options         = options,
+            awaitClosed     = awaitClosed,
           )
-          .left
-          .map(_ => ObsError.Transport(message = "WebSocket upgrade rejected"))
-          .catching[SttpClientException]
-          .left
-          .map(_ => ObsError.Transport(message = "WebSocket connection failed"))
-          .flatten
-          .map: socket =>
-            // Registration happens inside acquisition, before the timeout can discard
-            // its result. The outer resource scope outlives both acquisition and use.
-            useInScope(
-              new PekkoTransport(
-                socket          = socket,
-                maxMessageBytes = config.maxMessageBytes,
-                shutdownTimeout = config.shutdownTimeout,
-                abortConnection = abortConnection,
-                writeTimeout    = options.writeTimeout,
-                readIdleTimeout = options.readIdleTimeout,
-                awaitClosed     = awaitClosed,
-              )
-            )(
-              _.close()
-            )
       ownership match
         case AcquisitionOwnership.CallerBackend    => uninterruptible(acquire())
         case AcquisitionOwnership.NativeConnection =>
@@ -160,6 +138,52 @@ object PekkoObsClient:
               abortConnection()
               throw interrupted
     .getOrElse(Left(ObsError.Timeout(operation = "connection")))
+
+  private def upgrade(
+    backend: WebSocketStreamBackend[Future, PekkoStreams],
+    uri:     Uri,
+    options: PekkoOptions,
+  ): Either[ObsError, WebSocket[Future]] =
+    val response = PekkoRunner
+      .await(future =
+        basicRequest
+          .get(uri)
+          .headers(options.headers.entries.map((name, value) => Header(name, value))*)
+          .followRedirects(false)
+          .readTimeout(Duration.Inf)
+          .response(asWebSocketUnsafe)
+          .send(backend)
+          .map(_.body)(using ExecutionContext.parasitic)
+      )
+      .catching[SttpClientException]
+    response match
+      case Left(_)              => Left(ObsError.Transport(message = "WebSocket connection failed"))
+      case Right(Left(_))       => Left(ObsError.Transport(message = "WebSocket upgrade rejected"))
+      case Right(Right(socket)) => Right(socket)
+
+  /** Registration happens inside acquisition, before the timeout can discard its result. The outer resource scope
+    * outlives both acquisition and use.
+    */
+  private def register(
+    socket:          WebSocket[Future],
+    config:          ObsConfig,
+    abortConnection: () => Unit,
+    options:         PekkoOptions,
+    awaitClosed:     () => Unit,
+  )(using ResourceScope): PekkoTransport =
+    useInScope(
+      new PekkoTransport(
+        socket          = socket,
+        maxMessageBytes = config.maxMessageBytes,
+        shutdownTimeout = config.shutdownTimeout,
+        abortConnection = abortConnection,
+        writeTimeout    = options.writeTimeout,
+        readIdleTimeout = options.readIdleTimeout,
+        awaitClosed     = awaitClosed,
+      )
+    )(
+      _.close()
+    )
 
   private enum AcquisitionOwnership:
     case NativeConnection, CallerBackend

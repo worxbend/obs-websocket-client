@@ -11,8 +11,14 @@ final class PropertyItem private (
 ) extends ObjectModel
 
 object PropertyItem:
+  /** Codec over a JSON object; a non-object value or a failing field yields Left at the caller's path. Encoding
+    * returns `raw` unchanged.
+    */
   val codec: ValueCodec[PropertyItem] = ObjectModel.codec(read = decode)
 
+  /** Validates the known fields of `data` and keeps the whole object as `raw`. Left names the first missing or
+    * mistyped field.
+    */
   def decode(data: JsonObject): Either[ProtocolError, PropertyItem] =
     for
       itemName    <- data.required(name = "itemName", codec = ValueCodec.string)

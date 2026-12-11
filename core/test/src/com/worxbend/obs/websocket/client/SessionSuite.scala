@@ -252,30 +252,30 @@ class SessionSuite extends FunSuite:
     val peer   = new Peer
     peer.hello(auth = Some(auth))
     val result =
-      ObsClient.withTransport(transport = peer, config = config.copy(handshakeTimeout = 20.millis))(_ =>
+      ObsClient.withTransport(transport = peer, config = config.copy(handshakeTimeout = 5.seconds))(_ =>
         fail(unexpectedCallbackMessage)
       )
-    assert(result.isLeft)
+    assertEquals(result, Left(ObsError.Authentication(message = "Server requires a password")))
     assert(peer.closed.tryReceive().nonEmpty)
 
   test("an unsupported RPC version fails and closes"):
     val peer   = new Peer
     peer.hello(rpc = 0)
     val result =
-      ObsClient.withTransport(transport = peer, config = config.copy(handshakeTimeout = 20.millis))(_ =>
+      ObsClient.withTransport(transport = peer, config = config.copy(handshakeTimeout = 5.seconds))(_ =>
         fail(unexpectedCallbackMessage)
       )
-    assert(result.isLeft)
+    assertEquals(result, Left(ObsError.IncompatibleProtocol(version = 0)))
     assert(peer.closed.tryReceive().nonEmpty)
 
   test("an unexpected handshake message fails and closes"):
     val peer   = new Peer
     peer.emit(op = 2, data = empty)
     val result =
-      ObsClient.withTransport(transport = peer, config = config.copy(handshakeTimeout = 20.millis))(_ =>
+      ObsClient.withTransport(transport = peer, config = config.copy(handshakeTimeout = 5.seconds))(_ =>
         fail(unexpectedCallbackMessage)
       )
-    assert(result.isLeft)
+    assertEquals(result, Left(ObsError.UnexpectedMessage(state = ConnectionState.AwaitingHello, opcode = 2)))
     assert(peer.closed.tryReceive().nonEmpty)
 
   test("a missing hello times out and closes"):
@@ -284,7 +284,7 @@ class SessionSuite extends FunSuite:
       ObsClient.withTransport(transport = peer, config = config.copy(handshakeTimeout = 20.millis))(_ =>
         fail(unexpectedCallbackMessage)
       )
-    assert(result.isLeft)
+    assertEquals(result, Left(ObsError.Timeout(operation = "handshake")))
     assert(peer.closed.tryReceive().nonEmpty)
 
   test("a queued Identified value is kept when the handshake receive is cancelled"):
@@ -773,6 +773,9 @@ class SessionSuite extends FunSuite:
     for uri <- Vector("ws://user:secret@localhost", "ws://localhost?token=secret") do
       assert(!config.copy(uri = uri).toString.contains("secret"))
     assert(config.copy(uri = "not a uri").toString.contains("<invalid>"))
+
+  test("configuration rendering reports an opaque URI as invalid instead of throwing"):
+    assert(ObsConfig(uri = "ws:foo").toString.contains("<invalid>"))
 
   test("close code 4010 during identification maps to incompatible protocol"):
     val peer = new Peer

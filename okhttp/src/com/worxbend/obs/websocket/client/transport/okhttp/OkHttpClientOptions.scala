@@ -8,8 +8,13 @@ import scala.jdk.DurationConverters.*
 
 /** Options for the private OkHttp client owned by `connect`; backend injection remains available through
   * `SttpObsClient.withBackend`. The connection deadline always comes from `ObsConfig.connectionTimeout`, matching the
-  * JDK backend entrypoint; the optional read/write/call deadlines map onto the OkHttp client's own socket budgets and
-  * complement — never replace — the session-level deadlines in `SttpOptions` and `ObsConfig`.
+  * JDK backend entrypoint. The optional deadlines map onto the OkHttp client's own budgets and complement — never
+  * replace — the session-level deadlines in `SttpOptions` and `ObsConfig`.
+  *
+  * @param readTimeout
+  *   OkHttp client read budget. The upgrade request carries `ObsConfig.connectionTimeout` as its per-request read
+  *   timeout, and sttp's OkHttp backend applies that over the client value, so this field does not affect the
+  *   WebSocket connection made by the `OkHttpObsClient` and `OkHttpReconnectingObsClient` entrypoints.
   */
 final case class OkHttpClientOptions(
   proxy:        Option[Proxy] = None,
@@ -17,6 +22,7 @@ final case class OkHttpClientOptions(
   writeTimeout: Option[FiniteDuration] = None,
   callTimeout:  Option[FiniteDuration] = None,
 ):
+  /** Returns `Right(this)`, or `InvalidConfiguration` when any configured deadline is not positive. */
   def validate: Either[ObsError, OkHttpClientOptions] =
     if Seq(readTimeout, writeTimeout, callTimeout).exists(_.exists(_ <= Duration.Zero)) then
       Left(ObsError.InvalidConfiguration(message = "OkHttp client deadlines must be positive"))

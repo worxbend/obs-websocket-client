@@ -189,6 +189,10 @@ class PekkoLifetimeSuite extends FunSuite:
       connection.abort()
       PekkoObsClient.shutdownSystem(system)
 
+  test("awaiting native termination ignores a failed stream outcome"):
+    val failed = scala.concurrent.Future.failed(new java.io.IOException("stream failed"))
+    PekkoConnectionFactory.awaitTermination(failed)
+
   private def identify(socket: Socket): Unit =
     LocalWebSocketPeer.identify(socket)
     LocalWebSocketPeer.answerDiscovery(socket)

@@ -19,8 +19,8 @@ class Fs2RunnerSuite extends FunSuite:
     assertEquals(thrown, error)
 
   test("a causeless ExecutionException failure is rethrown unchanged"):
-    val error  = new java.util.concurrent.ExecutionException("bare", null)
-    val thrown = intercept[java.util.concurrent.ExecutionException]:
+    val error  = new ExecutionException("bare", null)
+    val thrown = intercept[ExecutionException]:
       Fs2Runner.await(effect = IO.raiseError(error))
     assertEquals(thrown, error)
 
@@ -55,42 +55,52 @@ class Fs2RunnerSuite extends FunSuite:
     assert(ordinary eq wrapped)
 
   test("interruption does not wait for native cancellation finalizers"):
-    val started     = new CountDownLatch(1)
-    val finalizing  = new CountDownLatch(1)
-    val release     = new CountDownLatch(1)
-    val finalized   = new CountDownLatch(1)
-    val interrupted = new AtomicBoolean(false)
-    val effect      = (IO(started.countDown()) *> IO.never[Int]).onCancel(
+    val started    = new CountDownLatch(1)
+    val finalizing = new CountDownLatch(1)
+    val release    = new CountDownLatch(1)
+    val finalized  = new CountDownLatch(1)
+    val effect     = (IO(started.countDown()) *> IO.never[Int]).onCancel(
       IO(finalizing.countDown()) *> IO.blocking(release.await()) *> IO(finalized.countDown())
     )
-    val waiting = new Thread(() =>
-      try
-        val _ = Fs2Runner.await(effect = effect)
-      catch case _: InterruptedException => interrupted.set(true)
-    )
-    waiting.start()
     try
-      assert(started.await(2, TimeUnit.SECONDS))
-      waiting.interrupt()
+      assert(
+        interruptWaiter(effect = effect, started = started),
+        "The waiter must not join a foreign cancellation finalizer",
+      )
       assert(finalizing.await(2, TimeUnit.SECONDS))
-      waiting.join(2000)
-      assert(!waiting.isAlive, "The waiter must not join a foreign cancellation finalizer")
-      assert(interrupted.get())
-    finally
-      release.countDown()
-      waiting.interrupt()
-      waiting.join(2000)
+    finally release.countDown()
     assert(finalized.await(2, TimeUnit.SECONDS))
     assertEquals(Fs2Runner.await(effect = IO.pure(7)), 7)
 
   test("a late masked success cannot retain or overwrite an interrupted waiter"):
-    val started     = new CountDownLatch(1)
-    val release     = new CountDownLatch(1)
-    val finalized   = new CountDownLatch(1)
-    val interrupted = new AtomicBoolean(false)
-    val effect      = IO.uncancelable: _ =>
+    val started   = new CountDownLatch(1)
+    val release   = new CountDownLatch(1)
+    val finalized = new CountDownLatch(1)
+    val effect    = IO.uncancelable: _ =>
       (IO(started.countDown()) *> IO.blocking(release.await()).as(42)).guarantee(IO(finalized.countDown()))
-    val waiting = new Thread(() =>
+    try assert(interruptWaiter(effect = effect, started = started))
+    finally release.countDown()
+    assert(finalized.await(2, TimeUnit.SECONDS))
+    assertEquals(Fs2Runner.await(effect = IO.pure(99)), 99)
+
+  test("interruption cancels the fiber and propagates promptly"):
+    val started   = new CountDownLatch(1)
+    val cancelled = new AtomicBoolean(false)
+    val effect    = (IO(started.countDown()) *> IO.never[Unit]).onCancel(IO(cancelled.set(true)).void)
+    assert(
+      interruptWaiter(effect = effect, started = started, joinMillis = 5000),
+      "Interrupted wait must finish promptly",
+    )
+    val deadline = 2.seconds.fromNow
+    while !cancelled.get() && deadline.hasTimeLeft() do Thread.sleep(5)
+    assert(cancelled.get(), "Interruption must cancel the underlying cats-effect fiber")
+
+  /** Runs `Fs2Runner.await(effect)` on a fresh thread, interrupts it once `started` opens, and reports whether the
+    * waiter finished within `joinMillis` by throwing InterruptedException. The thread never outlives the call.
+    */
+  private def interruptWaiter[A](effect: IO[A], started: CountDownLatch, joinMillis: Long = 2000): Boolean =
+    val interrupted = new AtomicBoolean(false)
+    val waiting     = new Thread(() =>
       try
         val _ = Fs2Runner.await(effect = effect)
       catch case _: InterruptedException => interrupted.set(true)
@@ -99,33 +109,9 @@ class Fs2RunnerSuite extends FunSuite:
     try
       assert(started.await(2, TimeUnit.SECONDS))
       waiting.interrupt()
-      waiting.join(2000)
-      assert(!waiting.isAlive)
-      assert(interrupted.get())
+      waiting.join(joinMillis)
+      !waiting.isAlive && interrupted.get()
     finally
-      release.countDown()
-      waiting.interrupt()
-      waiting.join(2000)
-    assert(finalized.await(2, TimeUnit.SECONDS))
-    assertEquals(Fs2Runner.await(effect = IO.pure(99)), 99)
-
-  test("interruption cancels the fiber and propagates promptly"):
-    val started     = new CountDownLatch(1)
-    val cancelled   = new AtomicBoolean(false)
-    val interrupted = new AtomicBoolean(false)
-    val effect      = (IO(started.countDown()) *> IO.never[Unit]).onCancel(IO(cancelled.set(true)).void)
-    val waiting     = new Thread(() =>
-      try
-        Fs2Runner.await(effect = effect)
-        ()
-      catch case _: InterruptedException => interrupted.set(true)
-    )
-    waiting.start()
-    assert(started.await(2, TimeUnit.SECONDS))
-    waiting.interrupt()
-    waiting.join(5000)
-    assert(!waiting.isAlive, "Interrupted wait must finish promptly")
-    assert(interrupted.get())
-    val deadline = 2.seconds.fromNow
-    while !cancelled.get() && deadline.hasTimeLeft() do Thread.sleep(5)
-    assert(cancelled.get(), "Interruption must cancel the underlying cats-effect fiber")
+      if waiting.isAlive then
+        waiting.interrupt()
+        waiting.join(2000)

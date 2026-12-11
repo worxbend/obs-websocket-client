@@ -10,8 +10,12 @@ import scala.concurrent.duration.FiniteDuration
   * acquires before it returns.
   */
 private[client] object ShieldedAcquisition:
-  /** Runs `acquire` uninterruptibly and waits at most `timeout` for it. A result that finished is kept even when the
-    * deadline races it; only an acquisition that has not finished yields `Timeout("connection")`.
+  /** Runs `acquire` uninterruptibly. Returns only after `acquire` completes, because the body cannot be interrupted and
+    * Ox joins its forks, so `timeout` does not bound wall-clock time: the acquisition itself must (the backend connect
+    * timeout). A finished result is kept even past `timeout`.
+    *
+    * Known edge: a `NonFatal` exception thrown by `acquire` after the deadline is reported as `Timeout("connection")`,
+    * while one thrown before the deadline propagates raw.
     */
   def within[A](timeout: FiniteDuration)(acquire: => Either[ObsError, A]): Either[ObsError, A] =
     // Ox 1.0.9 uninterruptible drops a returned Either when its joiner was interrupted, and timeoutOption then

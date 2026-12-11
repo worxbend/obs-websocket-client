@@ -33,6 +33,7 @@ class Utf8Bench:
       case "cjkEmoji"   => Payloads.cjkEmoji
       case other        => throw IllegalArgumentException(s"unknown payload: $other")
     // Sanity check: the three implementations must agree on every payload before any timing happens.
+    // The three-way equality holds only for well-formed UTF-16 payloads.
     val arithmetic = Utf8.encodedLength(text = text)
     val getBytes   = LegacyUtf8.getBytesLength(text = text)
     val encoder    = LegacyUtf8.encoderLength(

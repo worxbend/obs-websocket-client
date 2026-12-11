@@ -1,6 +1,6 @@
 package com.worxbend.obs.websocket.client.transport.okhttp
 
-import com.worxbend.obs.websocket.client.transport.sttp.{SttpObsClient, SttpOptions}
+import com.worxbend.obs.websocket.client.transport.sttp.SttpObsClient
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError, ObsSession}
 import java.util.concurrent.locks.LockSupport
 import okhttp3.OkHttpClient
@@ -22,15 +22,13 @@ import sttp.client4.okhttp.OkHttpSyncBackend
   * oversized allocation.
   */
 object OkHttpObsClient:
-  /** OkHttp's `close()` only queues the graceful Close frame on a writer thread, so an immediate force-close would
-    * race the frame off the wire. Abortion therefore gives an in-progress graceful close a bounded grace to complete,
-    * then cancels every in-flight call on the owned dispatcher, which promptly and idempotently force-closes this
-    * connection and unblocks pending reads and writes; the dispatcher itself stays usable, so repeated invocation is
-    * harmless. Scope exit shuts down the dispatcher's executor and evicts the connection pool.
+  /** Create and close a private OkHttp client together with the OBS connection. Validates `config`, then `options`,
+    * then `clientOptions` before allocating anything; each failure is `InvalidConfiguration`. Blocks until `use`
+    * returns, then returns its result, or the `ObsError` that ended the connection.
     */
   def connect[A](
     config:        ObsConfig,
-    options:       SttpOptions = SttpOptions(),
+    options:       OkHttpOptions = OkHttpOptions(),
     clientOptions: OkHttpClientOptions = OkHttpClientOptions(),
   )(use: ObsSession => A): Either[ObsError, A] =
     config.validate.flatMap: valid =>
@@ -48,7 +46,12 @@ object OkHttpObsClient:
               use = use
             )
 
-  /** `parkNanos` also returns early on interruption, so a cancelled caller degrades to a bounded busy poll that still
+  /** OkHttp's `close()` only queues the graceful Close frame on a writer thread, so an immediate force-close would
+    * race the frame off the wire. Abortion therefore gives an in-progress graceful close a bounded grace to complete,
+    * then cancels every in-flight call on the owned dispatcher, which promptly and idempotently force-closes this
+    * connection and unblocks pending reads and writes; the dispatcher itself stays usable, so repeated invocation is
+    * harmless. Scope exit shuts down the dispatcher's executor and evicts the connection pool (see `release`).
+    * `parkNanos` also returns early on interruption, so a cancelled caller degrades to a bounded busy poll that still
     * ends in the same force-close, never in a swallowed interrupt.
     */
   private def abort(client: OkHttpClient): Unit =

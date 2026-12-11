@@ -13,8 +13,14 @@ final class Filter private (
 ) extends ObjectModel
 
 object Filter:
+  /** Codec over a JSON object; a non-object value or a failing field yields Left at the caller's path. Encoding
+    * returns `raw` unchanged.
+    */
   val codec: ValueCodec[Filter] = ObjectModel.codec(read = decode)
 
+  /** Validates the known fields of `data` and keeps the whole object as `raw`. Left names the first missing or
+    * mistyped field.
+    */
   def decode(data: JsonObject): Either[ProtocolError, Filter] =
     for
       filterName     <- data.required(name = "filterName", codec = ValueCodec.string)

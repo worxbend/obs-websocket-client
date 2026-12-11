@@ -4,7 +4,8 @@ package com.worxbend.obs.websocket.client.util
 private[client] object Utf8:
   /** The number of bytes `text` occupies when encoded as UTF-8, computed arithmetically without allocating the encoded
     * form: U+0000–U+007F count as 1 byte, U+0080–U+07FF as 2, U+0800–U+FFFF as 3 and a surrogate pair as 4. An unpaired
-    * surrogate counts as 3, matching the U+FFFD replacement character a UTF-8 encoder emits in its place.
+    * surrogate counts as 3 as a conservative upper bound: JDK encoders substitute `?` (1 byte) or reject the input, so
+    * for malformed text the count can exceed the real encoded size and byte-limit checks stay conservative.
     */
   def encodedLength(text: String): Long =
     var total = 0L

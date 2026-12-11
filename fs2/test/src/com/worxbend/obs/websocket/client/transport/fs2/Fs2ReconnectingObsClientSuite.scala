@@ -76,14 +76,9 @@ class Fs2ReconnectingObsClientSuite extends FunSuite:
       ReconnectPolicy.create(maxRetries = 1, initialDelay = 1.millis, jitterFraction = 0.0).toOption.get
     val attempts                              = new java.util.concurrent.atomic.AtomicInteger()
     def reject(socket: java.net.Socket): Unit =
-      val headers = LocalWebSocketPeer.readHeaders(socket)
+      val headers = LocalWebSocketPeer.rejectUpgrade(socket = socket, status = "503 Service Unavailable")
       assert(headers.toLowerCase.contains("upgrade: websocket"))
       val _ = attempts.incrementAndGet()
-      socket.getOutputStream.write(
-        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-          .getBytes(java.nio.charset.StandardCharsets.UTF_8)
-      )
-      socket.getOutputStream.flush()
     val started = System.nanoTime()
     val result  = LocalWebSocketPeer.runAll(scripts = List(reject, reject)): uri =>
       Fs2ReconnectingObsClient.run(
@@ -96,13 +91,10 @@ class Fs2ReconnectingObsClientSuite extends FunSuite:
     assertEquals(attempts.get(), 2)
     assert(System.nanoTime() - started < 6.seconds.toNanos)
 
-  test("original and owned-client overloads preserve config and backend option validation"):
+  test("invalid config and invalid backend options are rejected before connecting"):
     val invalid       = ObsConfig(uri = "http://invalid")
     val clientOptions = JdkClientOptions()
     assert(Fs2ReconnectingObsClient.run(config = invalid, policy = policy): (_, _) =>
-      ReconnectDecision.Complete(value = ())
-    .isLeft)
-    assert(Fs2ReconnectingObsClient.run(config = invalid, policy = policy, clientOptions = clientOptions): (_, _) =>
       ReconnectDecision.Complete(value = ())
     .isLeft)
     val invalidOptions = Fs2Options(writeTimeout = Duration.Zero)

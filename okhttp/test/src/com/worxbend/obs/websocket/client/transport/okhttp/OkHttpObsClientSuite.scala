@@ -1,7 +1,8 @@
 package com.worxbend.obs.websocket.client.transport.okhttp
 
 import com.worxbend.obs.websocket.client.protocol.Protocol
-import com.worxbend.obs.websocket.client.transport.sttp.{LocalWebSocketPeer, SttpOptions}
+import com.worxbend.obs.websocket.client.reconnect.{ReconnectDecision, ReconnectPolicy}
+import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
 import munit.FunSuite
 import scala.concurrent.duration.*
@@ -16,7 +17,7 @@ class OkHttpObsClientSuite extends FunSuite:
       LocalWebSocketPeer.send(socket = socket, text = """{"op":2,"d":{"negotiatedRpcVersion":1}}""")
       assertEquals(Protocol.decode(text = LocalWebSocketPeer.receive(socket = socket)._2).toOption.get.op, 6)
       assertEquals(socket.getInputStream.read(), -1, "A force-aborted connection must still release TCP")
-    val options = SttpOptions(readIdleTimeout = Some(100.millis))
+    val options = OkHttpOptions(readIdleTimeout = Some(100.millis))
     val result  = LocalWebSocketPeer.run(server = serve): uri =>
       OkHttpObsClient.connect(config = ObsConfig(uri = uri), options = options)(use =
         _.rawRequest(requestType = "GetVersion")
@@ -24,12 +25,33 @@ class OkHttpObsClientSuite extends FunSuite:
     assertEquals(result, Left(ObsError.Timeout(operation = "read")))
 
   test("reconnect entrypoint validates transport options before connecting"):
-    val policy = com.worxbend.obs.websocket.client.reconnect.ReconnectPolicy.create(maxRetries = 0).toOption.get
+    val policy = ReconnectPolicy.create(maxRetries = 0).toOption.get
     assertEquals(
       OkHttpReconnectingObsClient.run(
         config  = ObsConfig(),
         policy  = policy,
-        options = SttpOptions(writeTimeout = Duration.Zero),
-      )((_, _) => com.worxbend.obs.websocket.client.reconnect.ReconnectDecision.Complete(value = ())),
+        options = OkHttpOptions(writeTimeout = Duration.Zero),
+      )((_, _) => ReconnectDecision.Complete(value = ())),
       Left(ObsError.InvalidConfiguration(message = "Write deadline must be positive")),
+    )
+
+  private val invalidClientOptions  = OkHttpClientOptions(readTimeout = Some(Duration.Zero))
+  private val invalidClientDeadline =
+    Left(ObsError.InvalidConfiguration(message = "OkHttp client deadlines must be positive"))
+
+  test("connect validates client options before connecting"):
+    assertEquals(
+      OkHttpObsClient.connect(config = ObsConfig(), clientOptions = invalidClientOptions)(use =
+        _ => fail(message = "must not connect")
+      ),
+      invalidClientDeadline,
+    )
+
+  test("reconnect entrypoint returns the client options validation error"):
+    val policy = ReconnectPolicy.create(maxRetries = 0).toOption.get
+    assertEquals(
+      OkHttpReconnectingObsClient.run(config = ObsConfig(), policy = policy, clientOptions = invalidClientOptions)(
+        (_, _) => fail(message = "must not connect")
+      ),
+      invalidClientDeadline,
     )

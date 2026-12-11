@@ -177,9 +177,7 @@ class StudioMonitorSuite extends FunSuite:
     )
 
   test("default transport policy keeps quiet healthy sessions open without application polling"):
-    // Inspect the actual run default rather than a separately maintained policy constant.
-    val defaults = StudioMonitor.getClass.getMethod("run$default$3").invoke(StudioMonitor).asInstanceOf[SttpOptions]
-    assertEquals(defaults.readIdleTimeout, None)
+    assertEquals(StudioMonitor.DefaultTransportOptions.readIdleTimeout, None)
     val lines                       = mutable.Buffer.empty[String]
     def serve(socket: Socket): Unit =
       greet(socket                = socket)
@@ -285,40 +283,23 @@ class StudioMonitorSuite extends FunSuite:
       streamStatus(socket, result = true, skipped = 0, total = 0) // baseline
       sendEvent(socket, "ExitStarted", 1, """{}""")
       expectClose(socket = socket)
-    val out = new ByteArrayOutputStream
-    LocalWebSocketPeer.run(server = serve): uri =>
+    val out    = new ByteArrayOutputStream
+    val err    = new ByteArrayOutputStream
+    val status = LocalWebSocketPeer.run(server = serve): uri =>
       Console.withOut(out):
-        StudioMonitor.main(args = Array(uri))
+        Console.withErr(err):
+          StudioMonitor.execute(args = Array(uri), environment = Map.empty)
+    assertEquals(status, 0)
+    assertEquals(err.toString("UTF-8"), "")
     val rendered = out.toString("UTF-8")
     assert(rendered.contains("stream health: skipped 0 of 0 frames (0%)"), rendered)
     assert(rendered.contains("obs is shutting down"), rendered)
 
   test("CLI process exits unsuccessfully when configuration is invalid"):
-    import java.nio.file.{Files, Paths}
-    import java.util.concurrent.TimeUnit
-    val classpath  = runtimeClasspath
-    val output     = Files.createTempFile("obs-monitor-exit", ".log")
-    val executable = Paths.get(System.getProperty("java.home"), "bin", "java").toString
-    try
-      val process = new ProcessBuilder(
-        executable,
-        "-cp",
-        classpath,
-        "com.worxbend.obs.websocket.client.examples.StudioMonitor",
-        "invalid",
-      )
-        .redirectErrorStream(true)
-        .redirectOutput(output.toFile)
-        .start()
-      try
-        assert(process.waitFor(15, TimeUnit.SECONDS), "CLI process did not terminate within its test budget")
-        assertEquals(process.exitValue(), 1)
-        val diagnostic = Files.readString(output)
-        assert(diagnostic.contains("OBS monitor failed: InvalidConfiguration"), diagnostic)
-      finally
-        val _ = process.destroyForcibly()
-        val _ = process.waitFor(5, TimeUnit.SECONDS)
-    finally Files.delete(output)
+    val (status, diagnostic) =
+      CliProcess.runMain("com.worxbend.obs.websocket.client.examples.StudioMonitor", "invalid")
+    assertEquals(status, 1)
+    assert(diagnostic.contains("OBS monitor failed: InvalidConfiguration"), diagnostic)
 
   test("status description guards an empty frame window"):
     val status = GetStreamStatusResponse(
@@ -386,33 +367,10 @@ class StudioMonitorSuite extends FunSuite:
     assert(failure.startsWith("OBS monitor failed: "), failure)
     assert(failure.contains("InvalidConfiguration"), failure)
 
-  test("configuration accepts explicit URL and password"):
-    val config = StudioMonitor.configuration(
-      args        = Array("ws://example.test:4455"),
-      environment = Map("OBS_WS_PASSWORD" -> "secret"),
-    )
-    assertEquals(config.uri, "ws://example.test:4455")
-    assertEquals(config.passwordProvider.password(), Right(Some("secret")))
-
-  test("configuration defaults to local OBS with no credentials"):
-    val config = StudioMonitor.configuration(args = Array.empty, environment = Map.empty)
-    assertEquals(config.uri, "ws://localhost:4455")
-    assertEquals(config.passwordProvider.password(), Right(None))
-
-  test("configuration treats a blank password as absent"):
-    val config = StudioMonitor.configuration(args = Array.empty, environment = Map("OBS_WS_PASSWORD" -> "  "))
-    assertEquals(config.passwordProvider.password(), Right(None))
-
-  private def runtimeClasspath: String =
-    val loaders = Iterator
-      .iterate(Option(getClass.getClassLoader))(_.flatMap(loader => Option(loader.getParent)))
-      .takeWhile(_.nonEmpty)
-      .flatMap(_.iterator)
-    val urls = loaders
-      .collect { case loader: java.net.URLClassLoader => loader }
-      .flatMap(_.getURLs)
-      .map(url => java.nio.file.Paths.get(url.toURI).toString)
-    // java.class.path is the fallback for classloader setups with no URLClassLoader in the chain
-    // (some build-tool test runners); there it carries the full test classpath instead.
-    (urls ++ System.getProperty("java.class.path").split(java.io.File.pathSeparator)).toVector.distinct
-      .mkString(java.io.File.pathSeparator)
+  test("configuration delegates to the shared CLI resolution"):
+    val args        = Array("ws://example.test:4455")
+    val environment = Map("OBS_WS_PASSWORD" -> "secret")
+    val config      = StudioMonitor.configuration(args = args, environment = environment)
+    val expected    = CliConfiguration.fromCli(args = args, environment = environment)
+    assertEquals(config.uri, expected.uri)
+    assertEquals(config.passwordProvider.password(), expected.passwordProvider.password())

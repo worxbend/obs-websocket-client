@@ -97,7 +97,9 @@ final private[client] class SessionLogic(
     decoded match
       case Right(message) => incoming(message = message)
       case Left(error)    =>
-        fail(error = SessionHandshake.classifyClose(error = error, phase = state.phase))
+        // Decode failures are local MalformedPayload/MessageTooLarge; only transport receive failures carry close
+        // codes, and transportFailed classifies those.
+        fail(error = error)
         false
 
   def requestFinished(requestType: String, id: String, elapsedNanos: Long, outcome: DiagnosticOutcome): Unit =
@@ -180,28 +182,28 @@ final private[client] class SessionLogic(
   /** A queued request that timed out before the writer claimed it must not be sent. */
   def canSend(message: WireMessage): Boolean =
     if state.failure.nonEmpty then false
-    else if message.op == SessionWire.Op.Request || message.op == SessionWire.Op.RequestBatch then
+    else if isCorrelated(message = message) then
       message.data.string(name = "requestId").exists(id => state.pending.get(id).exists(_.message eq message))
     else true
 
-  /** A deterministic local send rejection completes only the affected request; the session stays alive. Messages
-    * without a correlatable pending request fail the session, since Identify or Reidentify cannot be recovered.
+  /** A deterministic local send rejection completes only the affected request; the session stays alive. A message
+    * that is not a request or batch fails the session, since Identify or Reidentify cannot be recovered. A request
+    * whose id is unreadable or no longer pending is ignored.
     */
   def sendRejected(message: WireMessage, error: ObsError): Unit =
-    val affected =
-      if message.op == SessionWire.Op.Request || message.op == SessionWire.Op.RequestBatch then
-        message.data.string(name = "requestId").toOption
-      else None
-    affected match
-      case Some(id) =>
-        state.pending
-          .get(id)
-          .filter(_.message eq message)
-          .foreach: pending =>
-            state = state.copy(pending = state.pending - id)
-            pending.reply.trySend(Left(error)).discard
-      case None =>
-        if message.op != SessionWire.Op.Request && message.op != SessionWire.Op.RequestBatch then fail(error = error)
+    if !isCorrelated(message = message) then fail(error = error)
+    else
+      message.data
+        .string(name = "requestId")
+        .toOption
+        .flatMap(id => state.pending.get(id).filter(_.message eq message).map(id -> _))
+        .foreach: (id, pending) =>
+          state = state.copy(pending = state.pending - id)
+          pending.reply.trySend(Left(error)).discard
+
+  /** Requests and batches carry a requestId that ties them to a pending reply. */
+  private def isCorrelated(message: WireMessage): Boolean =
+    message.op == SessionWire.Op.Request || message.op == SessionWire.Op.RequestBatch
 
   def reidentify(mask: EventSubscriptions): Either[ObsError, Unit] =
     if state.phase != ConnectionState.Ready then Left(state.failure.getOrElse(ObsError.Closed))

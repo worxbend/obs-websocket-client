@@ -33,15 +33,19 @@ object Fs2ObsClient:
     options:       Fs2Options = Fs2Options(),
     clientOptions: JdkClientOptions = JdkClientOptions(),
   )(use: ObsSession => A): Either[ObsError, A] =
-    config.validate.flatMap: valid =>
-      options.validate.flatMap: validOptions =>
+    for
+      valid        <- config.validate
+      validOptions <- options.validate
+      uri          <- websocketUri(config = valid)
+      result       <-
         try
           resourceScope:
             val client = useInScope(clientOptions.build(connectionTimeout = valid.connectionTimeout))(_.shutdownNow())
             val ownedDispatcher = allocateDispatcher()
-            withBackend(
+            connectValidated(
               backend = HttpClientFs2Backend.usingClient[IO](client = client, dispatcher = ownedDispatcher),
               config  = valid,
+              uri     = uri,
               () => client.shutdownNow(),
               options = validOptions,
             )(
@@ -52,6 +56,7 @@ object Fs2ObsClient:
             // Scope finalizers join uninterruptibly and clear the flag set at the allocation boundary.
             Thread.currentThread().interrupt()
             throw interrupted
+    yield result
 
   /** The caller retains ownership of the injected backend, including on failure. The backend must enforce its own
     * finite connection/upgrade timeout. Acquisition is shielded because the underlying JDK client may otherwise leave
@@ -68,20 +73,42 @@ object Fs2ObsClient:
   )(
     use: ObsSession => A
   ): Either[ObsError, A] =
+    for
+      valid            <- config.validate
+      transportOptions <- options.validate
+      uri              <- websocketUri(config = valid)
+      result           <- connectValidated(
+                  backend = backend,
+                  config  = valid,
+                  uri     = uri,
+                  abortConnection,
+                  options = transportOptions,
+                )(
+                  use = use
+                )
+    yield result
+
+  /** Shared tail of both entrypoints once config, options and URI are valid: acquire the transport and run the session
+    * inside one resource scope.
+    */
+  private def connectValidated[A](
+    backend:         WebSocketStreamBackend[IO, Fs2Streams[IO]],
+    config:          ObsConfig,
+    uri:             Uri,
+    abortConnection: () => Unit,
+    options:         Fs2Options,
+  )(
+    use: ObsSession => A
+  ): Either[ObsError, A] =
     resourceScope:
-      for
-        valid            <- config.validate
-        transportOptions <- options.validate
-        uri              <- websocketUri(config = valid)
-        transport        <- open(
-                       backend         = backend,
-                       uri             = uri,
-                       config          = valid,
-                       abortConnection = abortConnection,
-                       options         = transportOptions,
-                     )
-        result <- ObsClient.withTransport(transport = transport, config = valid)(use = use)
-      yield result
+      open(
+        backend         = backend,
+        uri             = uri,
+        config          = config,
+        abortConnection = abortConnection,
+        options         = options,
+      ).flatMap: transport =>
+        ObsClient.withTransport(transport = transport, config = config)(use = use)
 
   /** java.net.URI and sttp tokenize URIs with different grammars, so a validated URI is parsed defensively and any
     * residual failure is reported as configuration rather than as a retryable transport fault.
@@ -121,7 +148,7 @@ object Fs2ObsClient:
     config:  ObsConfig,
     options: Fs2Options,
   ): Either[ObsError, WebSocket[IO]] =
-    Fs2Runner
+    val response = Fs2Runner
       .await(effect =
         basicRequest
           .get(uri)
@@ -132,12 +159,11 @@ object Fs2ObsClient:
           .send(backend)
           .map(_.body)
       )
-      .left
-      .map(_ => ObsError.Transport(message = "WebSocket upgrade rejected"))
       .catching[SttpClientException]
-      .left
-      .map(_ => ObsError.Transport(message = "WebSocket connection failed"))
-      .flatten
+    response match
+      case Left(_)              => Left(ObsError.Transport(message = "WebSocket connection failed"))
+      case Right(Left(_))       => Left(ObsError.Transport(message = "WebSocket upgrade rejected"))
+      case Right(Right(socket)) => Right(socket)
 
   /** `unsafeRunSync` is `unsafeRunTimed(...).get`. On `InterruptedException` that path cancels without waiting, returns
     * `None`, and the `.get` becomes `NoSuchElementException` with the interrupt flag cleared. A tuple already queued
@@ -154,7 +180,8 @@ object Fs2ObsClient:
           finally Thread.currentThread().interrupt()
           throw interrupted
     val (dispatcher, releaseDispatcher) = taken.get
-    // Register only a release that was actually taken, before backend construction can fail.
+    // Register only a release that was actually taken, before backend construction can fail. unsafeRunSync is safe
+    // here: Ox runs scope finalizers uninterruptibly, so the interrupt hazard described above cannot occur.
     useInScope(dispatcher)(_ => releaseDispatcher.unsafeRunSync())
 
   /** Cancel does not release a tuple that was already published. Run a taken release; otherwise wait until

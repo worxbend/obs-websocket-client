@@ -2,6 +2,8 @@ package com.worxbend.obs.websocket.client
 
 import scala.concurrent.duration.*
 
+import com.worxbend.obs.websocket.client.protocol.enums.RequestStatus
+
 /** Explicit bounded retry of server NotReady rejections, never uncertain transport failures. */
 final case class ReadinessPolicy(maxAttempts: Int = 3, delay: FiniteDuration = 100.millis):
   private[client] def validate: Either[ObsError, Unit] =
@@ -11,7 +13,7 @@ final case class ReadinessPolicy(maxAttempts: Int = 3, delay: FiniteDuration = 1
 
 object ReadinessPolicy:
   /** OBS `NotReady` request status: the server cannot serve the request yet. */
-  private[client] val NotReadyCode: Int = 207
+  private[client] val NotReadyCode: Int = RequestStatus.NotReady.value.toInt
 
   /** Only an explicit `NotReady` rejection is worth retrying. */
   private[client] def isRetryable(result: Either[ObsError, ?]): Boolean = result match

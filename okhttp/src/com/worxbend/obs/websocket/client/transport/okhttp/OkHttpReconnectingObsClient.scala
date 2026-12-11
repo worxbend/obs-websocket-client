@@ -9,7 +9,6 @@ import com.worxbend.obs.websocket.client.reconnect.{
   ReconnectPolicy,
   ReconnectTiming,
 }
-import com.worxbend.obs.websocket.client.transport.sttp.SttpOptions
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError, ObsSession}
 
 /** Opt-in reconnect over the OkHttp backend. Each successful attempt invokes a fresh, explicitly identified callback.
@@ -25,7 +24,7 @@ object OkHttpReconnectingObsClient:
     policy:        ReconnectPolicy,
     timing:        ReconnectTiming = ReconnectTiming.live,
     onNotice:      ReconnectNotice => Unit = _ => (),
-    options:       SttpOptions = SttpOptions(),
+    options:       OkHttpOptions = OkHttpOptions(),
     clientOptions: OkHttpClientOptions = OkHttpClientOptions(),
   )(use: (ConnectionGeneration, ObsSession) => ReconnectDecision[A]): Either[ObsError, A] =
     options.validate.flatMap: validOptions =>

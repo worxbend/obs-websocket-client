@@ -43,6 +43,16 @@ private[client] object LocalWebSocketPeer:
     socket.getOutputStream.write(response.getBytes(UTF_8))
     socket.getOutputStream.flush()
 
+  /** Reads the upgrade request, answers with a bodiless HTTP `status` that closes the connection, and returns the
+    * request headers.
+    */
+  def rejectUpgrade(socket: Socket, status: String): String =
+    val headers  = readHeaders(socket = socket)
+    val response = s"HTTP/1.1 $status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    socket.getOutputStream.write(response.getBytes(UTF_8))
+    socket.getOutputStream.flush()
+    headers
+
   def readHeaders(socket: Socket): String =
     val input  = socket.getInputStream
     val header = new java.lang.StringBuilder

@@ -1,6 +1,7 @@
 package com.worxbend.obs.websocket.client
 
 import com.worxbend.obs.websocket.client.protocol.*
+import com.worxbend.obs.websocket.client.protocol.enums.WebSocketCloseCode
 import com.worxbend.obs.websocket.client.SessionWire.malformed
 
 /** Pure handshake rules: Hello -> Identify, Identified RPC check, close-code meaning. No state; SessionLogic owns it. */
@@ -62,8 +63,14 @@ private[client] object SessionHandshake:
   def classifyClose(error: ObsError, phase: ConnectionState): ObsError = error match
     case ObsError.Transport(_, Some(code)) if phase != ConnectionState.Ready =>
       code match
-        case 4009 => ObsError.Authentication(message = "Server rejected authentication", closeCode = Some(4009))
-        case 4010 => ObsError.IncompatibleProtocol(version = 1)
-        case 4011 => ObsError.Authentication(message = "Session invalidated by the server", closeCode = Some(4011))
-        case _    => error
+        case AuthenticationFailed =>
+          ObsError.Authentication(message = "Server rejected authentication", closeCode = Some(AuthenticationFailed))
+        case UnsupportedRpcVersion => ObsError.IncompatibleProtocol(version = 1)
+        case SessionInvalidated    =>
+          ObsError.Authentication(message = "Session invalidated by the server", closeCode = Some(SessionInvalidated))
+        case _ => error
     case other => other
+
+  private val AuthenticationFailed: Int  = WebSocketCloseCode.AuthenticationFailed.value.toInt
+  private val UnsupportedRpcVersion: Int = WebSocketCloseCode.UnsupportedRpcVersion.value.toInt
+  private val SessionInvalidated: Int    = WebSocketCloseCode.SessionInvalidated.value.toInt

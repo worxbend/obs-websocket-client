@@ -1,20 +1,29 @@
 package com.worxbend.obs.websocket.client.server
 
+import com.typesafe.config.ConfigFactory
 import pureconfig.ConfigSource
 
 class ConfigurationSuite extends munit.FunSuite:
   private def source(host: String = "127.0.0.1", port: String = "8080", url: String = "ws://localhost:4455") =
     ConfigSource.string(s"""http { host = "$host", port = $port }, obs { url = "$url" }""")
 
+  /** The bundled application.conf resolved against `overrides` in place of the process environment. */
+  private def bundled(overrides: String): ConfigSource =
+    ConfigSource.fromConfig(
+      ConfigFactory.parseString(overrides).withFallback(ConfigFactory.parseResources("application.conf")).resolve()
+    )
+
+  private def loaded(source: ConfigSource): Configuration =
+    Configuration.load(source = source).fold(error => fail(s"configuration rejected: $error"), identity)
+
   test("bundled HOCON loads loopback defaults without a password"):
     // Shield substitutions from ambient HTTP_HOST/HTTP_PORT/OBS_WS_URL/OBS_WS_PASSWORD so the
     // bundled defaults are asserted deterministically in any environment.
-    import com.typesafe.config.ConfigFactory
-    val shield = ConfigFactory.parseString(
-      """HTTP_HOST="127.0.0.1", HTTP_PORT=8080, OBS_WS_URL="ws://localhost:4455", OBS_WS_PASSWORD=null"""
+    val config = Configuration.read(source =
+      bundled(overrides =
+        """HTTP_HOST="127.0.0.1", HTTP_PORT=8080, OBS_WS_URL="ws://localhost:4455", OBS_WS_PASSWORD=null"""
+      )
     )
-    val resolved = shield.withFallback(ConfigFactory.parseResources("application.conf")).resolve()
-    val config   = Configuration.read(source = ConfigSource.fromConfig(resolved))
     assertEquals(
       (config.http, config.obs.clientConfig.passwordProvider.password()),
       (HttpConfig(host = "127.0.0.1", port = 8080), Right(None)),
@@ -53,6 +62,10 @@ class ConfigurationSuite extends munit.FunSuite:
   test("port above range is rejected"):
     assertEquals(Configuration.load(source = source(port = "65536")), Left(ConfigurationError.InvalidHttpPort))
 
+  test("port range boundaries are accepted"):
+    for port <- Seq("0", "65535") do
+      assertEquals(Configuration.load(source = source(port = port)).map(_.http.port), Right(port.toInt), clue(port))
+
   test("invalid OBS settings are rejected"):
     assertEquals(
       Configuration.load(source = source(url = "http://localhost")),
@@ -60,28 +73,22 @@ class ConfigurationSuite extends munit.FunSuite:
     )
 
   test("secret values remain available to the provider but are redacted in configuration rendering"):
-    val config = Configuration
-      .load(
-        source = ConfigSource.string(
-          """http { host = "localhost", port = 8081 }, obs { url = "ws://localhost:4456", password = "top-secret" }"""
-        )
+    val config = loaded(source =
+      ConfigSource.string(
+        """http { host = "localhost", port = 8081 }, obs { url = "ws://localhost:4456", password = "top-secret" }"""
       )
-      .toOption
-      .get
+    )
     assertEquals(config.obs.clientConfig.passwordProvider.password(), Right(Some("top-secret")))
     assert(!config.toString.contains("top-secret"))
     assert(config.toString.contains("url=ws://localhost:4456"))
     assert(config.toString.contains("password=<set>"))
 
   test("a blank OBS password is treated as no authentication"):
-    val config = Configuration
-      .load(
-        source = ConfigSource.string(
-          """http { host = "127.0.0.1", port = 8080 }, obs { url = "ws://localhost:4455", password = "" }"""
-        )
+    val config = loaded(source =
+      ConfigSource.string(
+        """http { host = "127.0.0.1", port = 8080 }, obs { url = "ws://localhost:4455", password = "" }"""
       )
-      .toOption
-      .get
+    )
     assertEquals(config.obs.clientConfig.passwordProvider.password(), Right(None))
 
   test("invalid startup configuration terminates with a redacted diagnostic"):
@@ -90,12 +97,11 @@ class ConfigurationSuite extends munit.FunSuite:
     assertEquals(error.getMessage, "Invalid server configuration: MissingOrMalformed")
 
   test("bundled HOCON substitutions accept environment-style overrides"):
-    import com.typesafe.config.ConfigFactory
-    val overrides = ConfigFactory.parseString(
-      """HTTP_HOST="localhost", HTTP_PORT=8082, OBS_WS_URL="ws://localhost:4457", OBS_WS_PASSWORD="override-secret""""
+    val config = loaded(source =
+      bundled(overrides =
+        """HTTP_HOST="localhost", HTTP_PORT=8082, OBS_WS_URL="ws://localhost:4457", OBS_WS_PASSWORD="override-secret""""
+      )
     )
-    val resolved = overrides.withFallback(ConfigFactory.parseResources("application.conf")).resolve()
-    val config   = Configuration.load(source = ConfigSource.fromConfig(resolved)).toOption.get
     assertEquals(
       (config.http, config.obs.url, config.obs.password.map(_.value)),
       (HttpConfig(host = "localhost", port = 8082), "ws://localhost:4457", Some("override-secret")),
@@ -111,6 +117,12 @@ class ConfigurationSuite extends munit.FunSuite:
   test("configuration rendering strips URL userinfo, query and fragment"):
     val rendered = ObsSettings(url = "ws://user:secret@localhost:4455/path?token=t#f", password = None).toString
     assertEquals(rendered, "ObsSettings(url=ws://localhost:4455/path, password=<unset>)")
+
+  test("configuration rendering reports an opaque URL as invalid instead of throwing"):
+    assertEquals(
+      ObsSettings(url = "ws:foo", password = None).toString,
+      "ObsSettings(url=<invalid>, password=<unset>)",
+    )
 
   test("configuration rendering reports a blank password as unset"):
     assertEquals(

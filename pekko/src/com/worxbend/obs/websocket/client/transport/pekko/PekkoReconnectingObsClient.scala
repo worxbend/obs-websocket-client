@@ -17,7 +17,8 @@ import ox.{resourceScope, useInScope}
   * Requests from old generations are never retained or resubmitted. Applications must recreate their local event
   * subscriptions inside every generation callback. The retry budget and backoff restart only when a generation's
   * callback lasts at least `policy.resetAfter`; see [[com.worxbend.obs.websocket.client.reconnect.Reconnect]]. One private
-  * actor system serves every attempt and terminates (bounded 5 s wait) when `run` returns; invalid config or options
+  * actor system serves every attempt and terminates with a bounded wait (see `PekkoObsClient.shutdownSystem`) when
+  * `run` returns; invalid config or options
   * build none. The backend-agnostic loop lives in [[com.worxbend.obs.websocket.client.reconnect.Reconnect]].
   */
 object PekkoReconnectingObsClient:

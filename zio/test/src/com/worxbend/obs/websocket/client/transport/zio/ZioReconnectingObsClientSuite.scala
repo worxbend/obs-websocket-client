@@ -76,14 +76,9 @@ class ZioReconnectingObsClientSuite extends FunSuite:
       ReconnectPolicy.create(maxRetries = 1, initialDelay = 1.millis, jitterFraction = 0.0).toOption.get
     val attempts                              = new java.util.concurrent.atomic.AtomicInteger()
     def reject(socket: java.net.Socket): Unit =
-      val headers = LocalWebSocketPeer.readHeaders(socket)
+      val headers = LocalWebSocketPeer.rejectUpgrade(socket = socket, status = "503 Service Unavailable")
       assert(headers.toLowerCase.contains("upgrade: websocket"))
       val _ = attempts.incrementAndGet()
-      socket.getOutputStream.write(
-        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-          .getBytes(java.nio.charset.StandardCharsets.UTF_8)
-      )
-      socket.getOutputStream.flush()
     val started = System.nanoTime()
     val result  = LocalWebSocketPeer.runAll(scripts = List(reject, reject)): uri =>
       ZioReconnectingObsClient.run(

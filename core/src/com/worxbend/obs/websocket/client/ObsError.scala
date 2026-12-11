@@ -4,8 +4,10 @@ package com.worxbend.obs.websocket.client
   *
   * Retry classification for the opt-in reconnect entrypoint: `Transport` without a close code, `Transport` with a
   * transient close code (1001, 1006, 1011, 1012, 1013), and `Timeout` may retry. `MessageTooLarge`,
-  * `UnsupportedMessage`, `InvalidConfiguration`, `InvalidRequest`, and `InternalError` are deterministic and never
-  * retry; neither do authentication, protocol, malformed-payload, rejection, overflow, or closed-session failures.
+  * `UnsupportedMessage`, `UnsupportedRequest`, `InvalidConfiguration`, `InvalidRequest`, and `InternalError` are
+  * deterministic and never retry; neither do authentication, protocol, malformed-payload, rejection, overflow, or
+  * closed-session failures. `AmbiguousBatchOutcome` is never retried even when its cause would be, because a mutation
+  * may already have executed. `ReconnectPolicy.isRetryable` is the authoritative classification.
   */
 enum ObsError:
   /** A configuration or option value failed validation before any connection attempt. Deterministic; never retry. */

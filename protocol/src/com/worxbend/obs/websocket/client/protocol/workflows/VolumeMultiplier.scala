@@ -11,17 +11,35 @@ final class VolumeMultiplier private (val value: BigDecimal):
     * failing conversion at the top of its documented range.
     */
   def decibels: Either[ProtocolError, Decibels] =
-    if value == 0 then Left(ProtocolError(path = "inputVolumeMul", message = "Silence has no finite decibel value"))
-    else if value < BigDecimal("0.00001") then
+    if value == VolumeMultiplier.Min then
+      Left(ProtocolError(path = "inputVolumeMul", message = "Silence has no finite decibel value"))
+    else if value < VolumeMultiplier.DecibelFloorMultiplier then
       Left(ProtocolError(path = "inputVolumeMul", message = "Volume is below the supported decibel range"))
-    else Decibels(value = BigDecimal(math.min(20 * math.log10(value.toDouble), 26.0)))
+    else Decibels(value = BigDecimal(math.min(20 * math.log10(value.toDouble), Decibels.Max.toDouble)))
 
+  /** Builds a `SetInputVolume` request that sets `inputVolumeMul` for `input`; the caller sends it. */
   def set(input: InputRef): SetInputVolume =
     SetInputVolume(inputName = input.name, inputUuid = input.uuid, inputVolumeMul = Field.Value(value = value))
 
+  override def equals(other: Any): Boolean = other match
+    case that: VolumeMultiplier => value == that.value
+    case _                      => false
+
+  override def hashCode: Int = value.hashCode
+
+  override def toString: String = s"VolumeMultiplier($value)"
+
 object VolumeMultiplier:
+  private val Min: BigDecimal = BigDecimal(0)
+  private val Max: BigDecimal = BigDecimal(20)
+
+  /** Equals 10^(Decibels.Min / 20): the smallest multiplier with a dB value inside the supported range. */
+  private val DecibelFloorMultiplier: BigDecimal = BigDecimal("0.00001")
+
+  /** Validates `value`. Left at path `inputVolumeMul` when it lies outside [0, 20]. */
   def apply(value: BigDecimal): Either[ProtocolError, VolumeMultiplier] =
-    if value < 0 || value > 20 then Left(ProtocolError(path = "inputVolumeMul", message = "Must be between 0 and 20"))
+    if value < Min || value > Max then
+      Left(ProtocolError(path = "inputVolumeMul", message = "Must be between 0 and 20"))
     else Right(new VolumeMultiplier(value = value))
 
   private[workflows] def fromDecibels(value: Decibels): VolumeMultiplier =

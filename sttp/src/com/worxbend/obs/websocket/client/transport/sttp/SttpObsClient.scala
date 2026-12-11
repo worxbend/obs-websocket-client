@@ -10,7 +10,15 @@ import ox.{resourceScope, timeoutOption, uninterruptible, useInScope, ResourceSc
 import ox.either.catching
 import scala.concurrent.duration.*
 
-/** sttp entrypoints own each connection for precisely the callback's lifetime. */
+/** sttp entrypoints own each connection for precisely the callback's lifetime. The entrypoints are blocking and
+  * direct-style: each call returns once its callback has returned and the connection is closed. Callers needing a
+  * fully custom client supply their own backend through [[withBackend]]; proxy and TLS knobs for the owned JDK client
+  * live in [[com.worxbend.obs.websocket.client.transport.JdkClientOptions]].
+  *
+  * An HTTP upgrade rejection (a non-101 response, or the JDK's handshake exception anywhere in the cause chain) surfaces
+  * as `Transport("WebSocket upgrade rejected")`; any other `SttpClientException` as `Transport("WebSocket connection
+  * failed")`; and an acquisition that outlasts `ObsConfig.connectionTimeout` as `Timeout("connection")`.
+  */
 object SttpObsClient:
   /** Create and close a private backend together with the OBS connection. */
   def connect[A](

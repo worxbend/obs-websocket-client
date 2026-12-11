@@ -4,11 +4,33 @@ import com.worxbend.obs.websocket.client.protocol.ProtocolError
 import java.nio.ByteBuffer
 import java.util.Base64
 
-/** Validated Qt saveGeometry 3.0 payload for a normal, undecorated projector window. */
-final class ProjectorGeometry private (val base64: String)
+/** Validated Qt saveGeometry 3.0 payload for a normal, undecorated projector window. `base64` is the standard base64
+  * encoding of the 66-byte geometry blob that OBS projector requests accept.
+  */
+final class ProjectorGeometry private (val base64: String):
+  override def equals(other: Any): Boolean = other match
+    case that: ProjectorGeometry => base64 == that.base64
+    case _                       => false
+
+  override def hashCode: Int = base64.hashCode
+
+  override def toString: String = s"ProjectorGeometry($base64)"
 
 object ProjectorGeometry:
-  /** Coordinates are logical desktop pixels; screenWidth is the selected screen's logical width. */
+  // Qt saveGeometry 3.0 layout (big-endian): magic and version header, then the frame, normal and (after the screen
+  // block) restored rectangles. The screen block is screen index, maximized and full-screen flags, and screen width.
+  private val QtGeometryMagic: Int  = 0x01d9d0cb
+  private val FormatMajor: Short    = 3
+  private val FormatMinor: Short    = 0
+  private val HeaderBytes: Int      = 8
+  private val RectBytes: Int        = 16
+  private val ScreenBlockBytes: Int = 10
+  private val PayloadBytes: Int     = HeaderBytes + 3 * RectBytes + ScreenBlockBytes
+
+  /** Coordinates are logical desktop pixels; screenWidth is the selected screen's logical width. Left at path
+    * `geometry` for non-positive dimensions or a rectangle past signed 32-bit coordinates, and at path `screen` for a
+    * negative screen index or non-positive screen width.
+    */
   def window(
     x:           Int,
     y:           Int,
@@ -25,13 +47,14 @@ object ProjectorGeometry:
     else if right > Int.MaxValue || bottom > Int.MaxValue then
       Left(ProtocolError(path = "geometry", message = "Rectangle exceeds signed 32-bit coordinates"))
     else
-      val data              = ByteBuffer.allocate(66)
-      val _                 = data.putInt(0x01d9d0cb).putShort(3.toShort).putShort(0.toShort)
-      def rectangle(): Unit =
-        // QDataStream serializes QRect using inclusive right/bottom coordinates.
-        val _ = data.putInt(x).putInt(y).putInt(right.toInt).putInt(bottom.toInt)
-      rectangle()
-      rectangle()
-      val _ = data.putInt(screen).put(0.toByte).put(0.toByte).putInt(screenWidth)
-      rectangle()
+      val data = ByteBuffer.allocate(PayloadBytes)
+      val _    = data.putInt(QtGeometryMagic).putShort(FormatMajor).putShort(FormatMinor)
+      val _    = putRect(buffer = data, x = x, y = y, right = right.toInt, bottom = bottom.toInt)
+      val _    = putRect(buffer = data, x = x, y = y, right = right.toInt, bottom = bottom.toInt)
+      val _    = data.putInt(screen).put(0.toByte).put(0.toByte).putInt(screenWidth)
+      val _    = putRect(buffer = data, x = x, y = y, right = right.toInt, bottom = bottom.toInt)
       Right(new ProjectorGeometry(base64 = Base64.getEncoder.encodeToString(data.array())))
+
+  /** QDataStream serializes QRect using inclusive right/bottom coordinates. */
+  private def putRect(buffer: ByteBuffer, x: Int, y: Int, right: Int, bottom: Int): ByteBuffer =
+    buffer.putInt(x).putInt(y).putInt(right).putInt(bottom)

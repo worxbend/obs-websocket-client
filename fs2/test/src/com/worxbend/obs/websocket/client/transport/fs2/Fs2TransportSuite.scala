@@ -14,27 +14,46 @@ class Fs2TransportSuite extends FunSuite:
   private val incomingSizeLimitMessage: String = "Incoming message exceeds configured byte limit"
   private val closedWebSocketMessage: String   = "WebSocket closed"
 
-  final private class Peer(frames: List[WebSocketFrame], failure: Option[Throwable] = None) extends WebSocket[IO]:
-    @volatile private var remaining            = frames
+  /** Shared scaffolding for the scripted peers: an always-open socket that replays `frames` in order. */
+  abstract private class FakeSocket(frames: List[WebSocketFrame]) extends WebSocket[IO]:
+    @volatile private var remaining           = frames
+    protected def hasFrames: Boolean          = remaining.nonEmpty
+    protected def nextFrame(): WebSocketFrame =
+      val frame = remaining.head
+      remaining = remaining.tail
+      frame
+    override def isOpen(): IO[Boolean]          = IO.pure(true)
+    override val upgradeHeaders: Headers        = Headers(Nil)
+    implicit override val monad: MonadError[IO] = new CatsMonadAsyncError[IO]
+
+  final private class Peer(frames: List[WebSocketFrame], failure: Option[Throwable] = None)
+      extends FakeSocket(frames = frames):
     @volatile var sent: List[WebSocketFrame]   = Nil
     override def receive(): IO[WebSocketFrame] = failure match
       case Some(error) => IO.raiseError(error)
-      case None        =>
-        IO.delay:
-          val frame = remaining.head
-          remaining = remaining.tail
-          frame
+      case None        => IO.delay(nextFrame())
     override def send(frame: WebSocketFrame, isContinuation: Boolean): IO[Unit] = failure match
       case Some(error) => IO.raiseError(error)
       case None        =>
         IO.delay:
           sent = sent :+ frame
-    override def isOpen(): IO[Boolean]          = IO.pure(true)
-    override val upgradeHeaders: Headers        = Headers(Nil)
-    implicit override val monad: MonadError[IO] = new CatsMonadAsyncError[IO]
 
-  private def transport(peer: Peer, limit: Int = 1024): Fs2Transport =
-    new Fs2Transport(socket = peer, maxMessageBytes = limit, shutdownTimeout = 1.second, () => ())
+  private def transport(
+    peer:            WebSocket[IO],
+    limit:           Int = 1024,
+    abort:           () => Unit = () => (),
+    shutdownTimeout: FiniteDuration = 1.second,
+    writeTimeout:    FiniteDuration = Fs2Options.DefaultWriteTimeout,
+    readIdleTimeout: Option[FiniteDuration] = None,
+  ): Fs2Transport =
+    new Fs2Transport(
+      socket          = peer,
+      maxMessageBytes = limit,
+      shutdownTimeout = shutdownTimeout,
+      abortConnection = abort,
+      writeTimeout    = writeTimeout,
+      readIdleTimeout = readIdleTimeout,
+    )
 
   test("fragmented text is reassembled across ping and pong control frames"):
     val ping = Array[Byte](1, 2, 3)
@@ -59,12 +78,7 @@ class Fs2TransportSuite extends FunSuite:
   test("incoming limit breach aborts the connection"):
     var aborted = false
     val peer    = new Peer(frames = List(WebSocketFrame.Text("é", false, None), WebSocketFrame.text("é")))
-    val socket  = new Fs2Transport(
-      socket          = peer,
-      maxMessageBytes = 3,
-      shutdownTimeout = 1.second,
-      () => aborted = true,
-    )
+    val socket  = transport(peer = peer, limit = 3, abort = () => aborted = true)
     assertEquals(socket.receive(), Left(ObsError.MessageTooLarge(message = incomingSizeLimitMessage)))
     assert(aborted)
 
@@ -123,24 +137,14 @@ class Fs2TransportSuite extends FunSuite:
   test("forced cleanup runs even when close fails"):
     var aborted = false
     val peer    = new Peer(frames = Nil, failure = Some(new IOException("close failed")))
-    val socket  = new Fs2Transport(
-      socket          = peer,
-      maxMessageBytes = 1024,
-      shutdownTimeout = 1.second,
-      () => aborted = true,
-    )
+    val socket  = transport(peer = peer, abort = () => aborted = true)
     socket.close()
     assert(aborted)
 
   test("close restores interruption and still aborts instead of throwing"):
     var aborted = false
     val peer    = new Peer(frames = Nil, failure = Some(new InterruptedException("teardown")))
-    val socket  = new Fs2Transport(
-      socket          = peer,
-      maxMessageBytes = 1024,
-      shutdownTimeout = 1.second,
-      () => aborted = true,
-    )
+    val socket  = transport(peer = peer, abort = () => aborted = true)
     socket.close()
     assert(aborted)
     assert(Thread.currentThread().isInterrupted)
@@ -191,35 +195,21 @@ class Fs2TransportSuite extends FunSuite:
   /** Models a foreign backend whose write ignores interruption but unblocks when its socket is aborted. The foreign
     * write runs on a cats-effect worker thread, which scope joins cannot await, so completion is signalled through a latch.
     */
-  final private class BlockedPeer(frames: List[WebSocketFrame]) extends WebSocket[IO]:
+  final private class BlockedPeer(frames: List[WebSocketFrame]) extends FakeSocket(frames = frames):
     private val started                        = ox.channels.Channel.buffered[Unit](1)
     private val released                       = new java.util.concurrent.Semaphore(0)
-    @volatile private var remaining            = frames
     val finished                               = new java.util.concurrent.CountDownLatch(1)
-    override def receive(): IO[WebSocketFrame] =
-      IO.delay:
-        val frame = remaining.head
-        remaining = remaining.tail
-        frame
+    override def receive(): IO[WebSocketFrame] = IO.delay(nextFrame())
     override def send(frame: WebSocketFrame, isContinuation: Boolean): IO[Unit] =
       IO.blocking:
         val _ = started.trySendOrClosed(())
         released.acquireUninterruptibly()
         val _ = finished.countDown()
-    def awaitWrite(): Unit                      = started.receive()
-    def abort(): Unit                           = released.release(10)
-    override def isOpen(): IO[Boolean]          = IO.pure(true)
-    override val upgradeHeaders: Headers        = Headers(Nil)
-    implicit override val monad: MonadError[IO] = new CatsMonadAsyncError[IO]
+    def awaitWrite(): Unit = started.receive()
+    def abort(): Unit      = released.release(10)
 
   private def blockedTransport(peer: BlockedPeer): Fs2Transport =
-    new Fs2Transport(
-      socket          = peer,
-      maxMessageBytes = 1024,
-      shutdownTimeout = 40.millis,
-      () => peer.abort(),
-      writeTimeout = 40.millis,
-    )
+    transport(peer = peer, abort = () => peer.abort(), shutdownTimeout = 40.millis, writeTimeout = 40.millis)
 
   test("write deadline aborts an uninterruptible foreign send before joining its worker"):
     val peer   = new BlockedPeer(frames = Nil)
@@ -249,17 +239,13 @@ class Fs2TransportSuite extends FunSuite:
       assert(peer.finished.await(10, java.util.concurrent.TimeUnit.SECONDS))
 
   /** Models a foreign backend whose read blocks indefinitely until its socket is aborted. */
-  final private class SilentPeer(frames: List[WebSocketFrame] = Nil) extends WebSocket[IO]:
+  final private class SilentPeer(frames: List[WebSocketFrame] = Nil) extends FakeSocket(frames = frames):
     private val started                        = ox.channels.Channel.buffered[Unit](1)
     private val gate                           = new java.util.concurrent.Semaphore(0)
-    @volatile private var remaining            = frames
     @volatile var aborted                      = false
     override def receive(): IO[WebSocketFrame] =
       IO.blocking:
-        if remaining.nonEmpty then
-          val frame = remaining.head
-          remaining = remaining.tail
-          frame
+        if hasFrames then nextFrame()
         else
           val _ = started.trySendOrClosed(())
           gate.acquireUninterruptibly()
@@ -269,20 +255,16 @@ class Fs2TransportSuite extends FunSuite:
     def abort(): Unit                                                           =
       aborted = true
       gate.release(10)
-    override def isOpen(): IO[Boolean]          = IO.pure(true)
-    override val upgradeHeaders: Headers        = Headers(Nil)
-    implicit override val monad: MonadError[IO] = new CatsMonadAsyncError[IO]
 
   private def idleTransport(
     peer:            SilentPeer,
     deadline:        FiniteDuration,
     shutdownTimeout: FiniteDuration = 1.second,
   ): Fs2Transport =
-    new Fs2Transport(
-      socket          = peer,
-      maxMessageBytes = 1024,
+    transport(
+      peer            = peer,
+      abort           = () => peer.abort(),
       shutdownTimeout = shutdownTimeout,
-      () => peer.abort(),
       writeTimeout    = 1.second,
       readIdleTimeout = Some(deadline),
     )
@@ -312,27 +294,27 @@ class Fs2TransportSuite extends FunSuite:
     assert(peer.aborted)
 
   test("close unblocks a receive waiting inside the idle deadline"):
-    val peer      = new SilentPeer
-    val transport = idleTransport(peer = peer, deadline = 10.seconds, shutdownTimeout = 40.millis)
+    val peer = new SilentPeer
+    val idle = idleTransport(peer = peer, deadline = 10.seconds, shutdownTimeout = 40.millis)
     ox.timeout(2.seconds):
       ox.supervised:
-        val receiving = ox.fork(transport.receive())
+        val receiving = ox.fork(idle.receive())
         peer.awaitRead()
-        transport.close()
+        idle.close()
         assertEquals(receiving.join(), Left(ObsError.Transport(message = "WebSocket I/O failed")))
     assert(peer.aborted)
 
   test("caller interruption aborts a receive waiting inside the idle deadline"):
-    val peer      = new SilentPeer
-    val transport = idleTransport(peer = peer, deadline = 10.seconds)
+    val peer = new SilentPeer
+    val idle = idleTransport(peer = peer, deadline = 10.seconds)
     ox.supervised:
-      val receiving = ox.forkCancellable(transport.receive())
+      val receiving = ox.forkCancellable(idle.receive())
       peer.awaitRead()
       val _ = receiving.cancel()
     assert(peer.aborted)
 
   /** Models a backend operation that fails with an unmapped exception type once the abort lands. */
-  final private class CancellingPeer extends WebSocket[IO]:
+  final private class CancellingPeer extends FakeSocket(frames = Nil):
     private val started                        = new java.util.concurrent.Semaphore(0)
     private val released                       = new java.util.concurrent.Semaphore(0)
     override def receive(): IO[WebSocketFrame] = IO.raiseError(new UnsupportedOperationException)
@@ -341,26 +323,18 @@ class Fs2TransportSuite extends FunSuite:
         started.release()
         released.acquireUninterruptibly()
         throw new java.util.concurrent.CancellationException("pool cancelled after abort")
-    def awaitSend(): Unit                       = started.acquire()
-    def abort(): Unit                           = released.release(10)
-    override def isOpen(): IO[Boolean]          = IO.pure(true)
-    override val upgradeHeaders: Headers        = Headers(Nil)
-    implicit override val monad: MonadError[IO] = new CatsMonadAsyncError[IO]
+    def awaitSend(): Unit = started.acquire()
+    def abort(): Unit     = released.release(10)
 
   test("a post-abort write failure maps to a transport error instead of a foreign defect"):
-    val peer      = new CancellingPeer
-    val result    = new java.util.concurrent.LinkedBlockingQueue[Either[ObsError, Unit]]()
-    val transport = new Fs2Transport(
-      socket          = peer,
-      maxMessageBytes = 1024,
-      shutdownTimeout = 40.millis,
-      () => peer.abort(),
-      writeTimeout = 10.seconds,
-    )
-    val sending = new Thread(() => result.put(transport.send(text = "{}")))
+    val peer    = new CancellingPeer
+    val result  = new java.util.concurrent.LinkedBlockingQueue[Either[ObsError, Unit]]()
+    val guarded =
+      transport(peer = peer, abort = () => peer.abort(), shutdownTimeout = 40.millis, writeTimeout = 10.seconds)
+    val sending = new Thread(() => result.put(guarded.send(text = "{}")))
     sending.start()
     peer.awaitSend()
-    transport.close()
+    guarded.close()
     sending.join(5000)
     assert(!sending.isAlive, "The guarded send must finish promptly")
     val sent = result.poll(5, java.util.concurrent.TimeUnit.SECONDS)

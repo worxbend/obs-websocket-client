@@ -3,11 +3,15 @@ package com.worxbend.obs.websocket.client.transport.fs2
 import cats.effect.IO
 import cats.effect.std.Dispatcher
 import com.worxbend.obs.websocket.client.reconnect.{ReconnectDecision, ReconnectPolicy}
+import com.worxbend.obs.websocket.client.transport.JdkClientOptions
 import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
 import Fs2Runner.given
+import java.io.IOException
+import java.net.{InetSocketAddress, Proxy, ProxySelector, SocketAddress, URI}
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLContext
 import munit.FunSuite
 import scala.concurrent.{Future, Promise}
 import scala.concurrent.duration.*
@@ -50,13 +54,17 @@ class Fs2ObsClientSuite extends FunSuite:
     assert(Fs2ObsClient.websocketUri(config = ObsConfig()).isRight)
 
   test("client options apply proxy and TLS configuration to the owned JDK client"):
-    val clientOptions = com.worxbend.obs.websocket.client.transport.JdkClientOptions(
-      proxy      = Some(java.net.ProxySelector.of(new java.net.InetSocketAddress("127.0.0.1", 1))),
-      sslContext = Some(javax.net.ssl.SSLContext.getDefault),
-    )
-    val result =
+    val selections = new AtomicInteger()
+    val proxy      = new ProxySelector:
+      def select(uri: URI): java.util.List[Proxy] =
+        val _ = selections.incrementAndGet()
+        java.util.List.of(new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", 1)))
+      def connectFailed(uri: URI, address: SocketAddress, error: IOException): Unit = ()
+    val clientOptions = JdkClientOptions(proxy = Some(proxy), sslContext = Some(SSLContext.getDefault))
+    val result        =
       Fs2ObsClient.connect(config = ObsConfig(uri = "ws://127.0.0.1:1"), clientOptions = clientOptions)(_ => ())
-    assert(result.isLeft)
+    assertEquals(result, Left(ObsError.Transport(message = "WebSocket connection failed")))
+    assert(selections.get() > 0, "The owned JDK client must consult the configured proxy selector")
 
   test("reconnect entrypoint validates transport options before connecting"):
     val policy = ReconnectPolicy.create(maxRetries = 0).toOption.get
@@ -77,12 +85,7 @@ class Fs2ObsClientSuite extends FunSuite:
         HttpClientFs2Backend.usingClient[IO](client = client, dispatcher = dispatcher)
       )(_ => releaseDispatch.unsafeRunSync())
       def reject(socket: java.net.Socket): Unit =
-        val _ = LocalWebSocketPeer.readHeaders(socket = socket)
-        socket.getOutputStream.write(
-          "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            .getBytes(java.nio.charset.StandardCharsets.UTF_8)
-        )
-        socket.getOutputStream.flush()
+        val _ = LocalWebSocketPeer.rejectUpgrade(socket = socket, status = "403 Forbidden")
       for _ <- 1 to 2 do
         val result = LocalWebSocketPeer.run(server = reject): uri =>
           Fs2ObsClient.withBackend(

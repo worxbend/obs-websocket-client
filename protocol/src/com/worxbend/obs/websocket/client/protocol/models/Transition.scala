@@ -13,8 +13,14 @@ final class Transition private (
 ) extends ObjectModel
 
 object Transition:
+  /** Codec over a JSON object; a non-object value or a failing field yields Left at the caller's path. Encoding
+    * returns `raw` unchanged.
+    */
   val codec: ValueCodec[Transition] = ObjectModel.codec(read = decode)
 
+  /** Validates the known fields of `data` and keeps the whole object as `raw`. Left names the first missing or
+    * mistyped field.
+    */
   def decode(data: JsonObject): Either[ProtocolError, Transition] =
     for
       transitionName         <- data.required(name = "transitionName", codec = ValueCodec.string)

@@ -191,12 +191,8 @@ abstract class BackendContractSuite extends FunSuite:
 
   test(s"$backendName: custom upgrade header reaches a real peer"):
     def reject(socket: java.net.Socket): Unit =
-      assert(LocalWebSocketPeer.readHeaders(socket = socket).toLowerCase.contains("x-backend: contract\r\n"))
-      socket.getOutputStream.write(
-        "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-          .getBytes(java.nio.charset.StandardCharsets.US_ASCII)
-      )
-      socket.getOutputStream.flush()
+      val headers = LocalWebSocketPeer.rejectUpgrade(socket = socket, status = "403 Forbidden")
+      assert(headers.toLowerCase.contains("x-backend: contract\r\n"))
     val options = headerOptions(entries = Vector("X-Backend" -> "contract"))
     val result  = LocalWebSocketPeer.run(server = reject): uri =>
       connect(config = ObsConfig(uri = uri), options = options)(_ => ())

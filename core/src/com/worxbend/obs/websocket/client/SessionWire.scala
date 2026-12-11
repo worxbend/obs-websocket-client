@@ -1,19 +1,20 @@
 package com.worxbend.obs.websocket.client
 
 import com.worxbend.obs.websocket.client.protocol.*
+import com.worxbend.obs.websocket.client.protocol.enums.WebSocketOpCode
 
 private[client] object SessionWire:
-  /** obs-websocket 5.x opcodes the session sends and matches on. */
+  /** obs-websocket 5.x opcodes the session sends and matches on, taken from the generated protocol enum. */
   object Op:
-    val Hello                = 0
-    val Identify             = 1
-    val Identified           = 2
-    val Reidentify           = 3
-    val Event                = 5
-    val Request              = 6
-    val RequestResponse      = 7
-    val RequestBatch         = 8
-    val RequestBatchResponse = 9
+    val Hello: Int                = WebSocketOpCode.Hello.value.toInt
+    val Identify: Int             = WebSocketOpCode.Identify.value.toInt
+    val Identified: Int           = WebSocketOpCode.Identified.value.toInt
+    val Reidentify: Int           = WebSocketOpCode.Reidentify.value.toInt
+    val Event: Int                = WebSocketOpCode.Event.value.toInt
+    val Request: Int              = WebSocketOpCode.Request.value.toInt
+    val RequestResponse: Int      = WebSocketOpCode.RequestResponse.value.toInt
+    val RequestBatch: Int         = WebSocketOpCode.RequestBatch.value.toInt
+    val RequestBatchResponse: Int = WebSocketOpCode.RequestBatchResponse.value.toInt
 
   /** A byte-limit rejection means the frame never reached the parser; keep it distinct from malformed input. */
   def malformed(error: ProtocolError): ObsError = error match

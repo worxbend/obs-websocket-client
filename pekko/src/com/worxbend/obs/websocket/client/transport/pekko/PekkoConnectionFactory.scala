@@ -1,5 +1,6 @@
 package com.worxbend.obs.websocket.client.transport.pekko
 
+import org.apache.pekko.Done
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.http.scaladsl.{ClientTransport, Http}
 import org.apache.pekko.http.scaladsl.model.{HttpRequest, HttpResponse}
@@ -10,6 +11,7 @@ import org.apache.pekko.stream.scaladsl.{Flow, Keep}
 import org.apache.pekko.util.ByteString
 import scala.concurrent.{ExecutionContext, Future, Promise}
 import scala.concurrent.duration.*
+import scala.util.Success
 import sttp.capabilities.pekko.PekkoStreams
 import sttp.client4.{BackendOptions, WebSocketStreamBackend}
 import sttp.client4.pekkohttp.{PekkoHttpBackend, PekkoHttpClient}
@@ -27,25 +29,29 @@ private[pekko] object PekkoConnectionFactory:
 
   def create(system: ActorSystem, connectionTimeout: FiniteDuration): Connection =
     val kill    = KillSwitches.shared("obs-websocket-connection")
-    val closed  = Promise[org.apache.pekko.Done]()
+    val closed  = Promise[Done]()
     val http    = new AbortableClient(system = system, kill = kill, closed = closed)
     val backend = PekkoHttpBackend.usingClient(
       actorSystem = system,
       options     = BackendOptions.Default.connectionTimeout(connectionTimeout),
       http        = http,
     )
-    def waitForClose(): Unit =
-      val _ = PekkoRunner.await(closed.future)
     Connection(
       backend     = backend,
       abort       = () => kill.abort(new java.io.IOException("WebSocket connection aborted")),
-      awaitClosed = () => waitForClose(),
+      awaitClosed = () => awaitTermination(closed.future),
     )
+
+  /** Close needs termination, not its outcome: a failed stream must not escape Close as an unmapped exception. The
+    * wait stays interruptible.
+    */
+  private[pekko] def awaitTermination(termination: Future[Done]): Unit =
+    val _ = PekkoRunner.await(termination.transform(_ => Success(Done))(using ExecutionContext.parasitic))
 
   final private class AbortableClient(
     system: ActorSystem,
     kill:   SharedKillSwitch,
-    closed: Promise[org.apache.pekko.Done],
+    closed: Promise[Done],
   ) extends PekkoHttpClient:
     private val delegate = PekkoHttpClient.default(system, None, None)
     private val http     = Http(system)

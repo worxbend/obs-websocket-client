@@ -13,6 +13,7 @@ import com.worxbend.obs.websocket.client.protocol.Field
 import com.worxbend.obs.websocket.client.transport.sttp.SttpObsClient
 import munit.FunSuite
 import ox.timeoutOption
+import scala.util.Using
 
 /** Opt-in discovery plus separately enabled disposable scene mutations; absence is an explicit skip. */
 class RealObsSuite extends FunSuite:
@@ -85,8 +86,17 @@ class RealObsSuite extends FunSuite:
       val original  = before.currentProgramSceneName.getOrElse(fail("Expected a current program scene"))
       val temporary = "obs-websocket-client-disposable-test"
       assertNotEquals(original, temporary)
-      assert(session.request(request = CreateScene(sceneName = temporary)).isRight)
-      try
+      val _ = session
+        .request(request = CreateScene(sceneName = temporary))
+        .fold(error => fail(s"Scene creation failed: $error"), identity)
+      // Using.resource always runs this cleanup; when the scene checks already failed, a cleanup failure is attached
+      // as suppressed instead of masking the primary failure.
+      given Using.Releasable[String] = scene =>
+        val restored = session.request(request = SetCurrentProgramScene(sceneName = Field.Value(value = original)))
+        val removed  = session.request(request = RemoveScene(sceneName = Field.Value(value = scene)))
+        assert(restored.isRight, s"Disposable scene restoration failed: $restored")
+        assert(removed.isRight, s"Disposable scene removal failed: $removed")
+      Using.resource(temporary): _ =>
         val observed = session.withEvents(eventTypes = Set("CurrentProgramSceneChanged")): events =>
           assert(session.request(request = SetCurrentProgramScene(sceneName = Field.Value(value = temporary))).isRight)
           val event = timeoutOption(config.requestTimeout)(events.next())
@@ -104,11 +114,6 @@ class RealObsSuite extends FunSuite:
               .fold(error => fail(s"Scene verification failed: $error"), identity)
           assertEquals(switched.currentProgramSceneName, Some(temporary))
         assertEquals(observed, Right(()))
-      finally
-        val restored = session.request(request = SetCurrentProgramScene(sceneName = Field.Value(value = original)))
-        val removed  = session.request(request = RemoveScene(sceneName = Field.Value(value = temporary)))
-        assert(restored.isRight, s"Disposable scene restoration failed: $restored")
-        assert(removed.isRight, s"Disposable scene removal failed: $removed")
       val remaining =
         session
           .request(request = GetSceneList())

@@ -12,8 +12,14 @@ final class Canvas private (
 ) extends ObjectModel
 
 object Canvas:
+  /** Codec over a JSON object; a non-object value or a failing field yields Left at the caller's path. Encoding
+    * returns `raw` unchanged.
+    */
   val codec: ValueCodec[Canvas] = ObjectModel.codec(read = decode)
 
+  /** Validates the known fields of `data` and keeps the whole object as `raw`. Left names the first missing or
+    * mistyped field.
+    */
   def decode(data: JsonObject): Either[ProtocolError, Canvas] =
     for
       canvasName   <- data.required(name = "canvasName", codec = ValueCodec.string)

@@ -153,13 +153,17 @@ class SessionLogicSuite extends FunSuite:
     // A failing frame tells the reader to stop consuming.
     assertEquals(h.logic.incoming(message = WireMessage(op = 0, data = empty)), false)
     assertEquals(h.logic.phase, ConnectionState.Failed)
-    assert(h.identified.receive().isLeft)
+    h.identified.receive() match
+      case Left(ObsError.MalformedPayload("rpcVersion", _)) => ()
+      case other => fail(s"Expected MalformedPayload at rpcVersion, got $other")
 
   test("a hello without the server version fails the handshake"):
     val h = new Harness
     assertEquals(h.logic.incoming(message = WireMessage(op = 0, data = obj("rpcVersion" -> number(value = 1)))), false)
     assertEquals(h.logic.phase, ConnectionState.Failed)
-    assert(h.identified.receive().isLeft)
+    h.identified.receive() match
+      case Left(ObsError.MalformedPayload("obsWebSocketVersion", _)) => ()
+      case other => fail(s"Expected MalformedPayload at obsWebSocketVersion, got $other")
 
   test("a hello with a non-object authentication block fails the handshake"):
     val h    = new Harness
@@ -170,7 +174,10 @@ class SessionLogicSuite extends FunSuite:
     )
     assertEquals(h.logic.incoming(message = WireMessage(op = 0, data = data)), false)
     assertEquals(h.logic.phase, ConnectionState.Failed)
-    assert(h.identified.receive().isLeft)
+    assertEquals(
+      h.identified.receive(),
+      Left(ObsError.MalformedPayload(path = "authentication", message = "Expected authentication object")),
+    )
 
   test("a hello with an empty authentication block fails the handshake"):
     val h    = new Harness
@@ -181,7 +188,9 @@ class SessionLogicSuite extends FunSuite:
     )
     assertEquals(h.logic.incoming(message = WireMessage(op = 0, data = data)), false)
     assertEquals(h.logic.phase, ConnectionState.Failed)
-    assert(h.identified.receive().isLeft)
+    h.identified.receive() match
+      case Left(ObsError.MalformedPayload("salt", _)) => ()
+      case other                                      => fail(s"Expected MalformedPayload at salt, got $other")
 
   test("a hello with authentication missing the challenge fails the handshake"):
     val h    = new Harness
@@ -192,7 +201,9 @@ class SessionLogicSuite extends FunSuite:
     )
     assertEquals(h.logic.incoming(message = WireMessage(op = 0, data = data)), false)
     assertEquals(h.logic.phase, ConnectionState.Failed)
-    assert(h.identified.receive().isLeft)
+    h.identified.receive() match
+      case Left(ObsError.MalformedPayload("challenge", _)) => ()
+      case other => fail(s"Expected MalformedPayload at challenge, got $other")
 
   test("messages after handshake failure and close are rejected"):
     val h = new Harness
