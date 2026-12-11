@@ -23,8 +23,10 @@ import sttp.ws.WebSocket
   * proxy and TLS knobs for the owned JDK client live in [[com.worxbend.obs.websocket.client.transport.JdkClientOptions]].
   *
   * sttp's async HTTP-client backend recovers a failed upgrade handshake into a delivered response, so an HTTP upgrade
-  * rejection always surfaces as "WebSocket upgrade rejected" through the response-body path; a thrown backend exception
-  * means the connection itself failed and maps to "WebSocket connection failed".
+  * rejection always surfaces as "WebSocket upgrade rejected" through the response-body path. A thrown
+  * `SttpClientException` means the connection itself failed and maps to "WebSocket connection failed". Any other
+  * exception thrown by the backend is a defect: it propagates raw when raised within `connectionTimeout` and is
+  * reported as `Timeout("connection")` when raised after it.
   *
   * Acquisition runs shielded until it finishes. A result it produces after `ObsConfig.connectionTimeout` (an upgrade
   * rejection or a connection failure, including the owned JDK client's own handshake timeout) is kept.
@@ -35,9 +37,8 @@ import sttp.ws.WebSocket
   */
 object Fs2ObsClient:
   /** Create and close a private JDK client, dispatcher, and fs2 backend together with the OBS connection. Errors follow
-    * the object contract above. If the calling thread is interrupted while the owned dispatcher starts or while the
-    * scope tears down, `InterruptedException` is rethrown with the interrupt flag set rather than mapped to an
-    * `ObsError`.
+    * the object contract above. Any `InterruptedException` escaping connect, including one from `use`, is rethrown
+    * with the interrupt flag set rather than mapped to an `ObsError`.
     */
   def connect[A](
     config:        ObsConfig,
@@ -75,7 +76,8 @@ object Fs2ObsClient:
     * a late upgrade future alive. `abortConnection` must promptly and idempotently force-close this connection,
     * without closing a shared backend, and unblock any pending read/write. It runs on write timeout/interruption and
     * after the bounded Close attempt, including late acquisition and callback failure. Repeated invocations must be
-    * harmless. Errors follow the object contract above.
+    * harmless. Errors follow the object contract above. `InterruptedException` propagates unchanged; the interrupt
+    * flag is not restored.
     */
   def withBackend[A](
     backend:         WebSocketStreamBackend[IO, Fs2Streams[IO]],

@@ -1,6 +1,6 @@
 package com.worxbend.obs.websocket.client.examples
 
-import com.worxbend.obs.websocket.client.{Next, ObsError}
+import com.worxbend.obs.websocket.client.{Next, ObsError, OverflowPolicy}
 import com.worxbend.obs.websocket.client.util.Defect
 import com.worxbend.obs.websocket.client.protocol.Event
 import com.worxbend.obs.websocket.client.protocol.events.{ExitStarted, StreamStateChanged}
@@ -75,10 +75,10 @@ private[examples] object StudioObservation:
 
     def goodbye: Option[String] = pending.get().goodbye
 
-  /** Mirrors core's documented `ObsSubscription` overflow contract: a subscription that overflows its buffer
-    * fails with exactly this error, which is the only failure the monitor recovers from.
+  /** Core's [[OverflowPolicy.SubscriptionOverflow]] constant: a subscription that overflows its buffer fails with
+    * exactly this error, which is the only failure the monitor recovers from.
     */
-  private[examples] val SubscriptionOverflow: ObsError = ObsError.Overflow(resource = "event subscription")
+  private[examples] val SubscriptionOverflow: ObsError = OverflowPolicy.SubscriptionOverflow
 
   /** The recovery budget is cumulative for this monitor invocation: repeated overflow cannot become an endless
     * resubscribe/request loop. No time-based application refresh or retry task is installed.

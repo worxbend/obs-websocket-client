@@ -116,4 +116,4 @@ class Fs2ReconnectingObsClientSuite extends FunSuite:
       clientOptions = clientOptions,
     ): (_, _) =>
       ReconnectDecision.Complete(value = ())
-    assertEquals(result.swap.toOption, invalidOptions.validate.swap.toOption)
+    assertEquals(result, Left(ObsError.InvalidConfiguration(message = "Write deadline must be positive")))

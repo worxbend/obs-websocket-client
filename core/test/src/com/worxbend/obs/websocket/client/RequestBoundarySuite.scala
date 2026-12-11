@@ -69,12 +69,9 @@ class RequestBoundarySuite extends FunSuite:
         entered.send(())
         release.receive())
       entered.receive()
-      val releaser = fork:
-        sleep(250.millis)
-        release.send(())
       val result = h.session.rawRequest(requestType = "Probe", options = RequestOptions(timeout = Some(20.millis)))
       assertEquals(result, Left(ObsError.Timeout(operation = "Probe")))
-      releaser.join()
+      release.send(())
       blocker.join()
       assertEquals(h.logic.ask(_.statistics), SessionStats())
       assertEquals(h.outgoing.tryReceive(), None)

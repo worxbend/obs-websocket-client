@@ -147,8 +147,8 @@ No recorded results exist for these yet.
   `event`, `response`, `meters`.
 - `EventDecodeBench.metersEventDecode`: typed `Event.decode` of the 64-input `InputVolumeMeters` payload, envelope
   already parsed. No `@Param` axes.
-- `AssemblerBench.singleFragment`: one single-fragment text message through a fresh `MessageAssembler`. `@Param size`:
-  `1024`, `4194304` characters.
+- `AssemblerBench.fragmented`: one text message split into N fragments through a fresh `MessageAssembler`; N = 1 hits
+  the lone-fragment shortcut. `@Param size`: `1024`, `4194304` characters; `@Param fragments`: `1`, `16`.
 - `DispatchBench.received`: one decoded event frame through `SessionLogic.received` (stats, diagnostics, typed decode,
   fan-out). `@Param subscribers`: `0`, `1`, `8`; `@Param diagnostics`: `0`, `1`.
 

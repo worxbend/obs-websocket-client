@@ -2,10 +2,11 @@ package com.worxbend.obs.websocket.client.transport.pekko
 
 import com.worxbend.obs.websocket.client.ObsError
 import java.io.IOException
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.{ConcurrentLinkedQueue, TimeUnit}
 import java.util.concurrent.atomic.AtomicBoolean
 import munit.FunSuite
 import org.apache.pekko.http.scaladsl.model.ws.PeerClosedConnectionException
+import org.apache.pekko.stream.StreamTcpException
 import scala.concurrent.{ExecutionContext, Future, Promise}
 import scala.concurrent.duration.*
 import sttp.monad.FutureMonad
@@ -110,6 +111,13 @@ class PekkoTransportSuite extends FunSuite:
   test("I/O exception diagnostics are redacted"):
     assertEquals(
       transport(peer = new Peer(frames = Nil, failure = Some(new IOException("secret")))).receive(),
+      Left(ObsError.Transport(message = "WebSocket I/O failed")),
+    )
+
+  test("a Pekko TCP stream failure maps to the retryable I/O error"):
+    val reset = new StreamTcpException("The connection closed with error: Connection reset by peer")
+    assertEquals(
+      transport(peer = new Peer(frames = Nil, failure = Some(reset))).receive(),
       Left(ObsError.Transport(message = "WebSocket I/O failed")),
     )
 
@@ -378,7 +386,7 @@ class PekkoTransportSuite extends FunSuite:
         released.acquireUninterruptibly()
         throw new java.util.concurrent.CancellationException("pool cancelled after abort")
       }(using ExecutionContext.global)
-    def awaitSend(): Unit = started.acquire()
+    def awaitSend(): Unit = assert(started.tryAcquire(2, TimeUnit.SECONDS), "send never reached the peer")
     def abort(): Unit     = released.release(10)
 
   test("a post-abort write failure maps to a transport error instead of a foreign defect"):
@@ -392,6 +400,7 @@ class PekkoTransportSuite extends FunSuite:
       writeTimeout = 10.seconds,
     )
     val sending = new Thread(() => result.put(transport.send(text = "{}")))
+    sending.setDaemon(true)
     sending.start()
     peer.awaitSend()
     transport.close()

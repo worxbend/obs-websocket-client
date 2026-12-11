@@ -37,9 +37,10 @@ object StudioMonitor:
 
   /** One operator-log line per event; `None` means the event needs no line. */
   def describe(event: Event): Option[String] = event match
-    case StreamStateChanged(active, state)       => Some(s"stream: $state (active=$active)")
-    case RecordStateChanged(active, state, path) =>
-      Some(s"record: $state (active=$active)" + path.fold("")(file => s" -> $file"))
+    case stream: StreamStateChanged => Some(s"stream: ${stream.outputState} (active=${stream.outputActive})")
+    case record: RecordStateChanged =>
+      Some(s"record: ${record.outputState} (active=${record.outputActive})" +
+        record.outputPath.fold("")(file => s" -> $file"))
     case _: ExitStarted => Some("obs is shutting down")
     case _              => None
 

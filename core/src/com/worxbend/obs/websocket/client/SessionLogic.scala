@@ -345,7 +345,7 @@ final private[client] class SessionLogic(
             subscriber.policy match
               case OverflowPolicy.Fail =>
                 subscriber.channel
-                  .errorOrClosed(SessionTerminated(ObsError.Overflow(resource = "event subscription")))
+                  .errorOrClosed(SessionTerminated(OverflowPolicy.SubscriptionOverflow))
                   .discard
                 state = state.copy(subscribers = state.subscribers - id)
               case OverflowPolicy.DropNewest =>

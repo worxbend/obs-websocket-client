@@ -3,13 +3,12 @@ package com.worxbend.obs.websocket.client.protocol
 /** Schema dotted paths describe nested JSON, not literal wire keys. Explicit child fields override parent keys. */
 private[protocol] object NestedFields:
   def encode(fields: Map[String, JsonValue]): JsonObject =
-    val parents = fields.filterNot(_._1.contains('.'))
+    val (dotted, parents) = fields.partition((key, _) => key.contains('.'))
     JsonObject(
-      fields = fields.toVector
-        .filter(_._1.contains('.'))
+      fields = dotted.toVector
         .sortBy(_._1)
         .foldLeft(parents):
-          case (current, (path, value)) => put(fields = current, path = path.split("\\.").toList, value = value)
+          case (current, (path, value)) => put(fields = current, path = path.split('.').toList, value = value)
     )
 
   private def put(fields: Map[String, JsonValue], path: List[String], value: JsonValue): Map[String, JsonValue] =

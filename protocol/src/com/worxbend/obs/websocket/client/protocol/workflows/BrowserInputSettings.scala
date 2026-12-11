@@ -5,6 +5,8 @@ import com.worxbend.obs.websocket.client.protocol.requests.SetInputSettings
 
 /** An immutable browser-source patch. Unknown existing settings survive mergeInto and OBS overlay mode. */
 final class BrowserInputSettings private (val toJson: JsonObject):
+  import BrowserInputSettings.{RestartWhenActiveKey, ShutdownKey}
+
   /** Sets `width` and `height`. Left at path `browser.size` unless both are positive. */
   def withSize(width: Int, height: Int): Either[ProtocolError, BrowserInputSettings] =
     if width <= 0 || height <= 0 then
@@ -33,18 +35,16 @@ final class BrowserInputSettings private (val toJson: JsonObject):
   def withCss(css: String): BrowserInputSettings = updated(fields = Map("css" -> JsonValue.Str(value = css)))
 
   /** Sets `shutdown` so OBS unloads the page while the source is hidden. */
-  def shutdownWhenHidden: BrowserInputSettings = updated(fields = Map("shutdown" -> JsonValue.Bool(value = true)))
+  def shutdownWhenHidden: BrowserInputSettings = flag(key = ShutdownKey, enabled = true)
 
   /** Clears `shutdown` so the page keeps running while the source is hidden. */
-  def keepRunningWhenHidden: BrowserInputSettings = updated(fields = Map("shutdown" -> JsonValue.Bool(value = false)))
+  def keepRunningWhenHidden: BrowserInputSettings = flag(key = ShutdownKey, enabled = false)
 
   /** Sets `restart_when_active` so OBS reloads the page when the scene becomes active. */
-  def restartWhenActive: BrowserInputSettings =
-    updated(fields = Map("restart_when_active" -> JsonValue.Bool(value = true)))
+  def restartWhenActive: BrowserInputSettings = flag(key = RestartWhenActiveKey, enabled = true)
 
   /** Clears `restart_when_active` so the page is kept when the scene becomes active. */
-  def keepPageWhenActive: BrowserInputSettings =
-    updated(fields = Map("restart_when_active" -> JsonValue.Bool(value = false)))
+  def keepPageWhenActive: BrowserInputSettings = flag(key = RestartWhenActiveKey, enabled = false)
 
   /** Overlays this patch on `existing`; patch fields win and every other existing field is kept. */
   def mergeInto(existing: JsonObject): JsonObject = JsonObject(fields = existing.fields ++ toJson.fields)
@@ -71,24 +71,31 @@ final class BrowserInputSettings private (val toJson: JsonObject):
   private def updated(fields: Map[String, JsonValue]): BrowserInputSettings =
     new BrowserInputSettings(toJson = JsonObject(fields = toJson.fields ++ fields))
 
+  private def flag(key: String, enabled: Boolean): BrowserInputSettings =
+    updated(fields = Map(key -> JsonValue.Bool(value = enabled)))
+
 object BrowserInputSettings:
+  private val UrlKey: String               = "url"
+  private val LocalFileKey: String         = "local_file"
+  private val IsLocalFileKey: String       = "is_local_file"
+  private val ShutdownKey: String          = "shutdown"
+  private val RestartWhenActiveKey: String = "restart_when_active"
+
   val empty: BrowserInputSettings = new BrowserInputSettings(toJson = JsonObject.empty)
 
   /** Starts a patch that loads `url`. Left at path `browser.url` when it is blank. */
-  def remote(url: String): Either[ProtocolError, BrowserInputSettings] =
-    location(key = "url", value = url, local = false)
+  def remote(url: String): Either[ProtocolError, BrowserInputSettings] = location(key = UrlKey, value = url)
 
   /** Starts a patch that loads the local file at `path`. Left at path `browser.local_file` when it is blank. */
-  def local(path: String): Either[ProtocolError, BrowserInputSettings] =
-    location(key = "local_file", value = path, local = true)
+  def local(path: String): Either[ProtocolError, BrowserInputSettings] = location(key = LocalFileKey, value = path)
 
-  private def location(key: String, value: String, local: Boolean): Either[ProtocolError, BrowserInputSettings] =
-    if value.trim.isEmpty then Left(ProtocolError(path = s"browser.$key", message = "Location must not be blank"))
-    else
-      Right(
+  /** Sets `is_local_file` from `key`, so the flag cannot disagree with the location key. */
+  private def location(key: String, value: String): Either[ProtocolError, BrowserInputSettings] =
+    Selector
+      .nonBlank(value = value, path = s"browser.$key", message = "Location must not be blank")
+      .map: location =>
         new BrowserInputSettings(toJson =
           JsonObject(fields =
-            Map(key -> JsonValue.Str(value = value), "is_local_file" -> JsonValue.Bool(value = local))
+            Map(key -> JsonValue.Str(value = location), IsLocalFileKey -> JsonValue.Bool(value = key == LocalFileKey))
           )
         )
-      )

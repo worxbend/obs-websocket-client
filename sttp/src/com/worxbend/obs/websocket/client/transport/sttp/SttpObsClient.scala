@@ -110,12 +110,12 @@ object SttpObsClient:
                         requestTimeout   = config.requestTimeout.min(sessionBudget),
                       ),
                     )(use = use)
-    .getOrElse(Left(ObsError.Timeout(operation = "operation")))
+    .getOrElse(Left(BudgetExhausted))
 
   private[sttp] def remaining(deadline: Deadline): Either[ObsError, FiniteDuration] =
     val value = deadline.timeLeft
     if value > Duration.Zero then Right(value)
-    else Left(ObsError.Timeout(operation = "operation"))
+    else Left(BudgetExhausted)
 
   /** The caller retains ownership of the injected backend, including on failure. The backend must enforce its own
     * finite connection/upgrade timeout. Acquisition is shielded because JDK sttp may otherwise leave a late upgrade
@@ -203,6 +203,9 @@ object SttpObsClient:
       case Right(Right(socket)) => Right(socket)
 
   private val MaxCauseDepth: Int = 16
+
+  /** Reported when the total connect-and-use budget runs out. */
+  private val BudgetExhausted: ObsError = ObsError.Timeout(operation = "operation")
 
   private def connectionError(error: SttpClientException): ObsError =
     if hasHandshakeCause(failure = error, depth = 0) then TransportErrors.UpgradeRejected

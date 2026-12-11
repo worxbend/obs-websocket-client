@@ -9,7 +9,7 @@ import scala.concurrent.duration.FiniteDuration
   * consumer falls behind and it fills.
   */
 enum OverflowPolicy:
-  /** Fail this subscription with `ObsError.Overflow("event subscription")` and remove it. The consumer observes
+  /** Fail this subscription with [[OverflowPolicy.SubscriptionOverflow]] and remove it. The consumer observes
     * `Next.Failed`; the session and other subscriptions keep running.
     */
   case Fail
@@ -23,6 +23,10 @@ enum OverflowPolicy:
     * observes the loss via `droppedEvents`.
     */
   case DropOldest
+
+object OverflowPolicy:
+  /** The error a subscription fails with under [[OverflowPolicy.Fail]]. */
+  val SubscriptionOverflow: ObsError = ObsError.Overflow(resource = "event subscription")
 
 /** One subscription read: an item, a concrete failure, or clean end-of-stream. */
 enum Next[+A]:

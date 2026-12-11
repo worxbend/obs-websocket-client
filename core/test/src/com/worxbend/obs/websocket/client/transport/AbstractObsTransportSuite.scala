@@ -108,12 +108,15 @@ class AbstractObsTransportSuite extends FunSuite:
       Left(ObsError.Transport(message = closedWebSocketMessage, closeCode = Some(4009))),
     )
 
-  test("binary frames fail explicitly"):
-    val transport = scripted(Right(TransportFrame.Binary))
+  test("binary frames fail explicitly and abort the connection"):
+    var aborts    = 0
+    val transport = new ScriptedTransport(onAbort = () => aborts += 1)
+    transport.frames += Right(TransportFrame.Binary)
     assertEquals(
       transport.receive(),
       Left(ObsError.UnsupportedMessage(message = "Binary messages are unsupported; use OBS JSON encoding")),
     )
+    assertEquals(aborts, 1)
 
   test("adapter receive failures pass through"):
     val transport = scripted(Left(ObsError.Transport(message = closedWebSocketMessage, closeCode = None)))

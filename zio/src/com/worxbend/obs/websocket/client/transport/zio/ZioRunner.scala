@@ -11,10 +11,10 @@ import scala.util.control.ControlThrowable
   * callback, so a blocked wait is fully interruptible: interruption requests cancellation of the underlying ZIO fiber
   * asynchronously and rethrows the `InterruptedException` immediately, with no status loss and without awaiting the
   * fiber's exit. An effect that ignores interruption keeps running until the transport's `abortConnection` unblocks
-  * it. Ox `fork`/`timeoutOption` supervision therefore composes with
-  * every transport operation exactly as it does for the sync backends. `scala.concurrent.Promise` boxes every `Error`,
-  * `InterruptedException` and `ControlThrowable` into `ExecutionException`, so exactly those causes are unboxed; an
-  * effect's own `ExecutionException` with any other cause keeps its identity.
+  * it. Ox `fork`/`timeoutOption` supervision therefore composes with every transport operation exactly as it does for
+  * the sync backends. `scala.concurrent.Promise` boxes every `Error`, `InterruptedException` and `ControlThrowable`
+  * into `ExecutionException`, so exactly those causes are unboxed; an effect's own `ExecutionException` with any other
+  * cause keeps its identity.
   */
 private[zio] object ZioRunner:
   private val runtime: Runtime[Any] = Runtime.default

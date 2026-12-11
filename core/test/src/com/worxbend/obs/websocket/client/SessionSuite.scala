@@ -2,6 +2,7 @@ package com.worxbend.obs.websocket.client
 
 import com.worxbend.obs.websocket.client.protocol.*
 import com.worxbend.obs.websocket.client.protocol.requests.GetSceneList
+import com.worxbend.obs.websocket.client.transport.TransportErrors
 import munit.FunSuite
 import ox.*
 import ox.channels.{Actor, Channel, ChannelClosed}
@@ -347,22 +348,26 @@ class SessionSuite extends FunSuite:
     intercept[IllegalStateException]:
       connected()(_ => ())((_, _) => throw new IllegalStateException("callback defect")).discard
 
+  private val invalidAddress: ObsError =
+    ObsError.InvalidConfiguration(message = "Expected ws/wss URI with host, without credentials, query or fragment")
+
   test("http URIs are rejected for the WebSocket client"):
-    assert(config.copy(uri = httpEndpoint).validate.isLeft)
+    assertEquals(config.copy(uri = httpEndpoint).validate, Left(invalidAddress))
 
   test("URIs with embedded credentials are rejected"):
-    assert(config.copy(uri = "ws://a:b@localhost").validate.isLeft)
+    assertEquals(config.copy(uri = "ws://a:b@localhost").validate, Left(invalidAddress))
 
   test("URIs with a query string are rejected so secrets cannot leak into requests or logs"):
     assertEquals(
       config.copy(uri = "ws://localhost/?token=secret").validate,
-      Left(
-        ObsError.InvalidConfiguration(message = "Expected ws/wss URI with host, without credentials, query or fragment")
-      ),
+      Left(invalidAddress),
     )
 
+  test("URIs with a fragment are rejected"):
+    assertEquals(config.copy(uri = "ws://localhost/#token").validate, Left(invalidAddress))
+
   test("unparseable URIs are rejected"):
-    assert(config.copy(uri = "not a uri").validate.isLeft)
+    assertEquals(config.copy(uri = "not a uri").validate, Left(TransportErrors.InvalidUri))
 
   test("plaintext credential exposure requires a password, the ws scheme and a remote host"):
     val password = Some("synthetic-test-password")
@@ -379,11 +384,28 @@ class SessionSuite extends FunSuite:
     loopback.foreach(host => assert(ObsConfig.isLoopbackHost(host = host), s"$host must be loopback"))
     remote.foreach(host => assert(!ObsConfig.isLoopbackHost(host = host), s"$host must be remote"))
 
-  test("zero in-flight capacity is rejected"):
-    assert(config.copy(maxInFlight = 0).validate.isLeft)
+  test("every deadline must be positive"):
+    val deadlines = Vector(
+      config.copy(connectionTimeout = Duration.Zero),
+      config.copy(handshakeTimeout  = Duration.Zero),
+      config.copy(requestTimeout    = Duration.Zero),
+      config.copy(shutdownTimeout   = Duration.Zero),
+    )
+    for invalid <- deadlines do
+      assertEquals(invalid.validate, Left(ObsError.InvalidConfiguration(message = "All deadlines must be positive")))
 
-  test("zero request timeout is rejected"):
-    assert(config.copy(requestTimeout = Duration.Zero).validate.isLeft)
+  test("every buffer and message limit must be positive"):
+    val limits = Vector(
+      config.copy(maxInFlight          = 0),
+      config.copy(outgoingCapacity     = 0),
+      config.copy(subscriptionCapacity = 0),
+      config.copy(maxMessageBytes      = 0),
+    )
+    for invalid <- limits do
+      assertEquals(
+        invalid.validate,
+        Left(ObsError.InvalidConfiguration(message = "All buffer and message limits must be positive")),
+      )
 
   test("the default test configuration is valid"):
     assert(config.validate.isRight)
@@ -456,15 +478,15 @@ class SessionSuite extends FunSuite:
 
   test("halted batches mark unexecuted entries and reject impossible result sequences"):
     val cases = Vector(
-      Vector(batchItem(name = "First", code = 600))                                            -> true,
-      Vector.empty                                                                             -> false,
-      Vector(batchItem(name = "First"))                                                        -> false,
-      Vector(batchItem(name = "First", code = 600), batchItem(name = "Second"))                -> false,
-      Vector(batchItem(name = "Wrong"))                                                        -> false,
-      Vector(JsonValue.Str(value = "bad"))                                                     -> false,
-      Vector(batchItem(name = "First"), batchItem(name = "Second"), batchItem(name = "Third")) -> false,
+      Vector(batchItem(name = "First", code = 600))                                            -> None,
+      Vector.empty                                                                             -> Some("results"),
+      Vector(batchItem(name = "First"))                                                        -> Some("results"),
+      Vector(batchItem(name = "First", code = 600), batchItem(name = "Second"))                -> Some("results"),
+      Vector(batchItem(name = "Wrong"))                                                        -> Some("requestType"),
+      Vector(JsonValue.Str(value = "bad"))                                                     -> Some("results[0]"),
+      Vector(batchItem(name = "First"), batchItem(name = "Second"), batchItem(name = "Third")) -> Some("results"),
     )
-    for (results, valid) <- cases do
+    for (results, malformedPath) <- cases do
       val result = connected() { peer =>
         val request = peer.sent.receive()
         peer.emit(
@@ -482,8 +504,17 @@ class SessionSuite extends FunSuite:
           execution     = BatchExecution.SerialFrame,
           failurePolicy = BatchFailurePolicy.Halt,
         )
-        assertEquals(result.isRight, valid)
-        if valid then assert(result.exists(_._2 == TypedBatchResult.NotExecuted))
+        malformedPath match
+          case None       => assert(result.exists(_._2 == TypedBatchResult.NotExecuted))
+          case Some(path) =>
+            assertEquals(
+              result.left.map:
+                case ObsError.MalformedPayload(actual, _) => actual
+                case other                                =>
+                  other
+              ,
+              Left(path),
+            )
       }
       assertEquals(result, Right(()))
 
@@ -710,8 +741,11 @@ class SessionSuite extends FunSuite:
             )
           ),
         )
-        assert(allowed.request(request = invalid).left.exists(_.isInstanceOf[ObsError.InvalidRequest]))
-        assert(allowed.batch(requests = Vector(invalid)).left.exists(_.isInstanceOf[ObsError.InvalidRequest]))
+        val rejectsSceneName: Either[ObsError, ?] => Boolean = _.left.exists:
+          case ObsError.InvalidRequest("sceneName", _) => true
+          case _                                       => false
+        assert(rejectsSceneName(allowed.request(request = invalid)))
+        assert(rejectsSceneName(allowed.batch(requests = Vector(invalid))))
     }
     assertEquals(result, Right(()))
 
@@ -778,7 +812,11 @@ class SessionSuite extends FunSuite:
     assertEquals(result, Right(()))
 
   test("explicit WebSocket ports must be within the TCP range"):
-    for port <- Vector(0, 65536) do assert(config.copy(uri = s"ws://localhost:$port").validate.isLeft)
+    for port <- Vector(0, 65536) do
+      assertEquals(
+        config.copy(uri = s"ws://localhost:$port").validate,
+        Left(ObsError.InvalidConfiguration(message = "Explicit WebSocket port must be between 1 and 65535")),
+      )
     for uri <- Vector("ws://localhost", "ws://localhost:1", "ws://localhost:65535") do
       assert(config.copy(uri = uri).validate.isRight)
 
@@ -824,7 +862,10 @@ class SessionSuite extends FunSuite:
       val request = peer.sent.receive()
       assertEquals(request.data.string(name = "requestType"), Right("Echo"))
     } { (session, _) =>
-      assert(session.rawRequest(requestType = "Echo", options = RequestOptions(timeout = Some(Duration.Zero))).isLeft)
+      assertEquals(
+        session.rawRequest(requestType = "Echo", options = RequestOptions(timeout = Some(Duration.Zero))),
+        Left(ObsError.InvalidConfiguration(message = "Request timeout must be positive")),
+      )
       assertEquals(
         session.rawRequest(requestType = "Echo", options = RequestOptions(timeout = Some(10.millis))),
         Left(ObsError.Timeout(operation = "Echo")),
@@ -867,15 +908,26 @@ class SessionSuite extends FunSuite:
     }
 
   test("readiness rejects extension requests, mutation requests and invalid policies locally"):
-    connected()(_ => ()) { (session, _) =>
-      assert(session.requestWhenReady(request = RawRequest(requestType = "GetVersion")).isLeft)
-      assert(
-        session.requestWhenReady(request = com.worxbend.obs.websocket.client.protocol.requests.StartRecord()).isLeft
+    connected()(_ => ()) { (session, peer) =>
+      assertEquals(
+        session.requestWhenReady(request = RawRequest(requestType = "GetVersion")),
+        Left(ReadinessPolicy.unsupportedRequest),
       )
-      assert(session.requestWhenReady(request = versionRead, policy = ReadinessPolicy(maxAttempts = 0)).isLeft)
-      assert(
-        session.requestWhenReady(request = versionRead, options = RequestOptions(timeout = Some(Duration.Zero))).isLeft
+      // StartRecord is outside this peer's advertised capabilities, so the capability check rejects it first.
+      assertEquals(
+        session.requestWhenReady(request = com.worxbend.obs.websocket.client.protocol.requests.StartRecord()),
+        Left(ObsError.UnsupportedRequest(requestType = "StartRecord")),
       )
+      assertEquals(
+        session.requestWhenReady(request = versionRead, policy = ReadinessPolicy(maxAttempts = 0)),
+        Left(ObsError.InvalidConfiguration(message = "Readiness attempts must be positive and delay nonnegative")),
+      )
+      assertEquals(
+        session.requestWhenReady(request = versionRead, options = RequestOptions(timeout = Some(Duration.Zero))),
+        Left(ObsError.InvalidConfiguration(message = "Request timeout must be positive")),
+      )
+      assertEquals(ReadinessPolicy(maxAttempts = 1, delay = Duration.Zero).validate, Right(()))
+      assertEquals(peer.sent.tryReceive(), None)
     }
 
   test("readiness attempts stop at their configured limit"):
@@ -1082,7 +1134,8 @@ class SessionSuite extends FunSuite:
       session.withDiagnostics(capacity = 1): diagnostics =>
         assertEquals(session.rawRequest(requestType = "Echo"), Right(empty))
         // Request completion is the last record and follows the reply; once counted, overflow already happened.
-        while session.statistics.rightValue.completedRequests < 2L do Thread.onSpinWait()
+        ox.timeout(2.seconds):
+          while session.statistics.rightValue.completedRequests < 2L do Thread.onSpinWait()
         diagnostics
     }.rightValue.rightValue
     assert(escaped.droppedDiagnostics > 0L)

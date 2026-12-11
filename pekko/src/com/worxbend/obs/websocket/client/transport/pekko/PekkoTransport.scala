@@ -4,6 +4,7 @@ import com.worxbend.obs.websocket.client.transport.{AbstractObsTransport, Transp
 import com.worxbend.obs.websocket.client.ObsError
 import java.io.IOException
 import org.apache.pekko.http.scaladsl.model.ws.PeerClosedConnectionException
+import org.apache.pekko.stream.StreamTcpException
 import scala.concurrent.Future
 import scala.concurrent.duration.*
 import sttp.ws.{WebSocket, WebSocketClosed, WebSocketFrame}
@@ -70,4 +71,5 @@ final private[pekko] class PekkoTransport(
         Left(TransportErrors.closed(closeCode = closed.frame.map(_.statusCode)))
       case closed: PeerClosedConnectionException =>
         Left(TransportErrors.closed(closeCode = Some(closed.closeCode)))
-      case _: IOException => Left(TransportErrors.IoFailed)
+      // Pekko reports a TCP failure such as a peer reset as an unchecked StreamTcpException, not an IOException.
+      case _: (IOException | StreamTcpException) => Left(TransportErrors.IoFailed)

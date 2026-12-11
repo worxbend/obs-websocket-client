@@ -17,11 +17,11 @@ object InputRef:
   /** Selects by name; returns a `ProtocolError` at `inputName` when `value` is blank. */
   def byName(value: String): Either[ProtocolError, InputRef] =
     Selector
-      .nonBlank(value = value, path = "inputName", message = "Name must not be blank")
+      .name(value = value, path = "inputName")
       .map(name => new InputRef(name = Field.Value(value = name), uuid = Field.Missing))
 
   /** Selects by UUID; returns a `ProtocolError` at `inputUuid` when `value` is blank. */
   def byUuid(value: String): Either[ProtocolError, InputRef] =
     Selector
-      .nonBlank(value = value, path = "inputUuid", message = "UUID must not be blank")
+      .uuid(value = value, path = "inputUuid")
       .map(uuid => new InputRef(name = Field.Missing, uuid = Field.Value(value = uuid)))

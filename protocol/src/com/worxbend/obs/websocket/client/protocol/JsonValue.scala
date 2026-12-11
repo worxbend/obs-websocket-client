@@ -130,15 +130,10 @@ object JsonValue:
   // Package-visible for tests: a non-jsoniter throwable may carry a null message and must still
   // collapse to "Malformed JSON" instead of NPEing.
   private[protocol] def decodeFailure(error: Throwable): ProtocolError =
-    val message = Option(error.getMessage)
-    if message.exists(_.startsWith(s"$tooLongStringReason, offset:")) then ProtocolError.SizeLimit
-    else
-      ProtocolError(
-        path    = "$",
-        message = structuralReasons
-          .find(reason => message.exists(_.startsWith(s"$reason, offset:")))
-          .getOrElse("Malformed JSON"),
-      )
+    val message                           = Option(error.getMessage)
+    def reported(reason: String): Boolean = message.exists(_.startsWith(s"$reason, offset:"))
+    if reported(reason      = tooLongStringReason) then ProtocolError.SizeLimit
+    else ProtocolError(path = "$", message = structuralReasons.find(reported).getOrElse("Malformed JSON"))
 
   /** Renders `value` as compact JSON. Throws `com.github.plokhotnyuk.jsoniter_scala.core.JsonWriterException` when a
     * string value or key contains an unpaired UTF-16 surrogate; callers should treat this as an invalid request, not a

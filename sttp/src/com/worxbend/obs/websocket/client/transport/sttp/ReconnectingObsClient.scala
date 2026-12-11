@@ -15,8 +15,8 @@ import com.worxbend.obs.websocket.client.{ObsConfig, ObsError, ObsSession}
 /** Opt-in reconnect over the sttp backend. Each successful attempt invokes a fresh, explicitly identified callback.
   * Requests from old generations are never retained or resubmitted. Applications must recreate their local event
   * subscriptions inside every generation callback. The retry budget and backoff restart only when a generation's
-  * callback lasts at least `policy.resetAfter`; see [[com.worxbend.obs.websocket.client.reconnect.Reconnect]]. The
-  * backend-agnostic loop lives in [[com.worxbend.obs.websocket.client.reconnect.Reconnect]].
+  * callback lasts at least `policy.resetAfter`; the backend-agnostic loop lives in
+  * [[com.worxbend.obs.websocket.client.reconnect.Reconnect]].
   */
 object ReconnectingObsClient:
   /** Owned-client settings (`clientOptions`, proxy/TLS) reused for every new connection generation. */

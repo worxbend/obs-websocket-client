@@ -230,6 +230,29 @@ class ReconnectSuite extends FunSuite:
     )
     assert(ReconnectPolicy.isRetryable(error = ObsError.Timeout(operation = "read")))
 
+  test("every ObsError case has a pinned retry classification"):
+    // Add a row here for every new ObsError case; ObsError's Scaladoc documents the same classification.
+    val classification = Vector(
+      ObsError.InvalidConfiguration(message = "x")                                             -> false,
+      ObsError.Transport(message = "x", closeCode = None)                                      -> true,
+      ObsError.Authentication(message = "x")                                                   -> false,
+      ObsError.IncompatibleProtocol(version = 0)                                               -> false,
+      ObsError.MalformedPayload(path = "x", message = "x")                                     -> false,
+      ObsError.UnexpectedMessage(state = ConnectionState.Ready, opcode = 0)                    -> false,
+      ObsError.InvalidRequest(path = "x", message = "x")                                       -> false,
+      ObsError.MessageTooLarge(message = "x")                                                  -> false,
+      ObsError.UnsupportedMessage(message = "x")                                               -> false,
+      ObsError.InternalError(message = "x")                                                    -> false,
+      ObsError.RequestRejected(requestType = "x", requestId = "x", code = 207, comment = None) -> false,
+      ObsError.Timeout(operation = "x")                                                        -> true,
+      ObsError.Overflow(resource = "x")                                                        -> false,
+      ObsError.UnsupportedRequest(requestType = "x")                                           -> false,
+      ObsError.AmbiguousBatchOutcome(cause = ObsError.Timeout(operation = "x"))                -> false,
+      ObsError.Closed                                                                          -> false,
+    )
+    for (error, retryable) <- classification do
+      assertEquals(ReconnectPolicy.isRetryable(error = error), retryable, clue(error))
+
   test("retry budget includes every connection attempt and terminates"):
     val connector = new Connector(failures = List.fill(8)(transient))
     val result    = Reconnect.run(

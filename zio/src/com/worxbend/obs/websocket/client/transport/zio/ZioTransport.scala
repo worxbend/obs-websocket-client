@@ -8,8 +8,8 @@ import scala.concurrent.duration.*
 import sttp.ws.{WebSocket, WebSocketClosed, WebSocketFrame}
 
 /** ZIO adapter over the shared transport loop; keeps only the effect runner invocation, frame mapping, and error
-  * boundary. Each backend effect is driven through [[ZioRunner]], so every blocking wait is interruptible and cancels
-  * the underlying ZIO fiber.
+  * boundary. Each backend effect is driven through [[ZioRunner]], so every blocking wait is interruptible; interruption
+  * requests cancellation of the underlying ZIO fiber, and `abortConnection` unblocks an effect that ignores it.
   *
   * The ZIO backend delivers decoded strings over the same JDK WebSocket as the sync backend, so original UTF-8 bytes
   * are unavailable here. Strict rejection of malformed wire UTF-8 therefore depends on the backend's decoding, exactly

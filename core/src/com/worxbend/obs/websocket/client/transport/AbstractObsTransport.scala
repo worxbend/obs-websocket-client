@@ -28,10 +28,11 @@ import scala.util.control.NonFatal
   * backends whose framework answers at the protocol layer (the JDK client) therefore emit a second, RFC-legal
   * unsolicited Pong.
   *
-  * An inbound message that crosses the byte limit aborts the connection before the error is returned: a peer that has
-  * already violated the limit must not keep this connection alive while the failure propagates. The limit is enforced
-  * on the frames the backend delivers, which for aggregating backends (OkHttp, Pekko) happens after the backend has
-  * materialized the payload; the abort bounds the exposure to that one delivery instead of a continued stream.
+  * An inbound message that crosses the byte limit, or any binary frame, aborts the connection before the error is
+  * returned: a peer that has already violated the limit or the JSON-only contract must not keep this connection alive
+  * while the failure propagates. The limit is enforced on the frames the backend delivers, which for aggregating
+  * backends (OkHttp, Pekko) happens after the backend has materialized the payload; the abort bounds the exposure to
+  * that one delivery instead of a continued stream.
   *
   * One reader aggregates bounded JSON text with arithmetic UTF-8 byte accounting; the session serializes application
   * writes.
@@ -138,6 +139,8 @@ abstract private[client] class AbstractObsTransport(
       case Right(TransportFrame.Close(statusCode)) =>
         Left(TransportErrors.closed(closeCode = Some(statusCode)))
       case Right(TransportFrame.Binary) =>
+        // Like an oversized text frame, a binary frame breaks the JSON-only contract; destroy the connection.
+        abort()
         Left(ObsError.UnsupportedMessage(message = "Binary messages are unsupported; use OBS JSON encoding"))
 
 private[client] object AbstractObsTransport:

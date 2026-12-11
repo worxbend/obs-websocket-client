@@ -26,12 +26,14 @@ final class SceneRef private (val name: Field[String], val uuid: Field[String]):
     SetSceneItemEnabled(sceneName = name, sceneUuid = uuid, sceneItemId = item.value, sceneItemEnabled = false)
 
 object SceneRef:
+  /** Selects by name; returns a `ProtocolError` at `sceneName` when `value` is blank. */
   def byName(value: String): Either[ProtocolError, SceneRef] =
     Selector
-      .nonBlank(value = value, path = "sceneName", message = "Name must not be blank")
+      .name(value = value, path = "sceneName")
       .map(name => new SceneRef(name = Field.Value(value = name), uuid = Field.Missing))
 
+  /** Selects by UUID; returns a `ProtocolError` at `sceneUuid` when `value` is blank. */
   def byUuid(value: String): Either[ProtocolError, SceneRef] =
     Selector
-      .nonBlank(value = value, path = "sceneUuid", message = "UUID must not be blank")
+      .uuid(value = value, path = "sceneUuid")
       .map(uuid => new SceneRef(name = Field.Missing, uuid = Field.Value(value = uuid)))

@@ -203,6 +203,16 @@ class Fs2ObsClientSuite extends FunSuite:
       Left(ObsError.Timeout(operation = "connection")),
     )
 
+  test("a non-client backend exception raised before the deadline propagates raw"):
+    val defect  = new IllegalStateException("not a client failure")
+    val backend = HttpClientFs2Backend
+      .stub[IO]
+      .whenAnyRequest
+      .thenRespondF((_: GenericRequest[?, ?]) => IO.raiseError(defect))
+    val thrown = intercept[IllegalStateException]:
+      connect(backend = backend, connectionTimeout = 5.seconds)
+    assert(thrown eq defect)
+
   private def assertDispatcherOpen(dispatcher: Dispatcher[IO]): Unit =
     dispatcher.unsafeRunAndForget(IO.unit)
 

@@ -8,6 +8,9 @@ import org.apache.pekko.actor.ActorSystem
 import ox.{sleep, timeout}
 import scala.concurrent.Promise
 import scala.concurrent.duration.*
+import sttp.client4.basicRequest
+import sttp.client4.ws.async.asWebSocketAlwaysUnsafe
+import sttp.model.Uri
 
 /** Real RFC6455/TCP peer assertions made before the session callback exits: teardown must not hide broken abort. */
 class PekkoLifetimeSuite extends FunSuite:
@@ -187,6 +190,29 @@ class PekkoLifetimeSuite extends FunSuite:
       assertEquals(result.code, sttp.model.StatusCode.Ok)
       assertEquals(result.body, Right("delegated"))
       assert(!system.whenTerminated.isCompleted)
+    finally
+      connection.abort()
+      PekkoObsClient.shutdownSystem(system)
+
+  test("a native TCP reset mid-session surfaces as the retryable I/O error"):
+    val system     = ActorSystem("pekko-native-reset")
+    val connection = PekkoConnectionFactory.create(system, 1.second)
+    try
+      val result = LocalWebSocketPeer.run(server = socket =>
+        LocalWebSocketPeer.upgrade(socket)
+        socket.setSoLinger(true, 0) // Linger 0 turns close() into an RST instead of a FIN.
+        socket.close()): uri =>
+        val socket = PekkoRunner.await(
+          basicRequest.get(Uri.unsafeParse(uri)).response(asWebSocketAlwaysUnsafe).send(connection.backend)
+        )
+        val transport = new PekkoTransport(
+          socket          = socket.body,
+          maxMessageBytes = 1024,
+          shutdownTimeout = 200.millis,
+          abortConnection = () => connection.abort(),
+        )
+        timeout(2.seconds)(transport.receive())
+      assertEquals(result, Left(ObsError.Transport(message = "WebSocket I/O failed")))
     finally
       connection.abort()
       PekkoObsClient.shutdownSystem(system)

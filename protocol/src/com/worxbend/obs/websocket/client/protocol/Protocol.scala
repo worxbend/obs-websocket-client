@@ -8,6 +8,9 @@ object Protocol:
     */
   val defaultMaxBytes: Int = 16 * 1024 * 1024
 
+  private val OpKey: String   = "op"
+  private val DataKey: String = "d"
+
   /** Parses one obs-websocket frame into its `op` code and `d` payload.
     *
     * Returns `ProtocolError.SizeLimit` when `text` exceeds `maxBytes` UTF-8 bytes or `maxBytes < 1`. Other failures
@@ -18,8 +21,8 @@ object Protocol:
     for
       json     <- JsonValue.parse(text = text, maxBytes = maxBytes)
       envelope <- ValueCodec.obj.decode(value = json, path = "$")
-      op       <- envelope.int(name = "op")
-      data     <- envelope.obj(name = "d")
+      op       <- envelope.int(name = OpKey)
+      data     <- envelope.obj(name = DataKey)
     yield WireMessage(op = op, data = data)
 
   /** Renders `message` as an obs-websocket JSON frame.
@@ -30,8 +33,8 @@ object Protocol:
   def encode(message: WireMessage): String = JsonValue.render(
     value = JsonObject(
       fields = Map(
-        "op" -> JsonValue.Num(value = BigDecimal(message.op)),
-        "d"  -> message.data,
+        OpKey   -> JsonValue.Num(value = BigDecimal(message.op)),
+        DataKey -> message.data,
       )
     )
   )

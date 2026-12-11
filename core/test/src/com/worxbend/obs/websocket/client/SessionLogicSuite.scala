@@ -258,41 +258,40 @@ class SessionLogicSuite extends FunSuite:
     assertEquals(SessionWire.responseData(data = okResponse, expectedType = "Echo", id = "a"), Right(empty))
 
   test("a response with a mismatched request type is rejected"):
-    assert(SessionWire.responseData(data = okResponse, expectedType = "Other", id = "a").isLeft)
-
-  test("a response envelope without a request type is malformed"):
-    assert(SessionWire.responseData(data = empty, expectedType = "Echo", id = "a").isLeft)
-
-  test("a response without requestStatus is malformed"):
-    assert(
-      SessionWire
-        .responseData(data = obj("requestType" -> JsonValue.Str(value = "Echo")), expectedType = "Echo", id = "a")
-        .isLeft
+    assertEquals(
+      SessionWire.responseData(data = okResponse, expectedType = "Other", id = "a"),
+      Left(ObsError.MalformedPayload(path = "requestType", message = "Response type does not match request")),
     )
-
-  test("a response with an empty requestStatus is malformed"):
-    val invalid = obj("requestType" -> JsonValue.Str(value = "Echo"), "requestStatus" -> empty)
-    assert(SessionWire.responseData(data = invalid, expectedType = "Echo", id = "a").isLeft)
 
   test("an explicit null responseData is malformed"):
     val invalid = okResponse.copy(fields = okResponse.fields.updated("responseData", JsonValue.Null))
-    assert(SessionWire.responseData(data = invalid, expectedType = "Echo", id = "a").isLeft)
-
-  test("a requestStatus without a status code is malformed"):
-    val invalid =
-      okResponse.copy(fields =
-        okResponse.fields.updated("requestStatus", obj("result" -> JsonValue.Bool(value = true)))
-      )
-    assert(SessionWire.responseData(data = invalid, expectedType = "Echo", id = "a").isLeft)
-
-  test("a requestStatus with a non-string comment is malformed"):
-    val invalid = okResponse.copy(fields =
-      okResponse.fields.updated(
-        "requestStatus",
-        obj("result" -> JsonValue.Bool(value = true), "code" -> number(value = 100), "comment" -> number(value = 1)),
-      )
+    assertEquals(
+      SessionWire.responseData(data = invalid, expectedType = "Echo", id = "a"),
+      Left(ObsError.MalformedPayload(path = "responseData", message = "Expected object")),
     )
-    assert(SessionWire.responseData(data = invalid, expectedType = "Echo", id = "a").isLeft)
+
+  test("malformed response envelopes report the offending field path"):
+    def withStatus(status: JsonObject): JsonObject = okResponse.copy(fields =
+      okResponse.fields.updated("requestStatus", status)
+    )
+    // Messages for these paths come from JsonObject accessors, so only the path is pinned.
+    val cases = Vector(
+      empty                                                              -> "requestType",
+      obj("requestType" -> JsonValue.Str(value = "Echo"))                -> "requestStatus",
+      withStatus(status = empty)                                         -> "requestStatus.result",
+      withStatus(status = obj("result" -> JsonValue.Bool(value = true))) -> "requestStatus.code",
+      withStatus(status =
+        obj("result" -> JsonValue.Bool(value = true), "code" -> number(value = 100), "comment" -> number(value = 1))
+      ) -> "requestStatus.comment",
+    )
+    for (envelope, expectedPath) <- cases do
+      assertEquals(
+        SessionWire.responseData(data = envelope, expectedType = "Echo", id = "a").left.map:
+          case ObsError.MalformedPayload(path, _) => path
+          case other                              => other
+        ,
+        Left(expectedPath),
+      )
 
   test("a rejected response preserves its status code and comment"):
     val rejected = okResponse.copy(fields =
@@ -437,7 +436,10 @@ class SessionLogicSuite extends FunSuite:
     h.ready()
     assertEquals(h.logic.reidentify(mask = EventSubscriptions.none), Right(()))
     assertEquals(h.logic.reidentify(mask = EventSubscriptions.normal), Right(()))
-    assert(h.logic.reidentify(mask = EventSubscriptions.none).isLeft)
+    assertEquals(
+      h.logic.reidentify(mask = EventSubscriptions.none),
+      Left(ObsError.Overflow(resource = "outgoing queue")),
+    )
     val ack = WireMessage(op = 2, data = obj("negotiatedRpcVersion" -> number(value = 1)))
     assert(h.logic.incoming(message = ack))
     assert(h.logic.incoming(message = ack))
@@ -461,6 +463,7 @@ class SessionLogicSuite extends FunSuite:
       h.ready()
       assertEquals(h.logic.reidentify(mask = EventSubscriptions.none), Right(()))
       assert(!h.logic.incoming(message = WireMessage(op = 2, data = data)))
+      assertEquals(h.logic.phase, ConnectionState.Failed)
 
   test("diagnostic registration preserves ownership and closed sessions reject observers"):
     val h      = new Harness
@@ -469,7 +472,10 @@ class SessionLogicSuite extends FunSuite:
     assertEquals(h.logic.subscribeDiagnostics(id = "observer", channel = events), Left(ObsError.Closed))
     h.ready()
     assertEquals(h.logic.subscribeDiagnostics(id = "observer", channel = events), Right(()))
-    assert(h.logic.subscribeDiagnostics(id = "observer", channel = other).isLeft)
+    assertEquals(
+      h.logic.subscribeDiagnostics(id = "observer", channel = other),
+      Left(ObsError.InternalError(message = "Duplicate diagnostic subscription ID")),
+    )
     h.logic.unsubscribeDiagnostics(id = "observer", owner                = other)
     h.logic.traffic(direction         = TrafficDirection.Sent, bytes     = 7)
     h.logic.traffic(direction         = TrafficDirection.Received, bytes = 9)

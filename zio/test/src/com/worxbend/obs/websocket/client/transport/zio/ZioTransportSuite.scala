@@ -201,8 +201,8 @@ class ZioTransportSuite extends FunSuite:
       socket          = peer,
       maxMessageBytes = 1024,
       shutdownTimeout = 40.millis,
-      () => peer.abort(),
-      writeTimeout = 40.millis,
+      abortConnection = () => peer.abort(),
+      writeTimeout    = 40.millis,
     )
 
   test("write deadline aborts an uninterruptible foreign send before joining its worker"):
@@ -259,7 +259,7 @@ class ZioTransportSuite extends FunSuite:
       socket          = peer,
       maxMessageBytes = 1024,
       shutdownTimeout = shutdownTimeout,
-      () => peer.abort(),
+      abortConnection = () => peer.abort(),
       writeTimeout    = 1.second,
       readIdleTimeout = Some(deadline),
     )
@@ -328,8 +328,8 @@ class ZioTransportSuite extends FunSuite:
       socket          = peer,
       maxMessageBytes = 1024,
       shutdownTimeout = 40.millis,
-      () => peer.abort(),
-      writeTimeout = 10.seconds,
+      abortConnection = () => peer.abort(),
+      writeTimeout    = 10.seconds,
     )
     val sending = new Thread(() => result.put(transport.send(text = "{}")))
     sending.start()

@@ -4,10 +4,17 @@ import com.worxbend.obs.websocket.client.protocol.TestFixtures.orFail
 import munit.FunSuite
 import com.github.plokhotnyuk.jsoniter_scala.core.{JsonWriterException, ReaderConfig}
 import com.worxbend.obs.websocket.client.protocol.requests.*
+import java.nio.charset.StandardCharsets.UTF_8
 import scala.language.implicitConversions
 
 class ProtocolSuite extends FunSuite:
   private val malformedJsonMessage: String = "Malformed JSON"
+
+  // Test vector from the official obs-websocket authentication guide.
+  private val guidePassword: String  = "supersecretpassword"
+  private val guideSalt: String      = "lM1GncleQOaCu9lT1yeUZhFYnqhsLLP1G5lAGo3ixaI="
+  private val guideChallenge: String = "+IxH4CnCiqpX1rM9scsNynZzbOe4KhDeYcTNS3PDaeY="
+  private val guideResponse: String  = "1Ct943GAT+6YQUUX47Ia/ncufilbe6+oD6lY+5kaCu4="
 
   test("wire JSON preserves decimal precision and unknown settings"):
     val text =
@@ -178,7 +185,7 @@ class ProtocolSuite extends FunSuite:
   test("UTF-8 authentication matches independently computed vector"):
     assertEquals(
       Authentication.compute(
-        password  = "päss🔒".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+        password  = "päss🔒".getBytes(UTF_8),
         salt      = "salt",
         challenge = "challenge",
       ),
@@ -201,21 +208,20 @@ class ProtocolSuite extends FunSuite:
   test("official authentication-guide inputs match independent SHA-256 calculation"):
     assertEquals(
       Authentication.compute(
-        password  = "supersecretpassword".getBytes(java.nio.charset.StandardCharsets.UTF_8),
-        salt      = "lM1GncleQOaCu9lT1yeUZhFYnqhsLLP1G5lAGo3ixaI=",
-        challenge = "+IxH4CnCiqpX1rM9scsNynZzbOe4KhDeYcTNS3PDaeY=",
+        password  = guidePassword.getBytes(UTF_8),
+        salt      = guideSalt,
+        challenge = guideChallenge,
       ),
-      "1Ct943GAT+6YQUUX47Ia/ncufilbe6+oD6lY+5kaCu4=",
+      guideResponse,
     )
 
   test("authentication leaves the caller-owned password bytes unchanged"):
-    val password  = "supersecretpassword".getBytes(java.nio.charset.StandardCharsets.UTF_8)
-    val before    = password.toVector
-    val salt      = "lM1GncleQOaCu9lT1yeUZhFYnqhsLLP1G5lAGo3ixaI="
-    val challenge = "+IxH4CnCiqpX1rM9scsNynZzbOe4KhDeYcTNS3PDaeY="
-    val first     = Authentication.compute(password = password, salt = salt, challenge = challenge)
+    val password = guidePassword.getBytes(UTF_8)
+    val before   = password.toVector
+    val first    = Authentication.compute(password = password, salt = guideSalt, challenge = guideChallenge)
     assertEquals(password.toVector, before)
-    assertEquals(Authentication.compute(password = password, salt = salt, challenge = challenge), first)
+    assertEquals(first, guideResponse)
+    assertEquals(Authentication.compute(password = password, salt = guideSalt, challenge = guideChallenge), first)
 
   test("numbers beyond DECIMAL128 retain every digit rather than silently rounding"):
     val literals = List(
