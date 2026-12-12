@@ -18,6 +18,7 @@ OUT = ROOT / "out/site"
 BASE = "/obs-websocket-client/"
 HTML_SUFFIX = ".html"
 LIST_END = "</ul>"
+MODULES = ("protocol", "core", "sttp", "okhttp", "zio", "fs2", "pekko")
 GUIDES = [
     ("README", "Home"),
     ("quickstart", "Getting started"),
@@ -43,22 +44,25 @@ GUIDES = [
 ]
 
 
+def html_filename(name):
+    return ("index" if name == "README" else name) + HTML_SUFFIX
+
+
+GUIDE_PAGES = {f"docs/{name}.md": html_filename(name) for name, _ in GUIDES}
+
+
 def target(link, page="README"):
     parsed = urlparse(link)
     if parsed.scheme or parsed.netloc:
         return link
     if not parsed.path:
-        filename = ("index" if page == "README" else page) + HTML_SUFFIX
+        filename = html_filename(page)
         return parsed._replace(path=filename).geturl() if parsed.fragment else link
     if parsed.path.startswith("/"):
         return link
     path = posixpath.normpath(posixpath.join("docs", posixpath.dirname(page), parsed.path))
-    pages = {
-        f"docs/{name}.md": ("index" if name == "README" else name) + HTML_SUFFIX
-        for name, _ in GUIDES
-    }
-    if path in pages:
-        path = pages[path]
+    if path in GUIDE_PAGES:
+        path = GUIDE_PAGES[path]
     elif not path.startswith("assets/"):
         path = "https://github.com/worxbend/obs-websocket-client/blob/main/" + path
     return parsed._replace(path=path).geturl()
@@ -280,17 +284,14 @@ document.querySelector('#search').addEventListener('input',event=>{const query=e
 
 
 def layout(title, name, body, filename=None):
-    filename = filename or ("index" if name == "README" else name) + HTML_SUFFIX
+    filename = filename or html_filename(name)
     nav = "".join(
-        f'<a href="{("index" if slug == "README" else slug)}.html"'
+        f'<a href="{html_filename(slug)}"'
         + (' aria-current="page"' if slug == name else "")
         + f">{label}</a>"
         for slug, label in GUIDES
     )
-    api = "".join(
-        f'<a href="api/{module}/index.html">{module} API</a>'
-        for module in ("protocol", "core", "sttp", "okhttp", "zio", "fs2", "pekko")
-    )
+    api = "".join(f'<a href="api/{module}/index.html">{module} API</a>' for module in MODULES)
     return f'''<!doctype html><html lang="en"><head><base href="{BASE}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{escape(title)} · OBS WebSocket Client</title><meta name="description" content="Typed, scoped OBS Studio control with Scala 3, Java 25, and Ox."><meta property="og:image" content="https://worxbend.github.io{BASE}assets/banner.svg"><link rel="icon" href="assets/logo.svg" type="image/svg+xml"><link rel="stylesheet" href="style.css"><script defer src="site.js"></script></head><body><a class="skip" href="{escape(filename)}#content">Skip to content</a><header><img src="assets/logo.svg" alt=""><a class="brand" href="index.html">OBS / Scala</a><label for="version">Version</label><select id="version" aria-label="Documentation version"><option>Development · unreleased</option></select><button id="theme" aria-label="Toggle color theme">Light / dark</button></header><div class="layout"><nav aria-label="Documentation"><label for="search">Search guides</label><input id="search" type="search" placeholder="Requests, events, setup…"><div id="results" class="search-results" aria-live="polite"></div><div class="links">{nav}{api}</div></nav><main id="content"><p class="status">Development documentation. No public release yet.</p>{body}</main></div><footer>MIT · Independent community client · <a href="https://github.com/worxbend/obs-websocket-client/blob/main/docs/{name}.md">Edit this page</a> · <a href="https://github.com/worxbend/obs-websocket-client">Source</a></footer></body></html>'''
 
 
@@ -345,7 +346,7 @@ def doc_jars(argv):
         if not separator:
             raise SystemExit(f"Expected module=docJar-path arguments, got {argument!r}")
         jars[module] = Path(path)
-    expected = {"protocol", "core", "sttp", "okhttp", "zio", "fs2", "pekko"}
+    expected = set(MODULES)
     if set(jars) != expected:
         raise SystemExit(f"Expected docJar paths for {sorted(expected)}, got {sorted(jars)}")
     for module, path in jars.items():
@@ -363,12 +364,12 @@ def main(argv):
     search = []
     for name, title in GUIDES:
         source = (ROOT / "docs" / f"{name}.md").read_text()
-        filename = ("index" if name == "README" else name) + HTML_SUFFIX
+        filename = html_filename(name)
         destination = OUT / filename
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(layout(title, name, markdown(source, name)))
         search.append({"title": title, "url": filename, "text": source})
-    for module in ("protocol", "core", "sttp", "okhttp", "zio", "fs2", "pekko"):
+    for module in MODULES:
         target = OUT / "api" / module
         with ZipFile(jars[module]) as archive:
             archive.extractall(target)

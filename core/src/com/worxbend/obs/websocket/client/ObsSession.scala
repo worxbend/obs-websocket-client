@@ -170,7 +170,7 @@ final class ObsSession private[client] (
     use: TypedObsSubscription[E] => A
   ): Either[ObsError, A] =
     subscribe(eventTypes = Set(selector.eventType), policy = policy, representation = EventRepresentation.Typed)(
-      source => use(new TypedObsSubscription(source, selector))
+      source => use(new TypedObsSubscription(source = source, selector = selector))
     )
 
   /** Preserve all event payload fields, including unknown additions to a known event type. Events arrive as

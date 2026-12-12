@@ -24,7 +24,8 @@ class RequestBoundarySuite extends FunSuite:
       identified             = identified,
     ))
     val session: ObsSession = new ObsSession(
-      metadata     = ConnectionMetadata("probe", 1, available),
+      metadata =
+        ConnectionMetadata(obsWebSocketVersion = "probe", negotiatedRpcVersion = 1, availableRequests = available),
       config       = ObsConfig(),
       dependencies = dependencies,
       logic        = logic,
@@ -47,15 +48,16 @@ class RequestBoundarySuite extends FunSuite:
       val id       = message.data.string(name = "requestId").rightValue
       val response = obj(
         "requestType"   -> str(name),
-        "requestStatus" -> obj("result" -> JsonValue.Bool(code == 100), "code" -> num(code)),
+        "requestStatus" -> obj("result" -> JsonValue.Bool(value = code == 100), "code" -> num(code)),
         "responseData"  -> JsonObject.empty,
       )
-      val data = if message.op == 8 then obj("requestId" -> str(id), "results" -> JsonValue.Arr(Vector(response)))
+      val data = if message.op == 8 then
+        obj("requestId" -> str(id), "results" -> JsonValue.Arr(value = Vector(response)))
       else
         obj(
           "requestId"     -> str(id),
           "requestType"   -> str(name),
-          "requestStatus" -> obj("result" -> JsonValue.Bool(code == 100), "code" -> num(code)),
+          "requestStatus" -> obj("result" -> JsonValue.Bool(value = code == 100), "code" -> num(code)),
           "responseData"  -> JsonObject.empty,
         )
       logic.ask(_.incoming(message = WireMessage(op = if message.op == 8 then 9 else 7, data = data))).discard
@@ -208,9 +210,15 @@ class RequestBoundarySuite extends FunSuite:
     val current      = old.copy()
     val oldReply     = Channel.buffered[Either[ObsError, JsonObject]](1)
     val currentReply = Channel.buffered[Either[ObsError, JsonObject]](1)
-    assertEquals(logic.register("same", "GetVersion", 7, old, oldReply), Right(()))
+    assertEquals(
+      logic.register(id = "same", requestType = "GetVersion", opcode = 7, message = old, reply = oldReply),
+      Right(()),
+    )
     logic.cancel(id = "same", owner = oldReply)
-    assertEquals(logic.register("same", "GetVersion", 7, current, currentReply), Right(()))
+    assertEquals(
+      logic.register(id = "same", requestType = "GetVersion", opcode = 7, message = current, reply = currentReply),
+      Right(()),
+    )
     assert(!logic.canSend(message = old))
     assert(logic.canSend(message = current))
     logic.sendRejected(message = old, error = ObsError.MessageTooLarge(message = "stale"))

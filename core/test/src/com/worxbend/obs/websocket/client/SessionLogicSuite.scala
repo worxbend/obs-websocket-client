@@ -109,7 +109,7 @@ class SessionLogicSuite extends FunSuite:
       .discard
     assertEquals(original.receive().eventType, "Future")
     h.logic.unsubscribe(id = "same", owner = original)
-    assertEquals(new ObsSubscription(channel = original, () => 0L).next(), Next.Ended)
+    assertEquals(new ObsSubscription(channel = original, losses = () => 0L).next(), Next.Ended)
 
   test("closed subscriber is removed without poisoning response handling"):
     val h = new Harness
@@ -399,10 +399,13 @@ class SessionLogicSuite extends FunSuite:
 
   test("drop-oldest counts actual loss when consumer or shutdown wins the replacement race"):
     val event = Event.decode(eventType = "Future", data = empty).rightValue
-    assertEquals(SubscriptionDelivery.replaceOldest(() => Some(event), () => true), 1L)
-    assertEquals(SubscriptionDelivery.replaceOldest(() => None, () => true), 0L)
-    assertEquals(SubscriptionDelivery.replaceOldest(() => Some(event), () => false), 2L)
-    assertEquals(SubscriptionDelivery.replaceOldest(() => ChannelClosed.Done, () => ChannelClosed.Done), 1L)
+    assertEquals(SubscriptionDelivery.replaceOldest(remove = () => Some(event), offer = () => true), 1L)
+    assertEquals(SubscriptionDelivery.replaceOldest(remove = () => None, offer = () => true), 0L)
+    assertEquals(SubscriptionDelivery.replaceOldest(remove = () => Some(event), offer = () => false), 2L)
+    assertEquals(
+      SubscriptionDelivery.replaceOldest(remove = () => ChannelClosed.Done, offer = () => ChannelClosed.Done),
+      1L,
+    )
 
   test("events with no payload accept omitted eventData"):
     val h = new Harness
@@ -611,9 +614,98 @@ class SessionLogicSuite extends FunSuite:
           representation = EventRepresentation.Typed,
           dropped        = dropped,
         )
-        .toOption
-        .get
+        .rightValue
       assert(h.logic.incoming(message = frame))
       assert(h.logic.incoming(message = frame))
       h.logic.unsubscribe(id = id, owner = events)
       assertEquals(dropped.get(), 1L)
+
+  test("raw subscribers share one UnknownEvent instance per inbound event"):
+    val h = new Harness
+    h.ready()
+    val rawFirst  = Channel.buffered[Event](2)
+    val rawSecond = Channel.buffered[Event](2)
+    val typed     = Channel.buffered[Event](2)
+    assertEquals(
+      h.logic.subscribe(
+        id             = "raw-1",
+        channel        = rawFirst,
+        types          = Set.empty,
+        policy         = OverflowPolicy.Fail,
+        representation = EventRepresentation.Raw,
+        dropped        = new AtomicLong(0L),
+      ),
+      Right(()),
+    )
+    assertEquals(
+      h.logic.subscribe(
+        id             = "raw-2",
+        channel        = rawSecond,
+        types          = Set.empty,
+        policy         = OverflowPolicy.Fail,
+        representation = EventRepresentation.Raw,
+        dropped        = new AtomicLong(0L),
+      ),
+      Right(()),
+    )
+    assertEquals(
+      h.logic.subscribe(
+        id             = "typed",
+        channel        = typed,
+        types          = Set.empty,
+        policy         = OverflowPolicy.Fail,
+        representation = EventRepresentation.Typed,
+        dropped        = new AtomicLong(0L),
+      ),
+      Right(()),
+    )
+    val typedFrame = WireMessage(
+      op   = 5,
+      data = obj("eventIntent" -> number(value = 1), "eventType" -> JsonValue.Str(value = "ExitStarted")),
+    )
+    val unknownFrame = WireMessage(
+      op   = 5,
+      data = obj("eventIntent" -> number(value = 1), "eventType" -> JsonValue.Str(value = "Future")),
+    )
+    assert(h.logic.incoming(message = typedFrame))
+    assert(h.logic.incoming(message = unknownFrame))
+    val firstRawTyped  = rawFirst.receive()
+    val secondRawTyped = rawSecond.receive()
+    assert(firstRawTyped.isInstanceOf[UnknownEvent])
+    assert(firstRawTyped eq secondRawTyped)
+    assertEquals(typed.receive(), events.ExitStarted())
+    val firstRawUnknown  = rawFirst.receive()
+    val secondRawUnknown = rawSecond.receive()
+    assert(firstRawUnknown eq secondRawUnknown)
+    assert(typed.receive() eq firstRawUnknown)
+
+  test("inbound events without subscribers or diagnostics update counters cleanly"):
+    val h = new Harness
+    h.ready()
+    val eventFrame = WireMessage(
+      op   = 5,
+      data = obj("eventIntent" -> number(value = 1), "eventType" -> JsonValue.Str(value = "ExitStarted")),
+    )
+    assert(h.logic.received(bytes = 42, decoded = Right(eventFrame)))
+    h.logic.traffic(direction = TrafficDirection.Sent, bytes = 15)
+    h.logic.requestFinished(requestType = "Echo", id = "1", elapsedNanos = 25L, outcome = DiagnosticOutcome.Succeeded)
+    val stats = h.logic.statistics
+    assertEquals(stats.receivedMessages, 1L)
+    assertEquals(stats.receivedBytes, 42L)
+    assertEquals(stats.receivedEvents, 1L)
+    assertEquals(stats.sentMessages, 1L)
+    assertEquals(stats.sentBytes, 15L)
+    assertEquals(stats.completedRequests, 1L)
+    assertEquals(stats.failedRequests, 0L)
+    assertEquals(stats.requestElapsedNanos, 25L)
+
+  test("transition publishes StateChanged when a diagnostic subscriber is registered"):
+    val h = new Harness
+    h.ready()
+    val events = Channel.buffered[SessionDiagnostic](1)
+    assertEquals(
+      h.logic.subscribeDiagnostics(id = "observer", channel = events, dropped = new AtomicLong(0L)),
+      Right(()),
+    )
+    h.logic.transition(to = ConnectionState.Closing)
+    assertEquals(events.receive(), SessionDiagnostic.StateChanged(state = ConnectionState.Closing))

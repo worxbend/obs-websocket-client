@@ -118,37 +118,32 @@ class StudioMonitorSuite extends FunSuite:
 
   test("snapshots degrade to log lines when the server does not advertise GetStreamStatus"):
     val lines                       = mutable.Buffer.empty[String]
+    val subscribed                  = new java.util.concurrent.CountDownLatch(1)
     def serve(socket: Socket): Unit =
       greet(socket = socket, availableRequests = "\"GetVersion\"")
-      // Snapshots are rejected locally by the capability gate, so no request ever reaches the wire and the
-      // peer cannot observe when the subscription is live. Spaced repeats absorb that registration window:
-      // early copies may be dropped, later ones are delivered, and each delivered event yields exactly one
-      // event line plus one degraded-snapshot line.
+      // Snapshots are rejected locally by the capability gate before any request reaches the wire, so wait
+      // until the baseline report proves session.withEvents has registered the subscription.
+      if !subscribed.await(5, java.util.concurrent.TimeUnit.SECONDS) then
+        fail(message = "timed out waiting for baseline snapshot report")
       streamState(socket = socket, active = true, state = StudioMonitor.StreamReconnectingState)
-      Thread.sleep(200)
-      streamState(socket = socket, active = true, state = StudioMonitor.StreamReconnectingState)
-      Thread.sleep(200)
-      // A single ExitStarted suffices: the RECONNECTING repeats above already absorbed the registration
-      // window, and the first delivered ExitStarted ends the monitor and tears down the connection.
       sendEvent(socket, "ExitStarted", 1, """{}""")
       LocalWebSocketPeer.expectClose(socket = socket)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
-      StudioMonitor.run(config = ObsConfig(uri = uri), report = lines += _)
+      StudioMonitor.run(
+        config = ObsConfig(uri = uri),
+        report = line =>
+          lines += line
+          if line == UnsupportedStatusLine then subscribed.countDown(),
+      )
     assertEquals(result, Right(()))
-    assertEquals(lines.head, UnsupportedStatusLine, lines)
-    assertEquals(lines.last, "obs is shutting down")
-    val middle      = lines.drop(1).dropRight(1)
-    val streamLines = middle.filter(_.startsWith("stream: "))
-    assert(streamLines.nonEmpty, lines)
-    assert(
-      streamLines.forall(_ == s"stream: ${StudioMonitor.StreamReconnectingState} (active=true)"),
-      lines,
-    )
-    val unavailable = middle.filter(_ == UnsupportedStatusLine)
-    assertEquals(streamLines.size, unavailable.size, lines)
-    assert(
-      middle.forall(line => line.startsWith("stream: ") || line == UnsupportedStatusLine),
-      lines,
+    assertEquals(
+      lines.toVector,
+      Vector(
+        UnsupportedStatusLine,
+        s"stream: ${StudioMonitor.StreamReconnectingState} (active=true)",
+        UnsupportedStatusLine,
+        "obs is shutting down",
+      ),
     )
 
   test("default transport policy keeps quiet healthy sessions open without application polling"):

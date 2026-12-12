@@ -1,14 +1,25 @@
 package com.worxbend.obs.websocket.client.transport.zio
 
-import com.worxbend.obs.websocket.client.reconnect.{ReconnectDecision, ReconnectPolicy, ReconnectTiming}
+import com.worxbend.obs.websocket.client.reconnect.{
+  ReconnectDecision,
+  ReconnectNotice,
+  ReconnectPolicy,
+  ReconnectTiming,
+}
 import com.worxbend.obs.websocket.client.transport.{HandshakeHeaders, JdkClientOptions}
 import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
 import com.worxbend.obs.websocket.client.{EventSubscriptions, ObsConfig, ObsError, ObsSession}
-import java.net.{Proxy, ProxySelector, SocketAddress, URI}
 import java.io.IOException
+import java.net.{Proxy, ProxySelector, SocketAddress, URI}
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
 import munit.FunSuite
+import ox.{resourceScope, useInScope}
 import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
+import sttp.client4.GenericRequest
+import sttp.client4.httpclient.zio.HttpClientZioBackend
 
 class ZioReconnectingObsClientSuite extends FunSuite:
   private val policy =
@@ -122,4 +133,126 @@ class ZioReconnectingObsClientSuite extends FunSuite:
     )
     val result = LocalWebSocketPeer.run(server = serve): uri =>
       connector.connect(config = ObsConfig(uri = uri))(_ => "connected")
+    assertEquals(result, Right("connected"))
+
+  test("injected backend validates config and backend options before any attempt or notice"):
+    val backend = HttpClientZioBackend.stub.whenAnyRequest
+      .thenRespondF((_: GenericRequest[?, ?]) => fail("Invalid inputs must not open a connection"))
+    val invalidConfig = ObsConfig(uri = "http://invalid")
+    val invalidUri    = Left(
+      ObsError.InvalidConfiguration(message = "Expected ws/wss URI with host, without credentials, query or fragment")
+    )
+    assertEquals(
+      ZioReconnectingObsClient.withBackend(
+        backend         = backend,
+        config          = invalidConfig,
+        abortConnection = () => fail("Invalid config must not abort"),
+        policy          = policy,
+        timing          = immediate,
+        onNotice        = _ => fail("Invalid config must not notify"),
+      ): (_, _) =>
+        ReconnectDecision.Complete(value = ()),
+      invalidUri,
+    )
+    val invalidOptions = ZioOptions(writeTimeout = Duration.Zero)
+    assertEquals(
+      ZioReconnectingObsClient.withBackend(
+        backend         = backend,
+        config          = ObsConfig(),
+        abortConnection = () => fail("Invalid options must not abort"),
+        policy          = policy,
+        timing          = immediate,
+        onNotice        = _ => fail("Invalid options must not notify"),
+        options         = invalidOptions,
+      ): (_, _) =>
+        ReconnectDecision.Complete(value = ()),
+      Left(ObsError.InvalidConfiguration(message = "Write deadline must be positive")),
+    )
+
+  test("injected backend reconnects across retries with explicit options, timing, and notice handling"):
+    val options = ZioOptions(
+      writeTimeout = 2.seconds,
+      headers      = HandshakeHeaders.create(entries = Vector("X-Reconnect" -> "retained")).toOption.get,
+    )
+    val transient = ObsError.Transport(message = "stream interrupted")
+    val desired   = EventSubscriptions.fromLong(value = 65536).toOption.get
+    val aborts    = new AtomicInteger()
+    var notices   = Vector.empty[ReconnectNotice]
+    val seenReqs  = new ConcurrentLinkedQueue[String]()
+
+    def reject(socket: java.net.Socket): Unit =
+      val headers = LocalWebSocketPeer.rejectUpgrade(socket = socket, status = "503 Service Unavailable")
+      val _       = seenReqs.add(headers)
+
+    def serve(socket: java.net.Socket): Unit =
+      val headers       = LocalWebSocketPeer.readHeaders(socket = socket)
+      val _             = seenReqs.add(headers)
+      LocalWebSocketPeer.acceptUpgrade(socket       = socket, request = headers)
+      LocalWebSocketPeer.send(socket                = socket, text    = LocalWebSocketPeer.Hello)
+      LocalWebSocketPeer.acknowledgeIdentify(socket = socket)
+      LocalWebSocketPeer.answerDiscovery(socket     = socket)
+      LocalWebSocketPeer.expectClose(socket         = socket)
+
+    def abort(): Unit =
+      val _ = aborts.incrementAndGet()
+
+    val result = resourceScope:
+      val client = useInScope(
+        JdkClientOptions().buildChecked(connectionTimeout = 1.second).toOption.get
+      )(_.shutdownNow())
+      val backend = HttpClientZioBackend.usingClient(client = client)
+      LocalWebSocketPeer.runAll(scripts = List(reject, serve, serve)): uri =>
+        ZioReconnectingObsClient.withBackend(
+          backend         = backend,
+          config          = ObsConfig(uri = uri, connectionTimeout = 1.second),
+          abortConnection = () => abort(),
+          policy          = policy,
+          timing          = immediate,
+          onNotice        = notice => notices = notices :+ notice,
+          options         = options,
+        ): (generation, _) =>
+          if generation.value == 2L then
+            ReconnectDecision.Retry(cause       = transient, desiredSubscriptions = desired)
+          else ReconnectDecision.Complete(value = generation.value)
+
+    assertEquals(result, Right(3L))
+    assert(aborts.get() >= 2)
+    val requests = seenReqs.asScala.toVector
+    assertEquals(requests.size, 3)
+    assert(requests.forall(_.toLowerCase.contains("x-reconnect: retained")))
+    assertEquals(notices.size, 5)
+    assertEquals(notices(0).isInstanceOf[ReconnectNotice.RetryScheduled], true)
+    assert(
+      notices(1) match
+        case ReconnectNotice.Connected(generation) => generation.value == 2L
+        case _                                     => false
+    )
+    assertEquals(notices(2).isInstanceOf[ReconnectNotice.EventGap], true)
+    assertEquals(notices(3).isInstanceOf[ReconnectNotice.RetryScheduled], true)
+    assert(
+      notices(4) match
+        case ReconnectNotice.Reconnected(generation, previous) => generation.value == 3L && previous.value == 2L
+        case _                                                 => false
+    )
+
+  test("injected backend uses defaulted timing, notice, and options on a live session"):
+    def serve(socket: java.net.Socket): Unit =
+      LocalWebSocketPeer.identify(socket        = socket)
+      LocalWebSocketPeer.answerDiscovery(socket = socket)
+      LocalWebSocketPeer.expectClose(socket     = socket)
+
+    val result = resourceScope:
+      val client = useInScope(
+        JdkClientOptions().buildChecked(connectionTimeout = 1.second).toOption.get
+      )(_.shutdownNow())
+      val backend = HttpClientZioBackend.usingClient(client = client)
+      LocalWebSocketPeer.run(server = serve): uri =>
+        ZioReconnectingObsClient.withBackend(
+          backend         = backend,
+          config          = ObsConfig(uri = uri, connectionTimeout = 1.second),
+          abortConnection = () => (),
+          policy          = policy,
+        ): (_, _) =>
+          ReconnectDecision.Complete(value = "connected")
+
     assertEquals(result, Right("connected"))

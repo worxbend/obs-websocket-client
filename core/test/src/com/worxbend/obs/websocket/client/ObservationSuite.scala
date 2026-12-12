@@ -52,7 +52,7 @@ class ObservationSuite extends FunSuite:
     val diagnostic = SessionDiagnostic.StateChanged(state = ConnectionState.Ready)
     channel.send(diagnostic)
     channel.done()
-    val subscription = new ObsDiagnosticsSubscription(channel = channel, () => 3L)
+    val subscription = new ObsDiagnosticsSubscription(channel = channel, losses = () => 3L)
     assertEquals(subscription.flow.runToList(), List(Right(diagnostic)))
     assertEquals(subscription.droppedDiagnostics, 3L)
 
@@ -61,18 +61,18 @@ class ObservationSuite extends FunSuite:
     val clean      = Channel.buffered[SessionDiagnostic](1)
     clean.send(diagnostic)
     clean.done()
-    val subscription = new ObsDiagnosticsSubscription(channel = clean, () => 0L)
+    val subscription = new ObsDiagnosticsSubscription(channel = clean, losses = () => 0L)
     assertEquals(subscription.next(), Next.Item(value = diagnostic))
     assertEquals(subscription.next(), Next.Ended)
     val failed = Channel.buffered[SessionDiagnostic](1)
     failed.error(new SessionTerminated(error = ObsError.Overflow(resource = "diagnostics")))
     assertEquals(
-      new ObsDiagnosticsSubscription(channel = failed, () => 0L).next(),
+      new ObsDiagnosticsSubscription(channel = failed, losses = () => 0L).next(),
       Next.Failed(error = ObsError.Overflow(resource = "diagnostics")),
     )
     val closed = Channel.buffered[SessionDiagnostic](1)
     closed.error(new SessionTerminated(error = ObsError.Closed))
-    assertEquals(new ObsDiagnosticsSubscription(channel = closed, () => 0L).next(), Next.Ended)
+    assertEquals(new ObsDiagnosticsSubscription(channel = closed, losses = () => 0L).next(), Next.Ended)
 
   test("typed selectors filter on caller and terminal error terminates flow"):
     val channel = Channel.buffered[Event](2)
@@ -83,7 +83,8 @@ class ObservationSuite extends FunSuite:
       EventSelector[Event]("Telemetry")(value =>
         if value.eventData.int(name = "index").contains(2) then Some(value) else None
       )
-    val subscription = new TypedObsSubscription(new ObsSubscription(channel = channel, () => 4L), selector)
+    val subscription =
+      new TypedObsSubscription(source = new ObsSubscription(channel = channel, losses = () => 4L), selector = selector)
     assertEquals(subscription.flow.runToList(), List(Right(event(index = 2))))
     assertEquals(subscription.droppedEvents, 4L)
 
@@ -100,9 +101,9 @@ class ObservationSuite extends FunSuite:
     assertEquals(EventWindow[String](), EventWindow(values = Vector.empty, coalesced = 0L, evicted = 0L))
 
   test("sampled subscriptions share terminal and loss accounting across next and flow"):
-    val source  = new ObsSubscription(channel = Channel.buffered[Event](1), () => 5L)
+    val source  = new ObsSubscription(channel = Channel.buffered[Event](1), losses = () => 5L)
     val output  = Channel.buffered[EventWindow[String]](1)
-    val sampled = new SampledSubscription(output, new AtomicLong(7L), source)
+    val sampled = new SampledSubscription(channel = output, drops = new AtomicLong(7L), source = source)
     output.send(EventWindow(values = Vector("key" -> event(index = 1))))
     output.done()
     assertEquals(sampled.flow.runToList(), List(Right(EventWindow(values = Vector("key" -> event(index = 1))))))
@@ -111,13 +112,13 @@ class ObservationSuite extends FunSuite:
     val failed = Channel.buffered[EventWindow[String]](1)
     failed.error(new SessionTerminated(error = ObsError.Overflow(resource = "test")))
     assertEquals(
-      new SampledSubscription(failed, new AtomicLong(0L), source).next(),
+      new SampledSubscription(channel = failed, drops = new AtomicLong(0L), source = source).next(),
       Next.Failed(error = ObsError.Overflow(resource = "test")),
     )
 
   test("latest-value sampling rejects invalid bounds and preserves source errors"):
     val source        = Channel.buffered[Event](2)
-    val subscription  = new ObsSubscription(channel = source, () => 0L)
+    val subscription  = new ObsSubscription(channel = source, losses = () => 0L)
     val invalidBounds =
       Left(ObsError.InvalidConfiguration(message = "Sampling interval and key limit must be positive"))
     assertEquals(
@@ -134,7 +135,7 @@ class ObservationSuite extends FunSuite:
   test("latest-value sampling completes cleanly when the source ends"):
     val source = Channel.buffered[Event](1)
     source.done()
-    val subscription = new ObsSubscription(channel = source, () => 0L)
+    val subscription = new ObsSubscription(channel = source, losses = () => 0L)
     assertEquals(
       subscription.withLatestBy(interval = 20.millis, maxKeys = 1)(key = _.eventType)(use = _.next()),
       Right(Next.Ended),
@@ -142,7 +143,7 @@ class ObservationSuite extends FunSuite:
 
   test("a sampled subscription that escapes its scope ends instead of blocking"):
     val source       = Channel.buffered[Event](1)
-    val subscription = new ObsSubscription(channel = source, () => 0L)
+    val subscription = new ObsSubscription(channel = source, losses = () => 0L)
     val escaped      = subscription.withLatestBy(interval = 1.second, maxKeys = 1)(key = _.eventType)(use = identity)
     assertEquals(escaped.map(sampled => ox.timeout(2.seconds)(sampled.next())), Right(Next.Ended))
 
@@ -154,7 +155,7 @@ class ObservationSuite extends FunSuite:
     test(s"a throwing sampling key function $label fails the stream with a redacted InternalError and keeps the scope"):
       val source = Channel.buffered[Event](2)
       source.send(event(index = 1))
-      val subscription             = new ObsSubscription(channel = source, () => 0L)
+      val subscription             = new ObsSubscription(channel = source, losses = () => 0L)
       val failing: Event => String = _ => throw defect
       val result = subscription.withLatestBy(interval = 1.second, maxKeys = 2)(key = failing): sampled =>
         sampled.flow.runToList()
@@ -178,7 +179,7 @@ class ObservationSuite extends FunSuite:
       ),
       afterwards = second,
     )
-    val subscription = new ObsSubscription(channel = source, () => 0L, nanoTime = clock)
+    val subscription = new ObsSubscription(channel = source, losses = () => 0L, nanoTime = clock)
     val result       = subscription.withLatestBy(interval = 1.second, maxKeys = 1)(key = _.eventType): sampled =>
       val window = sampled.next() match
         case Next.Item(window) => window
@@ -260,7 +261,7 @@ class ObservationSuite extends FunSuite:
       ),
       afterwards = 0L,
     )
-    val subscription = new ObsSubscription(channel = source, () => 0L, nanoTime = clock)
+    val subscription = new ObsSubscription(channel = source, losses = () => 0L, nanoTime = clock)
     val result       = subscription.withLatestBy(interval = 1.second, maxKeys = 1)(key = _.eventType): sampled =>
       published.receive()
       assertEquals(sampled.droppedWindows, 0L)
@@ -283,7 +284,7 @@ class ObservationSuite extends FunSuite:
       ),
       afterwards = 2 * second,
     )
-    val subscription = new ObsSubscription(channel = source, () => 0L, nanoTime = clock)
+    val subscription = new ObsSubscription(channel = source, losses = () => 0L, nanoTime = clock)
     val result       = subscription.withLatestBy(interval = 1.second, maxKeys = 1)(key = _.eventType): sampled =>
       published.receive()
       assertEquals(sampled.droppedWindows, 1L)
@@ -296,13 +297,16 @@ class ObservationSuite extends FunSuite:
     val channel = Channel.buffered[Event](1)
     channel.send(event(index = 1))
     channel.done()
-    assertEquals(new ObsSubscription(channel = channel, () => 0L).flow.runToList(), List(Right(event(index = 1))))
+    assertEquals(
+      new ObsSubscription(channel = channel, losses = () => 0L).flow.runToList(),
+      List(Right(event(index = 1))),
+    )
 
   test("raw subscription flow emits the concrete terminal failure once"):
     val channel = Channel.buffered[Event](1)
     channel.error(new SessionTerminated(error = ObsError.Overflow(resource = "event subscription")))
     assertEquals(
-      new ObsSubscription(channel = channel, () => 0L).flow.runToList(),
+      new ObsSubscription(channel = channel, losses = () => 0L).flow.runToList(),
       List(Left(ObsError.Overflow(resource = "event subscription"))),
     )
 
@@ -310,20 +314,21 @@ class ObservationSuite extends FunSuite:
     val channel = Channel.buffered[Event](1)
     channel.error(new SessionTerminated(error = ObsError.Overflow(resource = "typed")))
     val selector     = EventSelector[Event]("Telemetry")(Some(_))
-    val subscription = new TypedObsSubscription(new ObsSubscription(channel = channel, () => 0L), selector)
+    val subscription =
+      new TypedObsSubscription(source = new ObsSubscription(channel = channel, losses = () => 0L), selector = selector)
     assertEquals(subscription.flow.runToList(), List(Left(ObsError.Overflow(resource = "typed"))))
 
   test("sampled subscription flow emits concrete failure once"):
-    val source = new ObsSubscription(channel = Channel.buffered[Event](1), () => 0L)
+    val source = new ObsSubscription(channel = Channel.buffered[Event](1), losses = () => 0L)
     val output = Channel.buffered[EventWindow[String]](1)
     output.error(new SessionTerminated(error = ObsError.Overflow(resource = "sampled")))
-    val subscription = new SampledSubscription(output, new AtomicLong(0L), source)
+    val subscription = new SampledSubscription(channel = output, drops = new AtomicLong(0L), source = source)
     assertEquals(subscription.flow.runToList(), List(Left(ObsError.Overflow(resource = "sampled"))))
 
   test("diagnostic subscription flow emits concrete failure once"):
     val channel = Channel.buffered[SessionDiagnostic](1)
     channel.error(new SessionTerminated(error = ObsError.Overflow(resource = "diagnostics")))
     assertEquals(
-      new ObsDiagnosticsSubscription(channel = channel, () => 0L).flow.runToList(),
+      new ObsDiagnosticsSubscription(channel = channel, losses = () => 0L).flow.runToList(),
       List(Left(ObsError.Overflow(resource = "diagnostics"))),
     )

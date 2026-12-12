@@ -61,17 +61,17 @@ class AbstractObsTransportSuite extends FunSuite:
 
   test("fragments aggregate until the final fragment"):
     val transport = scripted(
-      Right(TransportFrame.Text("{", finalFragment = false)),
+      Right(TransportFrame.Text(payload = "{", finalFragment = false)),
       Right(TransportFrame.Pong),
-      Right(TransportFrame.Text("}", finalFragment = true)),
+      Right(TransportFrame.Text(payload = "}", finalFragment = true)),
     )
     assertEquals(transport.receive(), Right("{}"))
 
   test("incoming byte limit fails the whole message at the crossing fragment"):
     val transport = new ScriptedTransport(maxMessageBytes = 3)
     transport.frames ++= Seq(
-      Right(TransportFrame.Text("é", finalFragment = false)),
-      Right(TransportFrame.Text("é", finalFragment = true)),
+      Right(TransportFrame.Text(payload = "é", finalFragment = false)),
+      Right(TransportFrame.Text(payload = "é", finalFragment = true)),
     )
     assertEquals(transport.receive(), Left(ObsError.MessageTooLarge(message = incomingSizeLimitMessage)))
 
@@ -79,9 +79,9 @@ class AbstractObsTransportSuite extends FunSuite:
     var aborts    = 0
     val transport = new ScriptedTransport(maxMessageBytes = 3, onAbort = () => aborts += 1)
     transport.frames ++= Seq(
-      Right(TransportFrame.Text("é", finalFragment = false)),
-      Right(TransportFrame.Text("é", finalFragment = false)), // crosses the limit
-      Right(TransportFrame.Text("é", finalFragment = true)),
+      Right(TransportFrame.Text(payload = "é", finalFragment = false)),
+      Right(TransportFrame.Text(payload = "é", finalFragment = false)), // crosses the limit
+      Right(TransportFrame.Text(payload = "é", finalFragment = true)),
     )
     assertEquals(transport.receive(), Left(ObsError.MessageTooLarge(message = incomingSizeLimitMessage)))
     assertEquals(aborts, 1)
@@ -90,14 +90,14 @@ class AbstractObsTransportSuite extends FunSuite:
   test("ping is answered with an echoing bounded pong"):
     val payload   = Array[Byte](1, 2, 3)
     val transport = scripted(
-      Right(TransportFrame.Ping(payload)),
-      Right(TransportFrame.Text("{}", finalFragment = true)),
+      Right(TransportFrame.Ping(payload = payload)),
+      Right(TransportFrame.Text(payload = "{}", finalFragment = true)),
     )
     assertEquals(transport.receive(), Right("{}"))
     assertEquals(transport.pongs, Vector(payload))
 
   test("pong write failure fails the receive"):
-    val transport = scripted(Right(TransportFrame.Ping(Array.emptyByteArray)))
+    val transport = scripted(Right(TransportFrame.Ping(payload = Array.emptyByteArray)))
     transport.onSendPong = () => Left(ObsError.Transport(message = "WebSocket I/O failed"))
     assertEquals(transport.receive(), Left(ObsError.Transport(message = "WebSocket I/O failed")))
 
@@ -110,7 +110,7 @@ class AbstractObsTransportSuite extends FunSuite:
         aborts += 1
         released.release(),
     )
-    transport.frames += Right(TransportFrame.Ping(Array.emptyByteArray))
+    transport.frames += Right(TransportFrame.Ping(payload = Array.emptyByteArray))
     transport.onSendPong = () =>
       released.acquire()
       Left(ObsError.Transport(message = "WebSocket I/O failed"))
@@ -118,7 +118,7 @@ class AbstractObsTransportSuite extends FunSuite:
     assertEquals(aborts, 1)
 
   test("close frame preserves the status code"):
-    val transport = scripted(Right(TransportFrame.Close(4009)))
+    val transport = scripted(Right(TransportFrame.Close(statusCode = 4009)))
     assertEquals(
       transport.receive(),
       Left(ObsError.Transport(message = closedWebSocketMessage, closeCode = Some(4009))),
@@ -215,7 +215,7 @@ class AbstractObsTransportSuite extends FunSuite:
         else
           gate.acquire()
           Left(ObsError.Transport(message = "WebSocket I/O failed"))
-    transport.frames += Right(TransportFrame.Text("{", finalFragment = false))
+    transport.frames += Right(TransportFrame.Text(payload = "{", finalFragment = false))
     assertEquals(ox.timeout(2.seconds)(transport.receive()), Left(ObsError.Timeout(operation = "read")))
 
   test("caller interruption aborts an in-progress write and propagates"):

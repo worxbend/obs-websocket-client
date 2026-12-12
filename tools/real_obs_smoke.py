@@ -214,151 +214,185 @@ def remove_container(name):
                 raise RuntimeError(message)
 
 
+def start_container(name, image):
+    run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--init",
+            "-d",
+            "--name",
+            name,
+            "--user",
+            "0",
+            "--publish",
+            "127.0.0.1::4455",
+            "--security-opt",
+            "no-new-privileges",
+            "--memory",
+            "2g",
+            "--pids-limit",
+            "512",
+            "--label",
+            "com.worxbend.obs-client.disposable=true",
+            image,
+            "sleep",
+            "1800",
+        ],
+        stdout=subprocess.DEVNULL,
+        timeout=180,
+    )
+    return inspect_container(name)
+
+
+def install_obs_packages(name):
+    print(
+        "Installing real OBS and private Xvfb in a mount-free disposable container...",
+        flush=True,
+    )
+    with (OUT / "install.log").open("w", encoding="utf-8") as log:
+        command(
+            name,
+            "sh",
+            "-ec",
+            "apt-get update -qq\n"
+            "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "
+            "obs-studio xvfb libgl1-mesa-dri",
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            timeout=300,
+        )
+
+
+def configure_obs_runtime(name, password):
+    command(name, "install", "-d", "-m", "700", "/run/obs-disposable")
+    write_config(
+        name,
+        "config/obs-studio/plugin_config/obs-websocket/config.json",
+        json.dumps(
+            {
+                "server_enabled": True,
+                "server_port": 4455,
+                "auth_required": True,
+                "server_password": password,
+                "alerts_enabled": False,
+                "first_load": False,
+            }
+        ),
+    )
+    write_config(
+        name,
+        "config/obs-studio/global.ini",
+        "[General]\nFirstRun=false\n[BasicWindow]\nPreviewEnabled=false\n",
+    )
+    write_config(name, "runtime/.keep", "")
+    command(name, "chmod", "700", "/run/obs-disposable/runtime")
+
+
+def start_xvfb(name):
+    run(
+        [
+            "docker",
+            "exec",
+            "-d",
+            name,
+            "Xvfb",
+            ":99",
+            "-screen",
+            "0",
+            "1280x720x24",
+            "-nolisten",
+            "tcp",
+            "-ac",
+        ]
+    )
+    wait_for_xvfb(name)
+
+
+def provision_obs_container(name, password):
+    install_obs_packages(name)
+    configure_obs_runtime(name, password)
+    start_xvfb(name)
+    start_obs(name)
+
+
+def build_test_env(port, password):
+    test_env = os.environ.copy()
+    test_env.update(
+        OBS_INTEGRATION_DISPOSABLE="true",
+        OBS_INTEGRATION_SCENE_MUTATIONS="true",
+        OBS_WS_URL=f"ws://127.0.0.1:{port}",
+        OBS_WS_PASSWORD=password,
+    )
+    return test_env
+
+
+def run_smoke_phase(port, phase, test_env):
+    wait_ready(port)
+    print(f"Running authenticated discovery and scene/event checks: {phase}", flush=True)
+    log_path = OUT / f"{phase}.log"
+    with log_path.open("w", encoding="utf-8") as log:
+        run(
+            [str(ROOT / "mill"), "--no-server", "integration.test"],
+            cwd=ROOT,
+            env=test_env,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            timeout=600,
+        )
+    validate_phase_log(log_path.read_text(encoding="utf-8"), phase)
+
+
+def query_obs_version(name):
+    return command(
+        name, "dpkg-query", "-W", "-f=${Version}", "obs-studio", capture_output=True, text=True
+    ).stdout
+
+
+def build_evidence(image, image_id, version):
+    return {
+        "completed_at_utc": datetime.datetime.now(datetime.UTC).isoformat(),
+        "source_sha256": source_digest(ROOT),
+        "base_image": image,
+        "base_image_id": image_id,
+        "obs_debian_package": version,
+        "host_mounts": [],
+        "host_bind": "127.0.0.1",
+        "phases": [
+            "authenticated discovery and scene/event checks",
+            "stop and restart",
+            "authenticated discovery and scene/event checks after restart",
+        ],
+        "streaming_started": False,
+        "recording_started": False,
+        "limitation": "Restart smoke uses fresh scoped connections; reconnect-loop and in-flight race behavior are covered by scripted tests.",
+    }
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "evidence.json").unlink(missing_ok=True)
     name = "obs-client-smoke-" + secrets.token_hex(6)
     password = secrets.token_urlsafe(32)
     image = os.environ.get("OBS_DOCKER_IMAGE", "debian:13-slim")
-    evidence = None
 
     signal.signal(signal.SIGTERM, interrupted)
     try:
-        run(
-            [
-                "docker",
-                "run",
-                "--rm",
-                "--init",
-                "-d",
-                "--name",
-                name,
-                "--user",
-                "0",
-                "--publish",
-                "127.0.0.1::4455",
-                "--security-opt",
-                "no-new-privileges",
-                "--memory",
-                "2g",
-                "--pids-limit",
-                "512",
-                "--label",
-                "com.worxbend.obs-client.disposable=true",
-                image,
-                "sleep",
-                "1800",
-            ],
-            stdout=subprocess.DEVNULL,
-            timeout=180,
-        )
-        inspected, port = inspect_container(name)
-        print(
-            "Installing real OBS and private Xvfb in a mount-free disposable container...",
-            flush=True,
-        )
-        with (OUT / "install.log").open("w", encoding="utf-8") as log:
-            command(
-                name,
-                "sh",
-                "-ec",
-                "apt-get update -qq\n"
-                "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "
-                "obs-studio xvfb libgl1-mesa-dri",
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                timeout=300,
-            )
-        command(name, "install", "-d", "-m", "700", "/run/obs-disposable")
-        write_config(
-            name,
-            "config/obs-studio/plugin_config/obs-websocket/config.json",
-            json.dumps(
-                {
-                    "server_enabled": True,
-                    "server_port": 4455,
-                    "auth_required": True,
-                    "server_password": password,
-                    "alerts_enabled": False,
-                    "first_load": False,
-                }
-            ),
-        )
-        write_config(
-            name,
-            "config/obs-studio/global.ini",
-            "[General]\nFirstRun=false\n[BasicWindow]\nPreviewEnabled=false\n",
-        )
-        write_config(name, "runtime/.keep", "")
-        command(name, "chmod", "700", "/run/obs-disposable/runtime")
-        run(
-            [
-                "docker",
-                "exec",
-                "-d",
-                name,
-                "Xvfb",
-                ":99",
-                "-screen",
-                "0",
-                "1280x720x24",
-                "-nolisten",
-                "tcp",
-                "-ac",
-            ]
-        )
-        wait_for_xvfb(name)
-        start_obs(name)
-        test_env = os.environ.copy()
-        test_env.update(
-            OBS_INTEGRATION_DISPOSABLE="true",
-            OBS_INTEGRATION_SCENE_MUTATIONS="true",
-            OBS_WS_URL=f"ws://127.0.0.1:{port}",
-            OBS_WS_PASSWORD=password,
-        )
+        inspected, port = start_container(name, image)
+        provision_obs_container(name, password)
+        test_env = build_test_env(port, password)
         for phase in ("before-restart", "after-restart"):
-            wait_ready(port)
-            print(f"Running authenticated discovery and scene/event checks: {phase}", flush=True)
-            with (OUT / f"{phase}.log").open("w", encoding="utf-8") as log:
-                run(
-                    [str(ROOT / "mill"), "--no-server", "integration.test"],
-                    cwd=ROOT,
-                    env=test_env,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    timeout=600,
-                )
-            validate_phase_log((OUT / f"{phase}.log").read_text(encoding="utf-8"), phase)
+            run_smoke_phase(port, phase, test_env)
             if phase == "before-restart":
                 restart_obs(name)
-        version = command(
-            name, "dpkg-query", "-W", "-f=${Version}", "obs-studio", capture_output=True, text=True
-        ).stdout
-        evidence = {
-            "completed_at_utc": datetime.datetime.now(datetime.UTC).isoformat(),
-            "source_sha256": source_digest(ROOT),
-            "base_image": image,
-            "base_image_id": inspected["Image"],
-            "obs_debian_package": version,
-            "host_mounts": [],
-            "host_bind": "127.0.0.1",
-            "phases": [
-                "authenticated discovery and scene/event checks",
-                "stop and restart",
-                "authenticated discovery and scene/event checks after restart",
-            ],
-            "streaming_started": False,
-            "recording_started": False,
-            "limitation": "Restart smoke uses fresh scoped connections; reconnect-loop and in-flight race behavior are covered by scripted tests.",
-        }
+        version = query_obs_version(name)
+        evidence = build_evidence(image, inspected["Image"], version)
     finally:
         remove_container(name)
-    if evidence is not None:
-        evidence["container_removed"] = True
-        (OUT / "evidence.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
-        print(
-            f"Real OBS {version} smoke passed before and after restart. Evidence: {OUT}", flush=True
-        )
+    evidence["container_removed"] = True
+    (OUT / "evidence.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
+    print(f"Real OBS {version} smoke passed before and after restart. Evidence: {OUT}", flush=True)
 
 
 if __name__ == "__main__":

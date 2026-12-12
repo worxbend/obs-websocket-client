@@ -896,7 +896,7 @@ class SessionSuite extends FunSuite:
     assertEquals(PasswordProvider.fixedNonBlank(value = Some(" secret ")).password(), Right(Some(" secret ")))
 
   test("event subscription masks combine with a bitwise union"):
-    val meters = EventSubscriptions.fromLong(value = 1L << 16).toOption.get
+    val meters = EventSubscriptions.fromLong(value = 1L << 16).rightValue
     assertEquals((EventSubscriptions.normal | meters).value, EventSubscriptions.normal.value | (1L << 16))
     assertEquals(EventSubscriptions.none | EventSubscriptions.none, EventSubscriptions.none)
 

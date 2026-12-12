@@ -1,7 +1,9 @@
 """Test smoke-run safety and evidence parsing without Docker or a live OBS process."""
 
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -95,3 +97,99 @@ class RealObsSmokeTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 smoke.remove_container("owned")
         self.assertEqual(run.call_args_list[-1].args[0], ["docker", "rm", "--force", "owned"])
+
+    def test_start_container_and_provision_helpers_execute_expected_boundaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            with (
+                patch.object(smoke, "OUT", out),
+                patch.object(smoke, "run") as run_mock,
+                patch.object(smoke, "inspect_container", return_value=({"Image": "img"}, 44551)),
+                patch.object(smoke, "command") as command_mock,
+                patch.object(smoke, "write_config") as config_mock,
+                patch.object(smoke, "wait_for_xvfb") as xvfb_mock,
+                patch.object(smoke, "start_obs") as obs_mock,
+            ):
+                inspected, port = smoke.start_container("obs-test", "debian:13-slim")
+                smoke.provision_obs_container("obs-test", "pw-secret")
+
+            self.assertEqual((inspected, port), ({"Image": "img"}, 44551))
+            self.assertEqual(run_mock.call_count, 2)
+            self.assertTrue((out / "install.log").exists())
+            self.assertEqual(command_mock.call_count, 3)
+            self.assertEqual(config_mock.call_count, 3)
+            xvfb_mock.assert_called_once_with("obs-test")
+            obs_mock.assert_called_once_with("obs-test")
+
+    def test_build_test_env_and_evidence_capture_smoke_metadata(self):
+        env = smoke.build_test_env(44551, "pw-secret")
+        self.assertEqual(env["OBS_INTEGRATION_DISPOSABLE"], "true")
+        self.assertEqual(env["OBS_INTEGRATION_SCENE_MUTATIONS"], "true")
+        self.assertEqual(env["OBS_WS_URL"], "ws://127.0.0.1:44551")
+        self.assertEqual(env["OBS_WS_PASSWORD"], "pw-secret")
+
+        with patch.object(smoke, "source_digest", return_value="deadbeef"):
+            evidence = smoke.build_evidence("debian:13-slim", "sha256:abc", "32.0.1")
+
+        self.assertEqual(evidence["source_sha256"], "deadbeef")
+        self.assertEqual(evidence["base_image"], "debian:13-slim")
+        self.assertEqual(evidence["base_image_id"], "sha256:abc")
+        self.assertEqual(evidence["obs_debian_package"], "32.0.1")
+        self.assertEqual(evidence["host_mounts"], [])
+        self.assertEqual(evidence["host_bind"], "127.0.0.1")
+        self.assertFalse(evidence["streaming_started"])
+        self.assertFalse(evidence["recording_started"])
+
+    def test_main_runs_two_phases_cleans_up_and_writes_evidence(self):
+        def fake_run(_args, **kwargs):
+            kwargs["stdout"].write(MARKERS + "\n[info] Tests: 0 failed, 0 ignored, 4 total\n")
+            return SimpleNamespace(returncode=0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            with (
+                patch.object(smoke, "OUT", out),
+                patch.object(smoke.signal, "signal"),
+                patch.object(
+                    smoke, "start_container", return_value=({"Image": "sha256:img"}, 44551)
+                ),
+                patch.object(smoke, "provision_obs_container") as provision_mock,
+                patch.object(smoke, "wait_ready"),
+                patch.object(smoke, "run", side_effect=fake_run),
+                patch.object(smoke, "restart_obs") as restart_mock,
+                patch.object(smoke, "query_obs_version", return_value="32.0.1"),
+                patch.object(smoke, "source_digest", return_value="digest-1"),
+                patch.object(smoke, "remove_container") as remove_mock,
+            ):
+                smoke.main()
+
+            provision_mock.assert_called_once()
+            restart_mock.assert_called_once()
+            remove_mock.assert_called_once()
+            self.assertTrue((out / "before-restart.log").exists())
+            self.assertTrue((out / "after-restart.log").exists())
+            evidence = json.loads((out / "evidence.json").read_text(encoding="utf-8"))
+            self.assertTrue(evidence["container_removed"])
+            self.assertEqual(evidence["obs_debian_package"], "32.0.1")
+            self.assertEqual(evidence["source_sha256"], "digest-1")
+
+    def test_main_removes_container_and_omits_evidence_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            stale_evidence = out / "evidence.json"
+            stale_evidence.write_text("{}", encoding="utf-8")
+            with (
+                patch.object(smoke, "OUT", out),
+                patch.object(smoke.signal, "signal"),
+                patch.object(
+                    smoke, "start_container", return_value=({"Image": "sha256:img"}, 44551)
+                ),
+                patch.object(smoke, "provision_obs_container"),
+                patch.object(smoke, "run_smoke_phase", side_effect=RuntimeError("phase failed")),
+                patch.object(smoke, "remove_container") as remove_mock,
+                self.assertRaisesRegex(RuntimeError, "phase failed"),
+            ):
+                smoke.main()
+
+            remove_mock.assert_called_once()
+            self.assertFalse(stale_evidence.exists())

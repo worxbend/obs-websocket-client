@@ -35,13 +35,51 @@ final private[client] class SessionLogic(
     subscribers:    Map[String, Subscriber] = Map.empty,
     diagnostics:    DiagnosticRegistry = DiagnosticRegistry(),
   )
+  final private class Counters:
+    private var sentMessages: Long        = 0L
+    private var sentBytes: Long           = 0L
+    private var receivedMessages: Long    = 0L
+    private var receivedBytes: Long       = 0L
+    private var completedRequests: Long   = 0L
+    private var failedRequests: Long      = 0L
+    private var receivedEvents: Long      = 0L
+    private var requestElapsedNanos: Long = 0L
+
+    def recordTraffic(direction: TrafficDirection, bytes: Int): Unit = direction match
+      case TrafficDirection.Sent =>
+        sentMessages += 1L
+        sentBytes += bytes
+      case TrafficDirection.Received =>
+        receivedMessages += 1L
+        receivedBytes += bytes
+
+    def recordRequestFinished(elapsedNanos: Long, outcome: DiagnosticOutcome): Unit =
+      completedRequests += 1L
+      failedRequests += (if outcome == DiagnosticOutcome.Succeeded then 0L else 1L)
+      requestElapsedNanos += elapsedNanos
+
+    def recordEvent(): Unit =
+      receivedEvents += 1L
+
+    def snapshot: SessionStats =
+      SessionStats(
+        sentMessages        = sentMessages,
+        sentBytes           = sentBytes,
+        receivedMessages    = receivedMessages,
+        receivedBytes       = receivedBytes,
+        completedRequests   = completedRequests,
+        failedRequests      = failedRequests,
+        receivedEvents      = receivedEvents,
+        requestElapsedNanos = requestElapsedNanos,
+      )
+
   private var state = State()
   // Only field initializers read authenticationPassword, so the constructor parameter is not retained as a field. The
   // copy below lives until the Identify message is built and then drops, keeping the plaintext out of long-lived state.
   private val credentialsExposed: Boolean      = config.plaintextCredentialsExposed(password = authenticationPassword)
   private var identifyPassword: Option[String] = authenticationPassword
-  // Own var, off State: per-frame counters must not copy State.
-  private var stats = SessionStats()
+  // Actor-confined counters avoid per-frame and per-event SessionStats copies.
+  private val counters = new Counters
 
   def phase: ConnectionState = state.phase
 
@@ -65,9 +103,9 @@ final private[client] class SessionLogic(
       state.pending.values.foreach(pending =>
         pending.reply.trySend(Left(pendingFailure(pending = pending, error = error))).discard
       )
-      state.subscribers.values.foreach(_.channel.errorOrClosed(SessionTerminated(error)).discard)
+      state.subscribers.values.foreach(_.channel.errorOrClosed(SessionTerminated(error = error)).discard)
       identified.trySendOrClosed(Left(error)).discard
-      outgoing.errorOrClosed(SessionTerminated(error)).discard
+      outgoing.errorOrClosed(SessionTerminated(error = error)).discard
       // Terminal phases are entered directly from any phase; the transition table is deliberately not consulted.
       state = state.copy(
         phase       = terminal,
@@ -90,17 +128,14 @@ final private[client] class SessionLogic(
     */
   private def terminated: Boolean = state.failure.nonEmpty
 
-  def statistics: SessionStats = stats
+  def statistics: SessionStats = counters.snapshot
 
-  private def publish(event: SessionDiagnostic): Unit = state.diagnostics.publish(event = event)
+  private def publish(event: => SessionDiagnostic): Unit =
+    if state.diagnostics.entries.nonEmpty then state.diagnostics.publish(event = event)
 
   def traffic(direction: TrafficDirection, bytes: Int): Unit =
-    stats = direction match
-      case TrafficDirection.Sent =>
-        stats.copy(sentMessages = stats.sentMessages + 1, sentBytes = stats.sentBytes + bytes)
-      case TrafficDirection.Received =>
-        stats.copy(receivedMessages = stats.receivedMessages + 1, receivedBytes = stats.receivedBytes + bytes)
-    publish(event = SessionDiagnostic.Traffic(direction = direction, bytes = bytes))
+    counters.recordTraffic(direction = direction, bytes = bytes)
+    publish(event                    = SessionDiagnostic.Traffic(direction = direction, bytes = bytes))
 
   /** A transport-level receive failure carries no frame bytes: classify the close code, then fail the session. */
   def transportFailed(error: ObsError): Unit =
@@ -120,13 +155,8 @@ final private[client] class SessionLogic(
         false
 
   def requestFinished(requestType: String, id: String, elapsedNanos: Long, outcome: DiagnosticOutcome): Unit =
-    val failed = if outcome == DiagnosticOutcome.Succeeded then 0L else 1L
-    stats = stats.copy(
-      completedRequests   = stats.completedRequests + 1,
-      failedRequests      = stats.failedRequests + failed,
-      requestElapsedNanos = stats.requestElapsedNanos + elapsedNanos,
-    )
-    publish(event =
+    counters.recordRequestFinished(elapsedNanos = elapsedNanos, outcome = outcome)
+    publish(event                               =
       SessionDiagnostic.RequestFinished(
         requestType  = requestType,
         requestId    = id,
@@ -337,19 +367,40 @@ final private[client] class SessionLogic(
       eventData <- SessionWire.eventData(event = data)
       decoded   <- Event.decode(eventType = eventType, data = eventData).left.map(malformed)
     yield
-      stats = stats.copy(receivedEvents = stats.receivedEvents + 1)
+      counters.recordEvent()
       deliverEvent(eventType = eventType, eventData = eventData, decoded = decoded)
 
-  private def deliverEvent(eventType: String, eventData: JsonObject, decoded: Event): Unit = state.subscribers.foreach:
-    (id, subscriber) =>
+  private def deliverEvent(eventType: String, eventData: JsonObject, decoded: Event): Unit =
+    if state.subscribers.nonEmpty then
+      deliverToSubscribers(eventType = eventType, eventData = eventData, decoded = decoded)
+
+  private def deliverToSubscribers(eventType: String, eventData: JsonObject, decoded: Event): Unit =
+    var rawEvent: Option[UnknownEvent] = None
+    val entries                        = state.subscribers.iterator
+    while entries.hasNext do
+      val (id, subscriber) = entries.next()
       if subscriber.types.isEmpty || subscriber.types.contains(eventType) then
         val delivered = subscriber.representation match
           case EventRepresentation.Typed => decoded
-          case EventRepresentation.Raw   => UnknownEvent(eventType = eventType, eventData = eventData)
-        subscriber.channel.trySendOrClosed(delivered) match
-          case true             => ()
-          case false            => onFull(id = id, subscriber = subscriber, delivered = delivered)
-          case _: ChannelClosed => state = state.copy(subscribers = state.subscribers - id)
+          case EventRepresentation.Raw   =>
+            rawEvent match
+              case Some(existing) => existing
+              case None           =>
+                val created = rawRepresentation(eventType = eventType, eventData = eventData, decoded = decoded)
+                rawEvent = Some(created)
+                created
+        deliverToSubscriber(id = id, subscriber = subscriber, delivered = delivered)
+
+  private def rawRepresentation(eventType: String, eventData: JsonObject, decoded: Event): UnknownEvent =
+    decoded match
+      case existing: UnknownEvent => existing
+      case _                      => UnknownEvent(eventType = eventType, eventData = eventData)
+
+  private def deliverToSubscriber(id: String, subscriber: Subscriber, delivered: Event): Unit =
+    subscriber.channel.trySendOrClosed(delivered) match
+      case true             => ()
+      case false            => onFull(id = id, subscriber = subscriber, delivered = delivered)
+      case _: ChannelClosed => state = state.copy(subscribers = state.subscribers - id)
 
   /** Apply the subscriber's overflow policy to an event its full buffer just refused. */
   private def onFull(id: String, subscriber: Subscriber, delivered: Event): Unit = subscriber.policy match

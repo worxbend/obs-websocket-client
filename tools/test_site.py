@@ -1,10 +1,22 @@
 import re
+import tempfile
 import unittest
 from hashlib import sha256
 from html.parser import HTMLParser
 from pathlib import Path
 
-from build_site import ROOT, code_html, inline, markdown, target
+from build_site import (
+    GUIDE_PAGES,
+    MODULES,
+    ROOT,
+    code_html,
+    doc_jars,
+    html_filename,
+    inline,
+    layout,
+    markdown,
+    target,
+)
 
 
 class Tags(HTMLParser):
@@ -112,3 +124,31 @@ class SiteTests(unittest.TestCase):
     def test_link_target_allows_one_level_of_nested_parentheses(self):
         url = "https://en.wikipedia.org/wiki/OBS_(disambiguation)"
         self.assertIn(f'href="{url}"', inline(f"[OBS]({url})"))
+
+    def test_html_filename_maps_readme_to_index_and_preserves_other_slugs(self):
+        self.assertEqual(html_filename("README"), "index.html")
+        self.assertEqual(html_filename("guides/backends"), "guides/backends.html")
+        self.assertEqual(GUIDE_PAGES["docs/README.md"], "index.html")
+        self.assertEqual(GUIDE_PAGES["docs/guides/backends.md"], "guides/backends.html")
+
+    def test_layout_renders_guide_and_module_links_with_expected_skip_target(self):
+        html = layout("Home", "README", "<p>Body</p>")
+        self.assertIn('<a class="skip" href="index.html#content">', html)
+        self.assertIn('<a href="index.html" aria-current="page">Home</a>', html)
+        for module in MODULES:
+            self.assertIn(f'<a href="api/{module}/index.html">{module} API</a>', html)
+
+        not_found = layout("Page not found", "README", "<p>Missing</p>", "404.html")
+        self.assertIn('<a class="skip" href="404.html#content">', not_found)
+
+    def test_doc_jars_accepts_all_modules_and_rejects_mismatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            args = []
+            for module in MODULES:
+                jar = Path(directory) / f"{module}.jar"
+                jar.write_bytes(b"")
+                args.append(f"{module}={jar}")
+            resolved = doc_jars(args)
+            self.assertEqual(set(resolved), set(MODULES))
+            with self.assertRaises(SystemExit):
+                doc_jars(args[:-1])

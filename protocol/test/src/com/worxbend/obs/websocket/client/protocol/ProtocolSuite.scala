@@ -313,3 +313,107 @@ class ProtocolSuite extends FunSuite:
       JsonObject(fields = Map("items" -> JsonValue.Bool(value = false))).array(name = "items"),
       Left(ProtocolError(path = "items", message = "Expected array")),
     )
+
+  test("scalar and nested array codecs preserve order, round-trip, and exact failure paths"):
+    val numCodec = ValueCodec.array(element = ValueCodec.number)
+    val nums     = Vector(BigDecimal(1), BigDecimal(2.5))
+    assertEquals(numCodec.decode(value = numCodec.encode(value = nums), path = "ns"), Right(nums))
+    assertEquals(
+      numCodec.decode(
+        value = JsonValue.Arr(value = Vector(JsonValue.Num(value = BigDecimal(1)), JsonValue.Str(value = "x"))),
+        path  = "ns",
+      ),
+      Left(ProtocolError(path = "ns[1]", message = "Expected number")),
+    )
+
+    val boolCodec = ValueCodec.array(element = ValueCodec.boolean)
+    val bools     = Vector(true, false)
+    assertEquals(boolCodec.decode(value = boolCodec.encode(value = bools), path = "bs"), Right(bools))
+    assertEquals(
+      boolCodec.decode(
+        value = JsonValue.Arr(value = Vector(JsonValue.Bool(value = true), JsonValue.Num(value = BigDecimal(0)))),
+        path  = "bs",
+      ),
+      Left(ProtocolError(path = "bs[1]", message = "Expected boolean")),
+    )
+
+    val jsonListCodec = ValueCodec.array(element = ValueCodec.json)
+    val rawValues     = Vector(JsonValue.Null, JsonValue.Str(value = "ok"))
+    assertEquals(jsonListCodec.decode(value = jsonListCodec.encode(value = rawValues), path = "js"), Right(rawValues))
+
+    val jsonMatrixCodec = ValueCodec.array(element = ValueCodec.jsonArray)
+    val rows            = Vector(Vector(JsonValue.Num(value = BigDecimal(1))), Vector.empty)
+    assertEquals(jsonMatrixCodec.decode(value = jsonMatrixCodec.encode(value = rows), path = "ja"), Right(rows))
+    assertEquals(
+      jsonMatrixCodec.decode(
+        value = JsonValue.Arr(value = Vector(JsonValue.Arr(value = Vector.empty), JsonValue.Null)),
+        path  = "ja",
+      ),
+      Left(ProtocolError(path = "ja[1]", message = "Expected array")),
+    )
+
+    val matrixCodec = ValueCodec.array(element = numCodec)
+    val matrix      = Vector(Vector(BigDecimal(1), BigDecimal(2)), Vector.empty)
+    assertEquals(matrixCodec.decode(value = matrixCodec.encode(value = matrix), path = "m"), Right(matrix))
+    assertEquals(
+      matrixCodec.decode(value = JsonValue.Null, path = "m"),
+      Left(ProtocolError(path = "m", message = "Expected array")),
+    )
+    assertEquals(
+      matrixCodec.decode(
+        value = JsonValue.Arr(value = Vector(JsonValue.Arr(value = Vector.empty), JsonValue.Null)),
+        path  = "m",
+      ),
+      Left(ProtocolError(path = "m[1]", message = "Expected array")),
+    )
+    assertEquals(
+      matrixCodec.decode(
+        value = JsonValue.Arr(value =
+          Vector(
+            JsonValue.Arr(value = Vector(JsonValue.Num(value = BigDecimal(0)))),
+            JsonValue.Arr(value =
+              Vector(
+                JsonValue.Num(value = BigDecimal(1)),
+                JsonValue.Num(value = BigDecimal(2)),
+                JsonValue.Str(value = "bad"),
+              )
+            ),
+          )
+        ),
+        path = "m",
+      ),
+      Left(ProtocolError(path = "m[1][2]", message = "Expected number")),
+    )
+
+    val cubeCodec =
+      ValueCodec.array(element = ValueCodec.array(element = ValueCodec.array(element = ValueCodec.string)))
+    val cubeBad = JsonValue.Arr(value =
+      Vector(
+        JsonValue.Arr(value =
+          Vector(
+            JsonValue.Arr(value = Vector(JsonValue.Str(value = "ok"))),
+            JsonValue.Arr(value = Vector(JsonValue.Str(value = "ok"), JsonValue.Bool(value = false))),
+          )
+        )
+      )
+    )
+    assertEquals(
+      cubeCodec.decode(value = cubeBad, path = "cube"),
+      Left(ProtocolError(path = "cube[0][1][1]", message = "Expected string")),
+    )
+
+    val objMatrixCodec = ValueCodec.array(element = ValueCodec.array(element = ValueCodec.obj))
+    val objMatrix      = JsonValue.Arr(value =
+      Vector(
+        JsonValue.Arr(value =
+          Vector(
+            JsonObject(fields = Map("flag" -> JsonValue.Bool(value = true))),
+            JsonObject(fields = Map("flag" -> JsonValue.Num(value = BigDecimal(1)))),
+          )
+        )
+      )
+    )
+    assertEquals(
+      objMatrixCodec.decode(value = objMatrix, path = "matrix").flatMap(_(0)(1).boolean(name = "flag")),
+      Left(ProtocolError(path = "matrix[0][1].flag", message = "Expected boolean")),
+    )

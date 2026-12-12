@@ -10,8 +10,7 @@ class ReconnectSuite extends FunSuite:
   private val transient = ObsError.Transport(message = "temporary")
   private val policy    = ReconnectPolicy
     .create(maxRetries = 3, initialDelay = 1.millis, maxDelay = 4.millis, jitterFraction = 0.0)
-    .toOption
-    .get
+    .rightValue
   private val immediate = ReconnectTiming(nextJitter = () => 0.5, sleep = _ => (), monotonicNanos = () => 0L)
 
   private class Peer extends ObsTransport:
@@ -30,7 +29,7 @@ class ReconnectSuite extends FunSuite:
     private def emit(op: Int, data: JsonObject): Unit =
       inbound.send(Right(Protocol.encode(message = WireMessage(op = op, data = data))))
     def send(text: String): Either[ObsError, Unit] =
-      val message = Protocol.decode(text = text).toOption.get
+      val message = Protocol.decode(text = text).rightValue
       messages = messages :+ message
       message.op match
         case 1 =>
@@ -103,7 +102,7 @@ class ReconnectSuite extends FunSuite:
       ReconnectPolicy.create(resetAfter = (-1L).nanos),
       invalid(message                   = "Reconnect stability duration must be nonnegative"),
     )
-    assertEquals(ReconnectPolicy.create(resetAfter = Duration.Zero).toOption.get.resetAfter, Duration.Zero)
+    assertEquals(ReconnectPolicy.create(resetAfter = Duration.Zero).rightValue.resetAfter, Duration.Zero)
     List(Double.NaN, Double.PositiveInfinity, -0.1, 1.1).foreach: fraction =>
       assertEquals(
         ReconnectPolicy.create(jitterFraction = fraction),
@@ -111,7 +110,7 @@ class ReconnectSuite extends FunSuite:
       )
 
   test("reconnect policy defaults and rendering"):
-    val defaults = ReconnectPolicy.create().toOption.get
+    val defaults = ReconnectPolicy.create().rightValue
     assertEquals(defaults.maxRetries, 5)
     assertEquals(defaults.initialDelay, 250.millis)
     assertEquals(defaults.maxDelay, 10.seconds)
@@ -131,8 +130,7 @@ class ReconnectSuite extends FunSuite:
   test("full reconnect jitter spans zero to twice the base delay"):
     val fullJitter = ReconnectPolicy
       .create(maxRetries = 3, initialDelay = 1.millis, maxDelay = 4.millis, jitterFraction = 1.0)
-      .toOption
-      .get
+      .rightValue
     assertEquals(fullJitter.delay(retry = 0, sample = 0.0), Right(Duration.Zero))
     assertEquals(fullJitter.delay(retry = 0, sample = 1.0), Right(2.millis))
 
@@ -182,7 +180,7 @@ class ReconnectSuite extends FunSuite:
         Right(Some(s"password-$passwordReads"))
     var notices  = Vector.empty[ReconnectNotice]
     var previous = Option.empty[ObsSession]
-    val desired  = EventSubscriptions.fromLong(value = 65536).toOption.get
+    val desired  = EventSubscriptions.fromLong(value = 65536).rightValue
     val result   = runReconnect(
       connector = connector,
       config    = ObsConfig(passwordProvider = credentials),
@@ -190,10 +188,10 @@ class ReconnectSuite extends FunSuite:
     ): (generation, session) =>
       if generation.value == 1 then
         previous = Some(session)
-        val error = session.rawRequest(requestType = "Mutate").swap.toOption.get
+        val error = session.rawRequest(requestType = "Mutate").leftValue
         ReconnectDecision.Retry(cause = error, desiredSubscriptions = desired)
       else
-        assertEquals(previous.get.state, Left(ObsError.Closed))
+        assertEquals(previous.getOrElse(fail(message = "missing previous session")).state, Left(ObsError.Closed))
         ReconnectDecision.Complete(value = generation.value)
     assertEquals(result, Right(2L))
     assertEquals(passwordReads, 2)
@@ -275,8 +273,7 @@ class ReconnectSuite extends FunSuite:
     var notices   = Vector.empty[ReconnectNotice]
     val noRetries = ReconnectPolicy
       .create(maxRetries = 0, initialDelay = 1.millis, maxDelay = 4.millis, jitterFraction = 0.0)
-      .toOption
-      .get
+      .rightValue
     val result =
       runReconnect(connector = connector, policy = noRetries, onNotice = notice => notices = notices :+ notice):
         (_, _) =>
@@ -386,7 +383,7 @@ class ReconnectSuite extends FunSuite:
 
   test("zero stability duration explicitly preserves legacy immediate reset behavior"):
     val connector = new Connector
-    val legacy    = ReconnectPolicy.create(maxRetries = 1, resetAfter = Duration.Zero).toOption.get
+    val legacy    = ReconnectPolicy.create(maxRetries = 1, resetAfter = Duration.Zero).rightValue
     val result    = runReconnect(connector = connector, policy = legacy): (generation, _) =>
       if generation.value <= 3 then
         ReconnectDecision.Retry(cause       = transient, desiredSubscriptions = ObsConfig().eventSubscriptions)

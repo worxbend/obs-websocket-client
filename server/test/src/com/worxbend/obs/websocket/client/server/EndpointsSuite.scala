@@ -189,8 +189,8 @@ class EndpointsSuite extends munit.FunSuite:
 
   test("slow upgrade and handshake leave only the current total budget for discovery"):
     def serve(socket: java.net.Socket): Unit =
-      ox.sleep(350.millis)
-      delayedHandshake(socket               = socket, identifiedDelay = 350.millis)
+      ox.sleep(500.millis)
+      delayedHandshake(socket               = socket, identifiedDelay = 500.millis)
       val _               = LocalWebSocketPeer.receive(socket = socket) // Startup GetVersion; never answer it.
       LocalWebSocketPeer.expectClose(socket = socket)
       assertEquals(socket.getInputStream.read(), -1)
@@ -201,12 +201,12 @@ class EndpointsSuite extends munit.FunSuite:
           uri               = uri,
           connectionTimeout = 5.seconds,
           handshakeTimeout  = 5.seconds,
-          requestTimeout    = 1.second,
+          requestTimeout    = 2.seconds,
           shutdownTimeout   = 100.millis,
         )
       ).version()
       val elapsed = (System.nanoTime() - started).nanos
-      assert(elapsed < 1500.millis, s"Discovery must not receive a fresh total budget: $elapsed")
+      assert(elapsed < 2800.millis, s"Discovery must not receive a fresh total budget: $elapsed")
       response
     assertEquals(result, Left(ObsError.Timeout(operation = "version")))
 

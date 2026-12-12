@@ -57,6 +57,20 @@ class ObjectModelSuite extends FunSuite:
       .decode(value = JsonValue.Arr(value = Vector(item, malformed)), path = "sceneItems")
     assertEquals(decoded.failure.path, "sceneItems[1].sceneItemTransform.alignment")
 
+  test("InputVolumeMeter reports nested channel-level element paths across repeated decodes"):
+    val valid  = fixtures.obj(name = "InputVolumeMeter").orFail.obj(name = "valid").orFail
+    val first  = InputVolumeMeter.codec.decode(value = valid, path = "payload").orFail
+    val second = InputVolumeMeter.codec.decode(value = valid, path = "payload").orFail
+    assertEquals(first, second)
+    val badLevels = JsonValue.Arr(value =
+      Vector(JsonValue.Arr(value = Vector(JsonValue.Num(value = BigDecimal(0.5)), JsonValue.Str(value = "bad"))))
+    )
+    val failed = InputVolumeMeter.codec.decode(
+      value = valid.copy(fields = valid.fields.updated("inputLevelsMul", badLevels)),
+      path  = "payload",
+    )
+    assertEquals(failed, Left(ProtocolError(path = "payload.inputLevelsMul[0][1]", message = "Expected number")))
+
   test("synthetic pre-UUID and current scene payloads decode without claiming live compatibility"):
     val old = JsonObject(fields =
       Map("sceneName" -> JsonValue.Str(value = "Main"), "sceneIndex" -> JsonValue.Num(value = BigDecimal(0)))

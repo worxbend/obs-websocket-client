@@ -1,6 +1,6 @@
 package com.worxbend.obs.websocket.client.transport
 
-import com.worxbend.obs.websocket.client.ObsError
+import com.worxbend.obs.websocket.client.{rightValue, ObsError}
 import munit.FunSuite
 
 class HandshakeHeadersSuite extends FunSuite:
@@ -8,8 +8,8 @@ class HandshakeHeadersSuite extends FunSuite:
 
   test("upgrade headers accept HTTP token names and visible ASCII values"):
     val headers = HandshakeHeaders.create(entries = Vector("Authorization" -> "Bearer secret", "X-Trace" -> "\tvalue"))
-    assertEquals(headers.toOption.get.entries.size, 2)
-    assertEquals(headers.toOption.get.toString, "HandshakeHeaders(<redacted>)")
+    assertEquals(headers.rightValue.entries.size, 2)
+    assertEquals(headers.rightValue.toString, "HandshakeHeaders(<redacted>)")
     assertEquals(HandshakeHeaders.empty.entries, Vector.empty)
 
   test("upgrade headers compare by entries and keep equal hash codes"):

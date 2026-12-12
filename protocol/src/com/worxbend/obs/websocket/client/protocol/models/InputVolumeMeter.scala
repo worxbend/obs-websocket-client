@@ -14,6 +14,9 @@ final class InputVolumeMeter private (
   override def toString: String            = s"InputVolumeMeter($raw)"
 
 object InputVolumeMeter:
+  private val levelsCodec: ValueCodec[Vector[Vector[BigDecimal]]] =
+    ValueCodec.array(element = ValueCodec.array(element = ValueCodec.number))
+
   /** Codec over a JSON object; a non-object value or a failing field yields Left at the caller's path. Encoding
     * returns `raw` unchanged.
     */
@@ -25,11 +28,8 @@ object InputVolumeMeter:
   def decode(data: JsonObject): Either[ProtocolError, InputVolumeMeter] =
     for
       inputName      <- data.required(name = "inputName", codec = ValueCodec.string)
-      inputLevelsMul <- data.required(
-                          name  = "inputLevelsMul",
-                          codec = ValueCodec.array(element = ValueCodec.array(element = ValueCodec.number)),
-                        )
-      inputUuid <- data.field(name = "inputUuid", codec = ValueCodec.string, nullable = true)
+      inputLevelsMul <- data.required(name = "inputLevelsMul", codec = levelsCodec)
+      inputUuid      <- data.field(name = "inputUuid", codec = ValueCodec.string, nullable = true)
     yield new InputVolumeMeter(
       raw            = data,
       inputName      = inputName,
