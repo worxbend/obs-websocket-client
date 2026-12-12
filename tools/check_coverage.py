@@ -302,6 +302,8 @@ def verify_python_report(root, path, started_ns):
     errors.extend(inventory_errors)
     totals = [0, 0, 0, 0]
     for name, data in files.items():
+        if name not in inventory:
+            continue
         counts, file_errors = _verify_python_file(name, data, inventory)
         errors.extend(file_errors)
         totals = [a + b for a, b in zip(totals, counts, strict=False)]

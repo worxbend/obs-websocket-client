@@ -13,10 +13,11 @@ import scala.jdk.DurationConverters.*
   * `ObsConfig.connectionTimeout`, is clamped to OkHttp's representable range of 1 ms to `Int.MaxValue` ms rather than
   * rejected.
   *
-  * A caller-built OkHttp client passed through `SttpObsClient.withBackend` gets none of this hardening: it must disable
-  * `followRedirects` and `followSslRedirects`, and must strip `Sec-WebSocket-Extensions` from the request and the
-  * response with an application interceptor (OkHttp skips network interceptors on WebSocket calls). Otherwise
-  * redirects are followed and `maxMessageBytes` measures inflated bytes.
+  * A caller-built OkHttp client passed through `SttpObsClient.withBackend` gets none of this hardening automatically;
+  * pass its `OkHttpClient.Builder` through `OkHttpClientOptions.harden` (or `configure` to also apply these proxy and
+  * deadline settings) before calling `.build()`. Otherwise redirects are followed and `maxMessageBytes` measures
+  * inflated bytes, because OkHttp skips network interceptors on WebSocket calls and `Sec-WebSocket-Extensions` must be
+  * stripped from the request and the response by an application interceptor.
   *
   * @param proxy
   *   Proxy passed to `OkHttpClient.Builder.proxy`; `None` keeps OkHttp's default proxy selection.
@@ -41,23 +42,35 @@ final case class OkHttpClientOptions(
       Left(ObsError.InvalidConfiguration(message = "OkHttp client deadlines must be positive"))
     else Right(this)
 
+  /** Applies `OkHttpClientOptions.harden` along with `connectionTimeout`, `proxy`, and configured deadlines onto
+    * `builder`, returning `builder` so custom TLS or socket options can be chained before `build()`.
+    */
+  def configure(builder: OkHttpClient.Builder, connectionTimeout: FiniteDuration): OkHttpClient.Builder =
+    import OkHttpClientOptions.{harden, javaDeadline}
+    val hardened = harden(builder = builder).connectTimeout(javaDeadline(duration = connectionTimeout))
+    proxy.foreach(value => hardened.proxy(value))
+    readTimeout.foreach(value => hardened.readTimeout(javaDeadline(duration = value)))
+    writeTimeout.foreach(value => hardened.writeTimeout(javaDeadline(duration = value)))
+    callTimeout.foreach(value => hardened.callTimeout(javaDeadline(duration = value)))
+    hardened
+
   private[okhttp] def build(connectionTimeout: FiniteDuration): OkHttpClient =
-    import OkHttpClientOptions.{javaDeadline, RefuseExtensions}
-    val builder = new OkHttpClient.Builder()
-      .connectTimeout(javaDeadline(duration = connectionTimeout))
-      .followRedirects(false)
-      .followSslRedirects(false)
-      .addInterceptor(RefuseExtensions)
-    proxy.foreach(value => builder.proxy(value))
-    readTimeout.foreach(value => builder.readTimeout(javaDeadline(duration = value)))
-    writeTimeout.foreach(value => builder.writeTimeout(javaDeadline(duration = value)))
-    callTimeout.foreach(value => builder.callTimeout(javaDeadline(duration = value)))
-    builder.build()
+    configure(builder = new OkHttpClient.Builder(), connectionTimeout = connectionTimeout).build()
 
   override def toString: String =
     s"OkHttpClientOptions(proxy=<redacted>, readTimeout=$readTimeout, writeTimeout=$writeTimeout, callTimeout=$callTimeout)"
 
 object OkHttpClientOptions:
+  /** Disables redirect following and strips `Sec-WebSocket-Extensions` on `builder` so a custom `OkHttpClient` passed
+    * through `SttpObsClient.withBackend` keeps the same redirect and `maxMessageBytes` guarantees as `OkHttpObsClient`.
+    */
+  def harden(builder: OkHttpClient.Builder): OkHttpClient.Builder =
+    val hardened = builder
+      .followRedirects(false)
+      .followSslRedirects(false)
+    if !hardened.interceptors().contains(RefuseExtensions) then hardened.addInterceptor(RefuseExtensions)
+    else hardened
+
   /** Clamps a positive deadline into the range OkHttp can represent. OkHttp truncates every timeout to whole
     * milliseconds, where 0 means "no timeout", so a sub-millisecond deadline would silently become infinite; it also
     * rejects values above `Int.MaxValue` milliseconds (about 24.8 days) with `IllegalArgumentException`.

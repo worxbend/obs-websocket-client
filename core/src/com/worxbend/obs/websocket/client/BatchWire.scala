@@ -1,5 +1,7 @@
 package com.worxbend.obs.websocket.client
 
+import scala.annotation.tailrec
+
 import com.worxbend.obs.websocket.client.protocol.{JsonObject, JsonValue}
 
 /** Pure validation of submitted positions, identities and halted-result sequences. */
@@ -32,18 +34,27 @@ private[client] object BatchWire:
     requests: Vector[PreparedRequest],
     results:  Vector[JsonValue],
   ): Either[ObsError, Vector[BatchResult]] =
-    requests.zipWithIndex.foldLeft[Either[ObsError, Vector[BatchResult]]](Right(Vector.empty)):
-      case (acc, (request, index)) =>
-        acc.flatMap: values =>
-          decodeEntry(request = request, index = index, raw = results.lift(index)).map(values :+ _)
+    val entries = Vector.newBuilder[BatchResult]
+    entries.sizeHint(requests.size)
+    @tailrec def loop(index: Int): Either[ObsError, Vector[BatchResult]] =
+      if index == requests.size then Right(entries.result())
+      else if index < results.size then
+        decodeEntry(request = requests(index), index = index, raw = results(index)) match
+          case Right(entry) =>
+            val _ = entries += entry
+            loop(index = index + 1)
+          case Left(error) => Left(error)
+      else
+        val _ = entries += BatchResult.NotExecuted(requestType = requests(index).requestType)
+        loop(index = index + 1)
+    loop(index = 0)
 
   private def decodeEntry(
     request: PreparedRequest,
     index:   Int,
-    raw:     Option[JsonValue],
+    raw:     JsonValue,
   ): Either[ObsError, BatchResult] = raw match
-    case None                     => Right(BatchResult.NotExecuted(requestType = request.requestType))
-    case Some(result: JsonObject) =>
+    case result: JsonObject =>
       SessionWire.responseData(data = result, expectedType = request.requestType, id = s"batch:$index") match
         case Left(error: ObsError.MalformedPayload) => Left(error)
         case response => Right(BatchResult.Completed(requestType = request.requestType, result = response))

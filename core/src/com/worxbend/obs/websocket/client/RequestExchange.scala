@@ -17,32 +17,29 @@ final private[client] class RequestExchange(
   ids:          CorrelationIds,
 ):
   def run(
-    requestType:      String,
-    responseOpcode:   Int,
-    options:          RequestOptions,
-    postRegistration: ObsError => ObsError = identity,
+    requestType:  String,
+    responseKind: ResponseKind,
+    options:      RequestOptions,
   )(message: String => WireMessage): Either[ObsError, JsonObject] =
     options.deadline(default = config.requestTimeout).flatMap: budget =>
       val started = dependencies.nanoTime()
       ids.next(seed = dependencies.nextRequestId()).flatMap: id =>
         exchange(
-          id               = id,
-          requestType      = requestType,
-          responseOpcode   = responseOpcode,
-          budget           = budget,
-          started          = started,
-          postRegistration = postRegistration,
-          message          = message,
+          id           = id,
+          requestType  = requestType,
+          responseKind = responseKind,
+          budget       = budget,
+          started      = started,
+          message      = message,
         )
 
   private def exchange(
-    id:               String,
-    requestType:      String,
-    responseOpcode:   Int,
-    budget:           FiniteDuration,
-    started:          Long,
-    postRegistration: ObsError => ObsError,
-    message:          String => WireMessage,
+    id:           String,
+    requestType:  String,
+    responseKind: ResponseKind,
+    budget:       FiniteDuration,
+    started:      Long,
+    message:      String => WireMessage,
   ): Either[ObsError, JsonObject] =
     val reply = Channel.buffered[Either[ObsError, JsonObject]](1)
     // The actor publishes admission separately: an interrupted ask may still have admitted a request.
@@ -62,15 +59,15 @@ final private[client] class RequestExchange(
                              .askOrClosed(f =
                                state =>
                                  registerInActor(
-                                   state          = state,
-                                   id             = id,
-                                   requestType    = requestType,
-                                   responseOpcode = responseOpcode,
-                                   prepared       = prepared,
-                                   reply          = reply,
-                                   admission      = admission,
-                                   started        = started,
-                                   budget         = budget,
+                                   state        = state,
+                                   id           = id,
+                                   requestType  = requestType,
+                                   responseKind = responseKind,
+                                   prepared     = prepared,
+                                   reply        = reply,
+                                   admission    = admission,
+                                   started      = started,
+                                   budget       = budget,
                                  )
                              )
                              .flatMap(_ => reply.receive())
@@ -83,7 +80,7 @@ final private[client] class RequestExchange(
       val mayHaveRegistered = registered || (submitted && admitted.isEmpty)
       completed.left.map:
         case error @ (ObsError.Transport(_, _) | ObsError.Timeout(_) | ObsError.Closed) if mayHaveRegistered =>
-          postRegistration(error)
+          responseKind.inFlightFailure(error = error)
         case error => error
     finally
       cleanup(
@@ -97,15 +94,15 @@ final private[client] class RequestExchange(
       )
 
   private def registerInActor(
-    state:          SessionLogic,
-    id:             String,
-    requestType:    String,
-    responseOpcode: Int,
-    prepared:       WireMessage,
-    reply:          Channel[Either[ObsError, JsonObject]],
-    admission:      Channel[Boolean],
-    started:        Long,
-    budget:         FiniteDuration,
+    state:        SessionLogic,
+    id:           String,
+    requestType:  String,
+    responseKind: ResponseKind,
+    prepared:     WireMessage,
+    reply:        Channel[Either[ObsError, JsonObject]],
+    admission:    Channel[Boolean],
+    started:      Long,
+    budget:       FiniteDuration,
   ): Either[ObsError, Unit] =
     val registration =
       if dependencies.nanoTime() - started >= budget.toNanos then Left(ObsError.Timeout(operation = requestType))
@@ -113,7 +110,7 @@ final private[client] class RequestExchange(
         state.register(
           id          = id,
           requestType = requestType,
-          opcode      = responseOpcode,
+          kind        = responseKind,
           message     = prepared,
           reply       = reply,
         )

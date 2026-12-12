@@ -2,7 +2,6 @@ package com.worxbend.obs.websocket.client.examples
 
 import com.worxbend.obs.websocket.client.ObsConfig
 import com.worxbend.obs.websocket.client.transport.sttp.{rightValue, LocalWebSocketPeer}
-import java.io.ByteArrayOutputStream
 import java.net.Socket
 import munit.FunSuite
 
@@ -16,19 +15,14 @@ class QuickstartSuite extends FunSuite:
     LocalWebSocketPeer.identify(socket = socket)
     val kinds = Vector.newBuilder[String]
     for _ <- ExpectedRequests do
-      val request = LocalWebSocketPeer.receiveMessage(socket = socket).data
-      val kind    = request.string(name = "requestType").rightValue
+      val request = LocalWebSocketPeer.receiveMessage(socket = socket)
+      val kind    = request.data.string(name = "requestType").rightValue
       kinds += kind
-      val id   = request.string(name = "requestId").rightValue
       val data = if kind == "GetVersion" then
         """{"obsVersion":"32.0","obsWebSocketVersion":"5.7.0","rpcVersion":1,"availableRequests":["GetVersion","GetSceneList"],"supportedImageFormats":["png"],"platform":"linux","platformDescription":"test peer"}"""
       else
         """{"currentProgramSceneName":null,"currentProgramSceneUuid":null,"currentPreviewSceneName":null,"currentPreviewSceneUuid":null,"scenes":[]}"""
-      LocalWebSocketPeer.send(
-        socket = socket,
-        text   =
-          s"""{"op":7,"d":{"requestType":"$kind","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":$data}}""",
-      )
+      LocalWebSocketPeer.respond(socket = socket, request = request, responseData = data)
     assertEquals(kinds.result(), ExpectedRequests)
     LocalWebSocketPeer.expectClose(socket = socket)
 
@@ -38,26 +32,20 @@ class QuickstartSuite extends FunSuite:
     assertEquals(result.map((version, scenes) => (version.obsVersion, scenes.scenes.size)), Right(("32.0", 0)))
 
   test("CLI reports discovery without mutating OBS"):
-    val out    = new ByteArrayOutputStream
-    val err    = new ByteArrayOutputStream
-    val status = LocalWebSocketPeer.run(server = serve): uri =>
-      Console.withOut(out):
-        Console.withErr(err):
-          Quickstart.execute(args = Array(uri), environment = Map.empty)
+    val (status, stdout, stderr) = LocalWebSocketPeer.run(server = serve): uri =>
+      CliProcess.captureConsole:
+        Quickstart.execute(args = Array(uri), environment = Map.empty)
     assertEquals(status, 0)
-    assertEquals(err.toString("UTF-8"), "")
-    assertEquals(out.toString("UTF-8"), s"OBS 32.0: 0 scenes${System.lineSeparator}")
+    assertEquals(stderr, "")
+    assertEquals(stdout, s"OBS 32.0: 0 scenes${System.lineSeparator}")
 
   test("CLI reports invalid input without attempting a socket"):
-    val out = new ByteArrayOutputStream
-    val err = new ByteArrayOutputStream
-    Console.withOut(out):
-      Console.withErr(err):
-        assertEquals(Quickstart.execute(args = Array("invalid"), environment = Map.empty), 1)
-    assertEquals(out.toString("UTF-8"), "")
-    val failure = err.toString("UTF-8")
-    assert(failure.startsWith("OBS connection failed: "), failure)
-    assert(failure.contains("InvalidConfiguration"), failure)
+    val (status, stdout, stderr) = CliProcess.captureConsole:
+      Quickstart.execute(args = Array("invalid"), environment = Map.empty)
+    assertEquals(status, 1)
+    assertEquals(stdout, "")
+    assert(stderr.startsWith("OBS connection failed: "), stderr)
+    assert(stderr.contains("InvalidConfiguration"), stderr)
 
   test("configuration delegates to the shared CLI resolution"):
     val args        = Array("ws://example.test:4455")

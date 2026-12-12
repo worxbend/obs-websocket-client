@@ -140,7 +140,7 @@ final class ObsSession private[client] (
     data:        JsonObject = JsonObject.empty,
     options:     RequestOptions = RequestOptions(),
   ): Either[ObsError, JsonObject] =
-    exchanges.run(requestType = requestType, responseOpcode = SessionWire.Op.RequestResponse, options = options): id =>
+    exchanges.run(requestType = requestType, responseKind = ResponseKind.Request, options = options): id =>
       SessionWire.request(requestType = requestType, id = id, data = data)
 
   /** Queue a server subscription change. Success means queued; the uncorrelated Identified acknowledgement is validated
@@ -255,10 +255,9 @@ final class ObsSession private[client] (
     // so the exchange conservatively wraps failures whenever admission may already have happened.
     val response =
       exchanges.run(
-        requestType      = "RequestBatch",
-        responseOpcode   = SessionWire.Op.RequestBatchResponse,
-        options          = options,
-        postRegistration = ObsError.AmbiguousBatchOutcome(_),
+        requestType  = "RequestBatch",
+        responseKind = ResponseKind.Batch,
+        options      = options,
       ): id =>
         SessionWire.requestBatch(
           id            = id,

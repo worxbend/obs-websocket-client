@@ -258,14 +258,30 @@ class PekkoLifetimeSuite extends FunSuite:
   test("native inbound bounding retains limit plus one char of a streamed message and passes small ones whole"):
     val system = ActorSystem("pekko-native-inbound-bound")
     try
-      given Materializer                     = Materializer(system)
-      def bounded(message: Message): Message =
+      given Materializer                                           = Materializer(system)
+      def bounded(maxMessageBytes: Int, message: Message): Message =
         PekkoRunner.await(future =
-          Source.single(message).via(PekkoConnectionFactory.boundIncoming(maxMessageBytes = 8)).runWith(Sink.head)
+          Source
+            .single(message)
+            .via(PekkoConnectionFactory.boundIncoming(maxMessageBytes = maxMessageBytes))
+            .runWith(Sink.head)
         )
-      assertEquals(bounded(TextMessage(Source(List.fill(100)("abc")))), TextMessage.Strict("abcabcabc"))
-      assertEquals(bounded(TextMessage(Source(List("ab", "cd")))), TextMessage.Strict("abcd"))
-      assertEquals(bounded(BinaryMessage(Source.single(ByteString(1, 2)))), BinaryMessage.Strict(ByteString.empty))
+      assertEquals(
+        bounded(maxMessageBytes = 8, message = TextMessage(Source(List.fill(100)("abc")))),
+        TextMessage.Strict("abcabcabc"),
+      )
+      assertEquals(
+        bounded(maxMessageBytes = 8, message = TextMessage(Source(List("ab", "cd")))),
+        TextMessage.Strict("abcd"),
+      )
+      assertEquals(
+        bounded(maxMessageBytes = Int.MaxValue, message = TextMessage(Source(List("ab", "cd")))),
+        TextMessage.Strict("abcd"),
+      )
+      assertEquals(
+        bounded(maxMessageBytes = 8, message = BinaryMessage(Source.single(ByteString(1, 2)))),
+        BinaryMessage.Strict(ByteString.empty),
+      )
     finally OwnedActorSystem.shutdown(system = system)
 
   test("awaiting native termination ignores a failed stream outcome"):

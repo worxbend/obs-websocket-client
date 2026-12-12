@@ -46,7 +46,63 @@ class SessionLogicSuite extends FunSuite:
     )
     def reply(): Channel[Either[ObsError, JsonObject]] = Channel.buffered(1)
     def register(id: String, channel: Channel[Either[ObsError, JsonObject]]): Either[ObsError, Unit] =
-      logic.register(id = id, requestType = "Echo", opcode = 7, message = request(id = id), reply = channel)
+      logic.register(
+        id          = id,
+        requestType = "Echo",
+        kind        = ResponseKind.Request,
+        message     = request(id = id),
+        reply       = channel,
+      )
+    def subscribe(id: String, channel: Channel[Event]): Either[ObsError, Unit] =
+      logic.subscribe(
+        id             = id,
+        channel        = channel,
+        types          = Set.empty,
+        policy         = OverflowPolicy.Fail,
+        representation = EventRepresentation.Typed,
+        dropped        = new AtomicLong(0L),
+      )
+    def subscribeRaw(id: String, channel: Channel[Event]): Either[ObsError, Unit] =
+      logic.subscribe(
+        id             = id,
+        channel        = channel,
+        types          = Set.empty,
+        policy         = OverflowPolicy.Fail,
+        representation = EventRepresentation.Raw,
+        dropped        = new AtomicLong(0L),
+      )
+    def subscribeDropNewest(id: String, channel: Channel[Event], dropped: AtomicLong): Either[ObsError, Unit] =
+      logic.subscribe(
+        id             = id,
+        channel        = channel,
+        types          = Set.empty,
+        policy         = OverflowPolicy.DropNewest,
+        representation = EventRepresentation.Typed,
+        dropped        = dropped,
+      )
+    def diagnosticChannel(id: String)(using munit.Location): Channel[SessionDiagnostic] =
+      val channel = Channel.buffered[SessionDiagnostic](1)
+      assertEquals(
+        logic.subscribeDiagnostics(id = id, channel = channel, dropped = new AtomicLong(0L)),
+        Right(()),
+      )
+      channel
+
+  private def failHello(data: JsonObject)(using munit.Location): Either[ObsError, ConnectionMetadata] =
+    val h = new Harness
+    assertEquals(h.logic.incoming(message = WireMessage(op = 0, data = data)), false)
+    assertEquals(h.logic.phase, ConnectionState.Failed)
+    h.identified.receive()
+
+  private def assertMalformedHello(data: JsonObject, expectedPath: String)(using munit.Location): Unit =
+    failHello(data = data) match
+      case Left(ObsError.MalformedPayload(path, _)) if path == expectedPath => ()
+      case other => fail(s"Expected MalformedPayload at $expectedPath, got $other")
+
+  private def greetingFor(uri: String, password: Option[String])(using munit.Location): Option[SessionDiagnostic] =
+    val h = new Harness(config = ObsConfig(uri = uri), password = password)
+    h.ready()
+    h.diagnosticChannel(id = "observer").tryReceive()
 
   test("duplicate request cleanup preserves original owner; bounded writer rejects extra requests"):
     val h = new Harness
@@ -72,26 +128,9 @@ class SessionLogicSuite extends FunSuite:
     h.ready()
     val original  = Channel.buffered[Event](1)
     val duplicate = Channel.buffered[Event](1)
+    assertEquals(h.subscribe(id = "same", channel = original), Right(()))
     assertEquals(
-      h.logic.subscribe(
-        id             = "same",
-        channel        = original,
-        types          = Set.empty,
-        policy         = OverflowPolicy.Fail,
-        representation = EventRepresentation.Typed,
-        dropped        = new AtomicLong(0L),
-      ),
-      Right(()),
-    )
-    assertEquals(
-      h.logic.subscribe(
-        id             = "same",
-        channel        = duplicate,
-        types          = Set.empty,
-        policy         = OverflowPolicy.Fail,
-        representation = EventRepresentation.Typed,
-        dropped        = new AtomicLong(0L),
-      ),
+      h.subscribe(id = "same", channel = duplicate),
       Left(ObsError.InternalError(message = "Duplicate subscription ID")),
     )
     h.logic.unsubscribe(id = "same", owner = duplicate)
@@ -115,17 +154,7 @@ class SessionLogicSuite extends FunSuite:
     val h = new Harness
     h.ready()
     val events = Channel.buffered[Event](1)
-    assertEquals(
-      h.logic.subscribe(
-        id             = "s",
-        channel        = events,
-        types          = Set.empty,
-        policy         = OverflowPolicy.Fail,
-        representation = EventRepresentation.Typed,
-        dropped        = new AtomicLong(0L),
-      ),
-      Right(()),
-    )
+    assertEquals(h.subscribe(id = "s", channel = events), Right(()))
     events.done()
     h.logic
       .incoming(
@@ -146,17 +175,7 @@ class SessionLogicSuite extends FunSuite:
     h.ready()
     val events  = Channel.buffered[Event](1)
     val dropped = new AtomicLong(0L)
-    assertEquals(
-      h.logic.subscribe(
-        id             = "s",
-        channel        = events,
-        types          = Set.empty,
-        policy         = OverflowPolicy.DropNewest,
-        representation = EventRepresentation.Typed,
-        dropped        = dropped,
-      ),
-      Right(()),
-    )
+    assertEquals(h.subscribeDropNewest(id = "s", channel = events, dropped = dropped), Right(()))
     val frame = WireMessage(
       op   = 5,
       data =
@@ -169,61 +188,38 @@ class SessionLogicSuite extends FunSuite:
     assertEquals(dropped.get(), 1L)
 
   test("a hello missing every required field fails the handshake"):
-    val h = new Harness
     // A failing frame tells the reader to stop consuming.
-    assertEquals(h.logic.incoming(message = WireMessage(op = 0, data = empty)), false)
-    assertEquals(h.logic.phase, ConnectionState.Failed)
-    h.identified.receive() match
-      case Left(ObsError.MalformedPayload("rpcVersion", _)) => ()
-      case other => fail(s"Expected MalformedPayload at rpcVersion, got $other")
+    assertMalformedHello(data = empty, expectedPath = "rpcVersion")
 
   test("a hello without the server version fails the handshake"):
-    val h = new Harness
-    assertEquals(h.logic.incoming(message = WireMessage(op = 0, data = obj("rpcVersion" -> number(value = 1)))), false)
-    assertEquals(h.logic.phase, ConnectionState.Failed)
-    h.identified.receive() match
-      case Left(ObsError.MalformedPayload("obsWebSocketVersion", _)) => ()
-      case other => fail(s"Expected MalformedPayload at obsWebSocketVersion, got $other")
+    assertMalformedHello(data = obj("rpcVersion" -> number(value = 1)), expectedPath = "obsWebSocketVersion")
 
   test("a hello with a non-object authentication block fails the handshake"):
-    val h    = new Harness
     val data = obj(
       "rpcVersion"          -> number(value = 1),
       "obsWebSocketVersion" -> JsonValue.Str(value = "5"),
       "authentication"      -> JsonValue.Str(value = "invalid"),
     )
-    assertEquals(h.logic.incoming(message = WireMessage(op = 0, data = data)), false)
-    assertEquals(h.logic.phase, ConnectionState.Failed)
     assertEquals(
-      h.identified.receive(),
+      failHello(data = data),
       Left(ObsError.MalformedPayload(path = "authentication", message = "Expected authentication object")),
     )
 
   test("a hello with an empty authentication block fails the handshake"):
-    val h    = new Harness
     val data = obj(
       "rpcVersion"          -> number(value = 1),
       "obsWebSocketVersion" -> JsonValue.Str(value = "5"),
       "authentication"      -> empty,
     )
-    assertEquals(h.logic.incoming(message = WireMessage(op = 0, data = data)), false)
-    assertEquals(h.logic.phase, ConnectionState.Failed)
-    h.identified.receive() match
-      case Left(ObsError.MalformedPayload("salt", _)) => ()
-      case other                                      => fail(s"Expected MalformedPayload at salt, got $other")
+    assertMalformedHello(data = data, expectedPath = "salt")
 
   test("a hello with authentication missing the challenge fails the handshake"):
-    val h    = new Harness
     val data = obj(
       "rpcVersion"          -> number(value = 1),
       "obsWebSocketVersion" -> JsonValue.Str(value = "5"),
       "authentication"      -> obj("salt" -> JsonValue.Str(value = "s")),
     )
-    assertEquals(h.logic.incoming(message = WireMessage(op = 0, data = data)), false)
-    assertEquals(h.logic.phase, ConnectionState.Failed)
-    h.identified.receive() match
-      case Left(ObsError.MalformedPayload("challenge", _)) => ()
-      case other => fail(s"Expected MalformedPayload at challenge, got $other")
+    assertMalformedHello(data = data, expectedPath = "challenge")
 
   test("messages after handshake failure and close are rejected"):
     val h = new Harness
@@ -265,7 +261,7 @@ class SessionLogicSuite extends FunSuite:
       e.logic.incoming(message = WireMessage(op = 5, data = data)).discard
       assertEquals(e.logic.phase, ConnectionState.Failed)
 
-  test("mismatched response opcode fails pending request"):
+  test("mismatched response opcode fails pending request or batch"):
     val h = new Harness
     h.ready()
     val reply = h.reply()
@@ -273,6 +269,33 @@ class SessionLogicSuite extends FunSuite:
     h.logic.incoming(message = WireMessage(op = 9, data = obj("requestId" -> JsonValue.Str(value = "a")))).discard
     assert(reply.receive().left.exists(_.isInstanceOf[ObsError.MalformedPayload]))
     assertEquals(h.logic.phase, ConnectionState.Failed)
+
+    val batchHarness = new Harness
+    batchHarness.ready()
+    val batchReply   = batchHarness.reply()
+    val batchMessage = WireMessage(op = 8, data = obj("requestId" -> JsonValue.Str(value = "b")))
+    assertEquals(
+      batchHarness.logic.register(
+        id          = "b",
+        requestType = "RequestBatch",
+        kind        = ResponseKind.Batch,
+        message     = batchMessage,
+        reply       = batchReply,
+      ),
+      Right(()),
+    )
+    batchHarness.logic
+      .incoming(message = WireMessage(op = 7, data = obj("requestId" -> JsonValue.Str(value = "b"))))
+      .discard
+    assertEquals(
+      batchReply.receive(),
+      Left(
+        ObsError.AmbiguousBatchOutcome(
+          cause = ObsError.MalformedPayload(path = "op", message = "Response opcode does not match request")
+        )
+      ),
+    )
+    assertEquals(batchHarness.logic.phase, ConnectionState.Failed)
 
   test("a valid response envelope returns its omitted data as empty"):
     assertEquals(SessionWire.responseData(data = okResponse, expectedType = "Echo", id = "a"), Right(empty))
@@ -352,7 +375,7 @@ class SessionLogicSuite extends FunSuite:
       h.logic.register(
         id          = "batch",
         requestType = "RequestBatch",
-        opcode      = 9,
+        kind        = ResponseKind.Batch,
         message     = batchMessage,
         reply       = batchReply,
       ),
@@ -411,17 +434,7 @@ class SessionLogicSuite extends FunSuite:
     val h = new Harness
     h.ready()
     val events = Channel.buffered[Event](1)
-    assertEquals(
-      h.logic.subscribe(
-        id             = "s",
-        channel        = events,
-        types          = Set.empty,
-        policy         = OverflowPolicy.Fail,
-        representation = EventRepresentation.Typed,
-        dropped        = new AtomicLong(0L),
-      ),
-      Right(()),
-    )
+    assertEquals(h.subscribe(id = "s", channel = events), Right(()))
     h.logic
       .incoming(message =
         WireMessage(
@@ -528,43 +541,23 @@ class SessionLogicSuite extends FunSuite:
     val remote = ObsConfig(uri = "ws://obs.internal.example:4455")
     val h      = new Harness(config = remote, password = Some(syntheticPassword))
     h.ready()
-    val first  = Channel.buffered[SessionDiagnostic](1)
-    val second = Channel.buffered[SessionDiagnostic](1)
-    assertEquals(h.logic.subscribeDiagnostics(id = "one", channel = first, dropped = new AtomicLong(0L)), Right(()))
-    assertEquals(h.logic.subscribeDiagnostics(id = "two", channel = second, dropped = new AtomicLong(0L)), Right(()))
+    val first  = h.diagnosticChannel(id = "one")
+    val second = h.diagnosticChannel(id = "two")
     assertEquals(first.tryReceive(), Some(SessionDiagnostic.PlaintextCredentials))
     assertEquals(second.tryReceive(), Some(SessionDiagnostic.PlaintextCredentials))
 
   test("a password over plaintext ws to a loopback host does not warn"):
     for uri <- Vector("ws://localhost:4455", "ws://127.0.0.1:4455", "ws://[::1]:4455") do
-      val h = new Harness(config = ObsConfig(uri = uri), password = Some(syntheticPassword))
-      h.ready()
-      val channel = Channel.buffered[SessionDiagnostic](1)
-      assertEquals(
-        h.logic.subscribeDiagnostics(id = "observer", channel = channel, dropped = new AtomicLong(0L)),
-        Right(()),
-      )
-      assertEquals(channel.tryReceive(), None, s"$uri must not warn")
+      assertEquals(greetingFor(uri = uri, password = Some(syntheticPassword)), None, s"$uri must not warn")
 
   test("a password over encrypted wss to a remote host does not warn"):
-    val h = new Harness(config = ObsConfig(uri = "wss://obs.internal.example:4455"), password = Some(syntheticPassword))
-    h.ready()
-    val channel = Channel.buffered[SessionDiagnostic](1)
     assertEquals(
-      h.logic.subscribeDiagnostics(id = "observer", channel = channel, dropped = new AtomicLong(0L)),
-      Right(()),
+      greetingFor(uri = "wss://obs.internal.example:4455", password = Some(syntheticPassword)),
+      None,
     )
-    assertEquals(channel.tryReceive(), None)
 
   test("plaintext ws to a remote host without a password does not warn"):
-    val h = new Harness(config = ObsConfig(uri = "ws://obs.internal.example:4455"))
-    h.ready()
-    val channel = Channel.buffered[SessionDiagnostic](1)
-    assertEquals(
-      h.logic.subscribeDiagnostics(id = "observer", channel = channel, dropped = new AtomicLong(0L)),
-      Right(()),
-    )
-    assertEquals(channel.tryReceive(), None)
+    assertEquals(greetingFor(uri = "ws://obs.internal.example:4455", password = None), None)
 
   test("normal close reports Closed and keeps terminal diagnostic loss counts"):
     val h = new Harness
@@ -580,8 +573,7 @@ class SessionLogicSuite extends FunSuite:
     assertEquals(events.receive(), SessionDiagnostic.Traffic(direction = TrafficDirection.Sent, bytes = 1))
     val closed = new Harness
     closed.ready()
-    val channel = Channel.buffered[SessionDiagnostic](1)
-    closed.logic.subscribeDiagnostics(id = "observer", channel = channel, dropped = new AtomicLong(0L)).rightValue
+    val channel = closed.diagnosticChannel(id = "observer")
     closed.logic.close()
     assertEquals(channel.receive(), SessionDiagnostic.StateChanged(state = ConnectionState.Closed))
 
@@ -605,16 +597,7 @@ class SessionLogicSuite extends FunSuite:
       val id      = s"losses-$index"
       val events  = Channel.buffered[Event](1)
       val dropped = new AtomicLong(0L)
-      h.logic
-        .subscribe(
-          id             = id,
-          channel        = events,
-          types          = Set.empty,
-          policy         = OverflowPolicy.DropNewest,
-          representation = EventRepresentation.Typed,
-          dropped        = dropped,
-        )
-        .rightValue
+      h.subscribeDropNewest(id = id, channel = events, dropped = dropped).rightValue
       assert(h.logic.incoming(message = frame))
       assert(h.logic.incoming(message = frame))
       h.logic.unsubscribe(id = id, owner = events)
@@ -626,39 +609,9 @@ class SessionLogicSuite extends FunSuite:
     val rawFirst  = Channel.buffered[Event](2)
     val rawSecond = Channel.buffered[Event](2)
     val typed     = Channel.buffered[Event](2)
-    assertEquals(
-      h.logic.subscribe(
-        id             = "raw-1",
-        channel        = rawFirst,
-        types          = Set.empty,
-        policy         = OverflowPolicy.Fail,
-        representation = EventRepresentation.Raw,
-        dropped        = new AtomicLong(0L),
-      ),
-      Right(()),
-    )
-    assertEquals(
-      h.logic.subscribe(
-        id             = "raw-2",
-        channel        = rawSecond,
-        types          = Set.empty,
-        policy         = OverflowPolicy.Fail,
-        representation = EventRepresentation.Raw,
-        dropped        = new AtomicLong(0L),
-      ),
-      Right(()),
-    )
-    assertEquals(
-      h.logic.subscribe(
-        id             = "typed",
-        channel        = typed,
-        types          = Set.empty,
-        policy         = OverflowPolicy.Fail,
-        representation = EventRepresentation.Typed,
-        dropped        = new AtomicLong(0L),
-      ),
-      Right(()),
-    )
+    assertEquals(h.subscribeRaw(id = "raw-1", channel = rawFirst), Right(()))
+    assertEquals(h.subscribeRaw(id = "raw-2", channel = rawSecond), Right(()))
+    assertEquals(h.subscribe(id = "typed", channel = typed), Right(()))
     val typedFrame = WireMessage(
       op   = 5,
       data = obj("eventIntent" -> number(value = 1), "eventType" -> JsonValue.Str(value = "ExitStarted")),
@@ -702,10 +655,6 @@ class SessionLogicSuite extends FunSuite:
   test("transition publishes StateChanged when a diagnostic subscriber is registered"):
     val h = new Harness
     h.ready()
-    val events = Channel.buffered[SessionDiagnostic](1)
-    assertEquals(
-      h.logic.subscribeDiagnostics(id = "observer", channel = events, dropped = new AtomicLong(0L)),
-      Right(()),
-    )
+    val events = h.diagnosticChannel(id = "observer")
     h.logic.transition(to = ConnectionState.Closing)
     assertEquals(events.receive(), SessionDiagnostic.StateChanged(state = ConnectionState.Closing))

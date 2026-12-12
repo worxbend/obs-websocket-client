@@ -15,7 +15,7 @@ final private[client] class SessionLogic(
 ):
   private case class Pending(
     requestType: String,
-    opcode:      Int,
+    kind:        ResponseKind,
     message:     WireMessage,
     reply:       Channel[Either[ObsError, JsonObject]],
   )
@@ -101,7 +101,7 @@ final private[client] class SessionLogic(
       if error == ObsError.Closed then state.diagnostics.close()
       else state.diagnostics.fail(error = error)
       state.pending.values.foreach(pending =>
-        pending.reply.trySend(Left(pendingFailure(pending = pending, error = error))).discard
+        pending.reply.trySend(Left(pending.kind.inFlightFailure(error = error))).discard
       )
       state.subscribers.values.foreach(_.channel.errorOrClosed(SessionTerminated(error = error)).discard)
       identified.trySendOrClosed(Left(error)).discard
@@ -113,11 +113,6 @@ final private[client] class SessionLogic(
         pending     = Map.empty,
         subscribers = Map.empty,
       )
-
-  /** An admitted batch may have run some entries before the session ended, so its failure is always ambiguous. */
-  private def pendingFailure(pending: Pending, error: ObsError): ObsError =
-    if pending.opcode == SessionWire.Op.RequestBatchResponse then ObsError.AmbiguousBatchOutcome(cause = error)
-    else error
 
   def close(): Unit =
     // fail is idempotent, so a prior failure keeps Failed visible; the guard only skips a redundant call.
@@ -207,7 +202,7 @@ final private[client] class SessionLogic(
   def register(
     id:          String,
     requestType: String,
-    opcode:      Int,
+    kind:        ResponseKind,
     message:     WireMessage,
     reply:       Channel[Either[ObsError, JsonObject]],
   ): Either[ObsError, Unit] =
@@ -219,7 +214,7 @@ final private[client] class SessionLogic(
         state = state.copy(pending =
           state.pending.updated(
             id,
-            Pending(requestType = requestType, opcode = opcode, message = message, reply = reply),
+            Pending(requestType = requestType, kind = kind, message = message, reply = reply),
           )
         )
         queue(message = message) match
@@ -351,12 +346,13 @@ final private[client] class SessionLogic(
           case Some(pending) => deliverResponse(id = id, pending = pending, message = message)
 
   private def deliverResponse(id: String, pending: Pending, message: WireMessage): Either[ObsError, Unit] =
-    if pending.opcode != message.op then
+    if pending.kind.opcode != message.op then
       Left(ObsError.MalformedPayload(path = "op", message = "Response opcode does not match request"))
     else
-      val result =
-        if message.op == SessionWire.Op.RequestBatchResponse then Right(message.data)
-        else SessionWire.responseData(data = message.data, expectedType = pending.requestType, id = id)
+      val result = pending.kind match
+        case ResponseKind.Request =>
+          SessionWire.responseData(data = message.data, expectedType = pending.requestType, id = id)
+        case ResponseKind.Batch => Right(message.data)
       state = state.copy(pending = state.pending - id)
       pending.reply.trySend(result).discard
       Right(())

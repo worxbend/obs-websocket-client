@@ -211,12 +211,24 @@ class RequestBoundarySuite extends FunSuite:
     val oldReply     = Channel.buffered[Either[ObsError, JsonObject]](1)
     val currentReply = Channel.buffered[Either[ObsError, JsonObject]](1)
     assertEquals(
-      logic.register(id = "same", requestType = "GetVersion", opcode = 7, message = old, reply = oldReply),
+      logic.register(
+        id          = "same",
+        requestType = "GetVersion",
+        kind        = ResponseKind.Request,
+        message     = old,
+        reply       = oldReply,
+      ),
       Right(()),
     )
     logic.cancel(id = "same", owner = oldReply)
     assertEquals(
-      logic.register(id = "same", requestType = "GetVersion", opcode = 7, message = current, reply = currentReply),
+      logic.register(
+        id          = "same",
+        requestType = "GetVersion",
+        kind        = ResponseKind.Request,
+        message     = current,
+        reply       = currentReply,
+      ),
       Right(()),
     )
     assert(!logic.canSend(message = old))

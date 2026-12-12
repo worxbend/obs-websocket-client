@@ -3,11 +3,20 @@ package com.worxbend.obs.websocket.client.transport.pekko
 import com.worxbend.obs.websocket.client.reconnect.{ReconnectDecision, ReconnectPolicy}
 import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
+import java.util.concurrent.{CompletableFuture, ConcurrentLinkedQueue, TimeUnit}
+import java.util.concurrent.atomic.AtomicBoolean
 import munit.FunSuite
+import scala.concurrent.{ExecutionContext, Future, Promise}
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
+import sttp.capabilities.pekko.PekkoStreams
 import sttp.client4.pekkohttp.PekkoHttpBackend
+import sttp.client4.testing.{ResponseStub, StubBody, WebSocketStreamBackendStub}
+import sttp.client4.{GenericRequest, Response, WebSocketStreamBackend}
+import sttp.model.Headers
 import sttp.model.Uri.UriContext
+import sttp.monad.{FutureMonad, MonadError}
+import sttp.ws.{WebSocket, WebSocketFrame}
 
 /** Pekko-specific client cases; the cross-backend wire contract lives in [[PekkoContractSuite]]. */
 class PekkoObsClientSuite extends FunSuite:
@@ -219,3 +228,57 @@ class PekkoObsClientSuite extends FunSuite:
     finally
       gate.release(10)
       val _ = PekkoRunner.await(future = wedged.whenTerminated)
+
+  final private class LateSocket(events: ConcurrentLinkedQueue[String]) extends WebSocket[Future]:
+    override def receive(): Future[WebSocketFrame] = Future.failed(new UnsupportedOperationException)
+    override def send(frame: WebSocketFrame, isContinuation: Boolean): Future[Unit] =
+      Future.successful:
+        val event = frame match
+          case _: WebSocketFrame.Close => "close-sent"
+          case _                       => "other-sent"
+        val _ = events.add(event)
+    override def isOpen(): Future[Boolean]          = Future.successful(true)
+    override val upgradeHeaders: Headers            = Headers(Nil)
+    implicit override val monad: MonadError[Future] = new FutureMonad()(using ExecutionContext.parasitic)
+
+  private def stubBackend(
+    respond: GenericRequest[?, ?] => Future[Response[StubBody]]
+  ): WebSocketStreamBackend[Future, PekkoStreams] =
+    WebSocketStreamBackendStub
+      .asynchronousFuture[PekkoStreams](using ExecutionContext.parasitic)
+      .whenAnyRequest
+      .thenRespondF(respond)
+
+  test("injected backend closes and aborts a late socket resolved after connectionTimeout without invoking use"):
+    val events    = new ConcurrentLinkedQueue[String]()
+    val socket    = new LateSocket(events = events)
+    val useCalled = new AtomicBoolean(false)
+    val backend   = stubBackend: _ =>
+      val delayed = Promise[Response[StubBody]]()
+      CompletableFuture
+        .delayedExecutor(350, TimeUnit.MILLISECONDS)
+        .execute: () =>
+          val _ = delayed.success(ResponseStub.exact(Right(socket)))
+      delayed.future
+    val result = ox.timeout(5.seconds):
+      PekkoObsClient.withBackend(
+        backend         = backend,
+        config          = ObsConfig(connectionTimeout = 50.millis),
+        abortConnection = () =>
+          val _ = events.add("abort")
+          (),
+      )(_ => useCalled.set(true))
+    assertEquals(result, Left(ObsError.Timeout(operation = "connection")))
+    assert(!useCalled.get(), "Late connection must not invoke the session callback")
+    assertEquals(events.toArray.toList, List[AnyRef]("close-sent", "abort"))
+
+  test("injected backend propagates non-SttpClientException failures unchanged"):
+    val defect  = new IllegalStateException("not a client failure")
+    val backend = stubBackend(respond = _ => Future.failed(defect))
+    val config  = ObsConfig(connectionTimeout = 5.seconds)
+    val abort   = () => fail(message = "No connection acquired on defect")
+    val thrown  = intercept[IllegalStateException]:
+      PekkoObsClient.withBackend(backend = backend, config = config, abortConnection = abort)(_ =>
+        fail(message = "Session callback must not run")
+      )
+    assert(thrown eq defect)

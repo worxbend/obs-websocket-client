@@ -3,6 +3,7 @@ package com.worxbend.obs.websocket.client.transport.okhttp
 import com.worxbend.obs.websocket.client.ObsError
 import java.net.{InetSocketAddress, Proxy}
 import munit.FunSuite
+import okhttp3.OkHttpClient
 import scala.concurrent.duration.*
 
 class OkHttpClientOptionsSuite extends FunSuite:
@@ -59,3 +60,37 @@ class OkHttpClientOptionsSuite extends FunSuite:
     assertEquals(client.connectTimeoutMillis, 1)
     assertEquals(client.callTimeoutMillis, 1)
     assertEquals(client.readTimeoutMillis, Int.MaxValue)
+
+  test("harden disables redirects, adds extension refusal once, and preserves caller settings"):
+    val builder = new OkHttpClient.Builder()
+      .followRedirects(true)
+      .followSslRedirects(true)
+      .retryOnConnectionFailure(false)
+    val once   = OkHttpClientOptions.harden(builder = builder)
+    val twice  = OkHttpClientOptions.harden(builder = once)
+    val client = twice.build()
+    assertEquals(once, builder)
+    assertEquals(twice, builder)
+    assert(!client.followRedirects, "Upgrade redirects must not be followed")
+    assert(!client.followSslRedirects, "Upgrade redirects must not downgrade or cross schemes")
+    assert(!client.retryOnConnectionFailure, "Caller builder settings must stay intact")
+    assertEquals(client.interceptors.size, 1)
+
+  test("configure hardens a caller builder and applies options while preserving untouched knobs"):
+    val callerProxy = new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", 9000))
+    val builder     = new OkHttpClient.Builder()
+      .followRedirects(true)
+      .followSslRedirects(true)
+      .retryOnConnectionFailure(false)
+      .proxy(callerProxy)
+    val configured = OkHttpClientOptions(writeTimeout = Some(3.seconds))
+      .configure(builder = builder, connectionTimeout = 500.micros)
+    val client = configured.build()
+    assertEquals(configured, builder)
+    assert(!client.followRedirects, "Upgrade redirects must not be followed")
+    assert(!client.followSslRedirects, "Upgrade redirects must not downgrade or cross schemes")
+    assert(!client.retryOnConnectionFailure, "Caller builder settings must stay intact")
+    assertEquals(client.proxy, callerProxy)
+    assertEquals(client.connectTimeoutMillis, 1)
+    assertEquals(client.writeTimeoutMillis, 3000)
+    assertEquals(client.interceptors.size, 1)

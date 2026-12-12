@@ -318,6 +318,8 @@ def local_link_error(path, link, uses_site_base):
     else:
         # Guides use the site base; Scaladoc retains relative asset locations.
         destination = (OUT if uses_site_base else path.parent) / relative
+    if not destination.resolve().is_relative_to(OUT.resolve()):
+        return f"{path.name}: escapes site output: {link}"
     if not destination.exists():
         return f"{path.name}: missing {link}"
     return None

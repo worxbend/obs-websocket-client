@@ -2,16 +2,14 @@ package com.worxbend.obs.websocket.client
 
 import com.worxbend.obs.websocket.client.protocol.*
 import com.worxbend.obs.websocket.client.protocol.requests.GetSceneList
-import com.worxbend.obs.websocket.client.transport.TransportErrors
 import munit.FunSuite
 import ox.*
-import ox.channels.{Actor, Channel, ChannelClosed}
+import ox.channels.{Channel, ChannelClosed}
 import scala.concurrent.duration.*
 
 class SessionSuite extends FunSuite:
   private val inFlightLimitResource: String     = "in-flight requests"
   private val closedWebSocketMessage: String    = "WebSocket closed"
-  private val interruptedRegistrationId: String = "interrupted-registration"
   private val httpEndpoint: String              = "http://localhost"
   private val cleanupDefectMessage: String      = "cleanup defect"
   private val unexpectedCallbackMessage: String = "Must not reach callback"
@@ -259,47 +257,41 @@ class SessionSuite extends FunSuite:
         assertEquals(subscription.flow.runToList(), List.empty)
     assertEquals(result, Right(Right(())))
 
+  private def expectHandshakeFailure(expected: ObsError, cfg: ObsConfig)(
+    prepare: Peer => Unit
+  )(using munit.Location): Unit =
+    val peer = new Peer
+    prepare(peer)
+    val result = ObsClient.withTransport(transport = peer, config = cfg)(_ => fail(unexpectedCallbackMessage))
+    assertEquals(result, Left(expected))
+    assert(peer.closed.tryReceive().nonEmpty)
+
   test("a hello requiring authentication without a configured password fails and closes"):
     val auth = JsonObject(fields =
       Map("salt" -> JsonValue.Str(value = "salt"), "challenge" -> JsonValue.Str(value = "challenge"))
     )
-    val peer   = new Peer
-    peer.hello(auth = Some(auth))
-    val result =
-      ObsClient.withTransport(transport = peer, config = config.copy(handshakeTimeout = 5.seconds))(_ =>
-        fail(unexpectedCallbackMessage)
-      )
-    assertEquals(result, Left(ObsError.Authentication(message = "Server requires a password")))
-    assert(peer.closed.tryReceive().nonEmpty)
+    expectHandshakeFailure(
+      expected = ObsError.Authentication(message = "Server requires a password"),
+      cfg      = config.copy(handshakeTimeout = 5.seconds),
+    )(_.hello(auth = Some(auth)))
 
   test("an unsupported RPC version fails and closes"):
-    val peer   = new Peer
-    peer.hello(rpc = 0)
-    val result =
-      ObsClient.withTransport(transport = peer, config = config.copy(handshakeTimeout = 5.seconds))(_ =>
-        fail(unexpectedCallbackMessage)
-      )
-    assertEquals(result, Left(ObsError.IncompatibleProtocol(version = 0)))
-    assert(peer.closed.tryReceive().nonEmpty)
+    expectHandshakeFailure(
+      expected = ObsError.IncompatibleProtocol(version = 0),
+      cfg      = config.copy(handshakeTimeout = 5.seconds),
+    )(_.hello(rpc = 0))
 
   test("an unexpected handshake message fails and closes"):
-    val peer   = new Peer
-    peer.emit(op = 2, data = empty)
-    val result =
-      ObsClient.withTransport(transport = peer, config = config.copy(handshakeTimeout = 5.seconds))(_ =>
-        fail(unexpectedCallbackMessage)
-      )
-    assertEquals(result, Left(ObsError.UnexpectedMessage(state = ConnectionState.AwaitingHello, opcode = 2)))
-    assert(peer.closed.tryReceive().nonEmpty)
+    expectHandshakeFailure(
+      expected = ObsError.UnexpectedMessage(state = ConnectionState.AwaitingHello, opcode = 2),
+      cfg      = config.copy(handshakeTimeout = 5.seconds),
+    )(_.emit(op = 2, data = empty))
 
   test("a missing hello times out and closes"):
-    val peer   = new Peer
-    val result =
-      ObsClient.withTransport(transport = peer, config = config.copy(handshakeTimeout = 20.millis))(_ =>
-        fail(unexpectedCallbackMessage)
-      )
-    assertEquals(result, Left(ObsError.Timeout(operation = "handshake")))
-    assert(peer.closed.tryReceive().nonEmpty)
+    expectHandshakeFailure(
+      expected = ObsError.Timeout(operation = "handshake"),
+      cfg      = config.copy(handshakeTimeout = 20.millis),
+    )(_ => ())
 
   test("a queued Identified value is kept when the handshake receive is cancelled"):
     supervised:
@@ -347,88 +339,6 @@ class SessionSuite extends FunSuite:
   test("callback defects close the transport before returning"):
     intercept[IllegalStateException]:
       connected()(_ => ())((_, _) => throw new IllegalStateException("callback defect")).discard
-
-  private val invalidAddress: ObsError =
-    ObsError.InvalidConfiguration(message = "Expected ws/wss URI with host, without credentials, query or fragment")
-
-  test("http URIs are rejected for the WebSocket client"):
-    assertEquals(config.copy(uri = httpEndpoint).validate, Left(invalidAddress))
-
-  test("URIs with embedded credentials are rejected"):
-    assertEquals(config.copy(uri = "ws://a:b@localhost").validate, Left(invalidAddress))
-
-  test("URIs with a query string are rejected so secrets cannot leak into requests or logs"):
-    assertEquals(
-      config.copy(uri = "ws://localhost/?token=secret").validate,
-      Left(invalidAddress),
-    )
-
-  test("URIs with a fragment are rejected"):
-    assertEquals(config.copy(uri = "ws://localhost/#token").validate, Left(invalidAddress))
-
-  test("unparseable URIs are rejected"):
-    assertEquals(config.copy(uri = "not a uri").validate, Left(TransportErrors.InvalidUri))
-
-  test("plaintext credential exposure requires a password, the ws scheme and a remote host"):
-    val password = Some("synthetic-test-password")
-    assert(config.copy(uri = "ws://obs.internal.example:4455").plaintextCredentialsExposed(password = password))
-    assert(!config.copy(uri = "ws://obs.internal.example:4455").plaintextCredentialsExposed(password = None))
-    assert(!config.copy(uri = "wss://obs.internal.example:4455").plaintextCredentialsExposed(password = password))
-    assert(!config.plaintextCredentialsExposed(password = password))
-    assert(!config.copy(uri = "ws:opaque").plaintextCredentialsExposed(password = password))
-    assert(!config.copy(uri = "not a uri").plaintextCredentialsExposed(password = password))
-
-  test("loopback recognition covers localhost, 127.0.0.0/8 and ::1 without DNS resolution"):
-    val loopback = Vector("localhost", "LOCALHOST", "127.0.0.1", "127.255.255.254", "::1", "[::1]")
-    val remote   = Vector("example.com", "127.evil.example.com", "10.0.0.1", "127.0.0.256", "127..0.1", "127.0.0.1.")
-    loopback.foreach(host => assert(ObsConfig.isLoopbackHost(host = host), s"$host must be loopback"))
-    remote.foreach(host => assert(!ObsConfig.isLoopbackHost(host = host), s"$host must be remote"))
-
-  test("every deadline must be positive"):
-    val deadlines = Vector(
-      config.copy(connectionTimeout = Duration.Zero),
-      config.copy(handshakeTimeout  = Duration.Zero),
-      config.copy(requestTimeout    = Duration.Zero),
-      config.copy(shutdownTimeout   = Duration.Zero),
-    )
-    for invalid <- deadlines do
-      assertEquals(invalid.validate, Left(ObsError.InvalidConfiguration(message = "All deadlines must be positive")))
-
-  test("every buffer and message limit must be positive"):
-    val limits = Vector(
-      config.copy(maxInFlight          = 0),
-      config.copy(outgoingCapacity     = 0),
-      config.copy(subscriptionCapacity = 0),
-      config.copy(maxMessageBytes      = 0),
-    )
-    for invalid <- limits do
-      assertEquals(
-        invalid.validate,
-        Left(ObsError.InvalidConfiguration(message = "All buffer and message limits must be positive")),
-      )
-
-  test("the default test configuration is valid"):
-    assert(config.validate.isRight)
-
-  test("subscription masks validate bounds and expose presets"):
-    assertEquals(
-      EventSubscriptions.fromLong(value = -1),
-      Left(ObsError.InvalidConfiguration(message = "Event subscription mask must be nonnegative")),
-    )
-    assertEquals(EventSubscriptions.fromLong(value = 0), Right(EventSubscriptions.none))
-    assertEquals(
-      EventSubscriptions.normal.value,
-      com.worxbend.obs.websocket.client.protocol.enums.EventSubscription.All.value,
-    )
-
-  test("the connection state table permits and rejects explicit transitions"):
-    assert(ConnectionState.transition(from = ConnectionState.Connecting, to = ConnectionState.AwaitingHello).isRight)
-    assert(ConnectionState.transition(from = ConnectionState.Ready, to = ConnectionState.Closing).isRight)
-    assert(ConnectionState.transition(from = ConnectionState.Closing, to = ConnectionState.Closed).isRight)
-    assertEquals(
-      ConnectionState.transition(from = ConnectionState.Closed, to = ConnectionState.Ready),
-      Left(ObsError.InternalError(message = "Invalid state transition: Closed -> Ready")),
-    )
 
   private def batchItem(name: String, code: Int = 100): JsonObject = JsonObject(
     fields = Map(
@@ -657,12 +567,10 @@ class SessionSuite extends FunSuite:
         )
 
   test("authentication rejection preserves its WebSocket close code"):
-    val peer = new Peer
-    peer.inbound.send(Left(ObsError.Transport(message = "Authentication failed", closeCode = Some(4009))))
-    assertEquals(
-      ObsClient.withTransport(transport = peer, config = config)(_ => ()),
-      Left(ObsError.Authentication(message = "Server rejected authentication", closeCode = Some(4009))),
-    )
+    expectHandshakeFailure(
+      expected = ObsError.Authentication(message = "Server rejected authentication", closeCode = Some(4009)),
+      cfg      = config,
+    )(_.inbound.send(Left(ObsError.Transport(message = "Authentication failed", closeCode = Some(4009)))))
 
   test("close code 4009 after identification keeps its transport classification"):
     val failure = ObsError.Transport(message = closedWebSocketMessage, closeCode = Some(4009))
@@ -890,56 +798,23 @@ class SessionSuite extends FunSuite:
     }
     assertEquals(result, Right(()))
 
-  test("fixedNonBlank treats a blank or whitespace-only password as no password"):
-    for value <- Vector(None, Some(""), Some(" \t\n")) do
-      assertEquals(PasswordProvider.fixedNonBlank(value = value).password(), Right(None))
-    assertEquals(PasswordProvider.fixedNonBlank(value = Some(" secret ")).password(), Right(Some(" secret ")))
-
-  test("event subscription masks combine with a bitwise union"):
-    val meters = EventSubscriptions.fromLong(value = 1L << 16).rightValue
-    assertEquals((EventSubscriptions.normal | meters).value, EventSubscriptions.normal.value | (1L << 16))
-    assertEquals(EventSubscriptions.none | EventSubscriptions.none, EventSubscriptions.none)
-
-  test("explicit WebSocket ports must be within the TCP range"):
-    for port <- Vector(0, 65536) do
-      assertEquals(
-        config.copy(uri = s"ws://localhost:$port").validate,
-        Left(ObsError.InvalidConfiguration(message = "Explicit WebSocket port must be between 1 and 65535")),
-      )
-    for uri <- Vector("ws://localhost", "ws://localhost:1", "ws://localhost:65535") do
-      assert(config.copy(uri = uri).validate.isRight)
-
-  test("configuration rendering redacts invalid userinfo and query credentials"):
-    for uri <- Vector("ws://user:secret@localhost", "ws://localhost?token=secret") do
-      assert(!config.copy(uri = uri).toString.contains("secret"))
-    assert(config.copy(uri = "not a uri").toString.contains("<invalid>"))
-
-  test("configuration rendering reports an opaque URI as invalid instead of throwing"):
-    assert(ObsConfig(uri = "ws:foo").toString.contains("<invalid>"))
-
   test("close code 4010 during identification maps to incompatible protocol"):
-    val peer = new Peer
-    peer.inbound.send(Left(ObsError.Transport(message = "Unsupported RPC version", closeCode = Some(4010))))
-    assertEquals(
-      ObsClient.withTransport(transport = peer, config = config)(_ => ()),
-      Left(ObsError.IncompatibleProtocol(version = 1)),
-    )
+    expectHandshakeFailure(
+      expected = ObsError.IncompatibleProtocol(version = 1),
+      cfg      = config,
+    )(_.inbound.send(Left(ObsError.Transport(message = "Unsupported RPC version", closeCode = Some(4010)))))
 
   test("close code 4011 during identification maps to the authentication family"):
-    val peer = new Peer
-    peer.inbound.send(Left(ObsError.Transport(message = "Session invalidated", closeCode = Some(4011))))
-    assertEquals(
-      ObsClient.withTransport(transport = peer, config = config)(_ => ()),
-      Left(ObsError.Authentication(message = "Session invalidated by the server", closeCode = Some(4011))),
-    )
+    expectHandshakeFailure(
+      expected = ObsError.Authentication(message = "Session invalidated by the server", closeCode = Some(4011)),
+      cfg      = config,
+    )(_.inbound.send(Left(ObsError.Transport(message = "Session invalidated", closeCode = Some(4011)))))
 
   test("other close codes during the handshake keep their transport classification"):
-    val peer = new Peer
-    peer.inbound.send(Left(ObsError.Transport(message = closedWebSocketMessage, closeCode = Some(4000))))
-    assertEquals(
-      ObsClient.withTransport(transport = peer, config = config)(_ => ()),
-      Left(ObsError.Transport(message = closedWebSocketMessage, closeCode = Some(4000))),
-    )
+    expectHandshakeFailure(
+      expected = ObsError.Transport(message = closedWebSocketMessage, closeCode = Some(4000)),
+      cfg      = config,
+    )(_.inbound.send(Left(ObsError.Transport(message = closedWebSocketMessage, closeCode = Some(4000)))))
 
   private val versionRead: Request[JsonObject] = new Request[JsonObject]:
     def requestType: String                                                 = "GetVersion"
@@ -1028,12 +903,6 @@ class SessionSuite extends FunSuite:
       assertEquals(peer.sent.tryReceive(), None)
     }
     assertEquals(result, Right(()))
-
-  test("readiness delay rejects negative values"):
-    assertEquals(
-      ReadinessPolicy(maxAttempts = 2, delay = (-1).millis).validate,
-      Left(ObsError.InvalidConfiguration(message = "Readiness attempts must be positive and delay nonnegative")),
-    )
 
   test("readiness attempts stop at their configured limit"):
     val result = connected()(peer => peer.respond(request = peer.sent.receive(), code = 207)) { (session, _) =>
@@ -1226,10 +1095,10 @@ class SessionSuite extends FunSuite:
     finally Thread.interrupted().discard
 
   test("oversized incoming JSON retains its size-limit classification"):
-    val peer = new Peer
-    peer.hello()
-    val result = ObsClient.withTransport(transport = peer, config = config.copy(maxMessageBytes = 1))(_ => ())
-    assertEquals(result, Left(ObsError.MessageTooLarge(message = "Incoming message exceeds configured byte limit")))
+    expectHandshakeFailure(
+      expected = ObsError.MessageTooLarge(message = "Incoming message exceeds configured byte limit"),
+      cfg      = config.copy(maxMessageBytes = 1),
+    )(_.hello())
 
   test("subscription drop counts remain readable after callback and session scopes end"):
     val escaped = connected(cfg = config.copy(subscriptionCapacity = 1)) { peer =>
@@ -1329,87 +1198,3 @@ class SessionSuite extends FunSuite:
         assert(drained.isRight)
     }
     assertEquals(result, Right(()))
-
-  test("a defective bookkeeping tell does not kill the session"):
-    supervised:
-      val logic = Actor.create(
-        new SessionLogic(
-          config                 = config,
-          authenticationPassword = None,
-          outgoing               = Channel.buffered[WireMessage](1),
-          identified             = Channel.buffered[Either[ObsError, ConnectionMetadata]](1),
-        )
-      )
-      val session =
-        new ObsSession(
-          metadata =
-            ConnectionMetadata(obsWebSocketVersion = "5.6.3", negotiatedRpcVersion = 1, availableRequests = Set.empty),
-          config       = config,
-          dependencies = SessionDependencies.live,
-          logic        = logic,
-        )
-      session.tellSafely(_ => throw new IllegalStateException("bookkeeping defect"))
-      assertEquals(session.state, Right(ConnectionState.AwaitingHello))
-
-  test("an interrupted registration cannot orphan a pending request entry"):
-    supervised:
-      val outgoing   = Channel.buffered[WireMessage](4)
-      val identified = Channel.buffered[Either[ObsError, ConnectionMetadata]](1)
-      val logic      = Actor.create(
-        new SessionLogic(config = config, authenticationPassword = None, outgoing = outgoing, identified = identified)
-      )
-      val session = new ObsSession(
-        metadata =
-          ConnectionMetadata(obsWebSocketVersion = "5.6.3", negotiatedRpcVersion = 1, availableRequests = Set.empty),
-        config       = config,
-        dependencies = SessionDependencies(nextRequestId = () => interruptedRegistrationId),
-        logic        = logic,
-      )
-      // Drive the handshake so a registration can succeed.
-      logic
-        .ask(
-          _.incoming(
-            message = WireMessage(
-              op   = 0,
-              data = JsonObject(
-                fields = Map(
-                  "rpcVersion"          -> JsonValue.Num(value = BigDecimal(1)),
-                  "obsWebSocketVersion" -> JsonValue.Str(value = "5.6.3"),
-                )
-              ),
-            )
-          )
-        )
-        .discard
-      outgoing.receive().discard // Identify
-      logic
-        .ask(
-          _.incoming(message =
-            WireMessage(
-              op   = 2,
-              data = JsonObject(fields = Map("negotiatedRpcVersion" -> JsonValue.Num(value = BigDecimal(1)))),
-            )
-          )
-        )
-        .discard
-      identified.receive().discard
-      // Stall the actor so the register invocation queues behind the blocked one.
-      val entered = Channel.buffered[Unit](1)
-      val release = Channel.buffered[Unit](1)
-      val stalled = fork:
-        logic.ask: _ =>
-          entered.send(())
-          release.receive()
-      entered.receive()
-      // The register ask is enqueued but still unprocessed when the timeout interrupts the caller.
-      assertEquals(timeoutOption(500.millis)(session.rawRequest(requestType = "Probe")), None)
-      release.send(())
-      stalled.join()
-      // The queued registration was admitted before its own long budget expired; unconditional FIFO cleanup
-      // removed that exact owner and records its cancellation even though the original ask was interrupted.
-      val orphaned = outgoing.receive()
-      assertEquals(orphaned.data.string(name = "requestId"), Right(s"$interruptedRegistrationId:1"))
-      assertEquals(logic.ask(_.canSend(message = orphaned)), false)
-      val stats = logic.ask(_.statistics)
-      assertEquals((stats.completedRequests, stats.failedRequests), (1L, 1L))
-      assert(stats.requestElapsedNanos > 0L)

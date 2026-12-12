@@ -1,7 +1,7 @@
 package com.worxbend.obs.websocket.client.server
 
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
-import com.worxbend.obs.websocket.client.transport.sttp.{rightValue, LocalWebSocketPeer}
+import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
 import _root_.sttp.client4.*
 import _root_.sttp.model.StatusCode
 import _root_.sttp.tapir.PublicEndpoint
@@ -150,11 +150,13 @@ class EndpointsSuite extends munit.FunSuite:
     def serve(socket: java.net.Socket): Unit =
       LocalWebSocketPeer.identify(socket = socket)
       for _ <- 1 to getVersionRequests do
-        val id = LocalWebSocketPeer.receiveMessage(socket = socket).data.string(name = "requestId").rightValue
-        LocalWebSocketPeer.send(
-          socket = socket,
-          text   =
-            s"""{"op":7,"d":{"requestType":"GetVersion","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":{"obsVersion":"32.0.0","obsWebSocketVersion":"5.6.3","rpcVersion":1,"availableRequests":["GetVersion"],"supportedImageFormats":["png"],"platform":"linux","platformDescription":"test"}}}""",
+        val request = LocalWebSocketPeer.receiveMessage(socket = socket)
+        assertEquals(request.data.string(name = "requestType"), Right("GetVersion"))
+        LocalWebSocketPeer.respond(
+          socket       = socket,
+          request      = request,
+          responseData =
+            """{"obsVersion":"32.0.0","obsWebSocketVersion":"5.6.3","rpcVersion":1,"availableRequests":["GetVersion"],"supportedImageFormats":["png"],"platform":"linux","platformDescription":"test"}""",
         )
       LocalWebSocketPeer.expectClose(socket = socket)
     val result = LocalWebSocketPeer.run(server = serve): uri =>

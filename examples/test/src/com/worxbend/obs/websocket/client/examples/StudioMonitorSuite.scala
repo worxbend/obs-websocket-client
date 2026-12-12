@@ -5,7 +5,7 @@ import com.worxbend.obs.websocket.client.protocol.events.InputVolumeMeters
 import com.worxbend.obs.websocket.client.protocol.requests.GetStreamStatusResponse
 import com.worxbend.obs.websocket.client.transport.sttp.{rightValue, LocalWebSocketPeer, SttpObsClient, SttpOptions}
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
-import java.io.{ByteArrayOutputStream, IOException}
+import java.io.IOException
 import java.net.{Socket, SocketTimeoutException}
 import munit.FunSuite
 import scala.collection.mutable
@@ -15,11 +15,13 @@ class StudioMonitorSuite extends FunSuite:
   private def greet(socket: Socket, availableRequests: String = "\"GetVersion\",\"GetStreamStatus\""): Unit =
     LocalWebSocketPeer.identify(socket = socket)
     // The internal capability probe ObsClient.run sends before invoking user code.
-    val id = LocalWebSocketPeer.receiveMessage(socket = socket).data.string(name = "requestId").rightValue
-    LocalWebSocketPeer.send(
-      socket = socket,
-      text   =
-        s"""{"op":7,"d":{"requestType":"GetVersion","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":{"obsVersion":"32.0","obsWebSocketVersion":"5.7.0","rpcVersion":1,"availableRequests":[$availableRequests],"supportedImageFormats":["png"],"platform":"linux","platformDescription":"test peer"}}}""",
+    val request = LocalWebSocketPeer.receiveMessage(socket = socket)
+    assertEquals(request.data.string(name = "requestType"), Right("GetVersion"))
+    LocalWebSocketPeer.respond(
+      socket       = socket,
+      request      = request,
+      responseData =
+        s"""{"obsVersion":"32.0","obsWebSocketVersion":"5.7.0","rpcVersion":1,"availableRequests":[$availableRequests],"supportedImageFormats":["png"],"platform":"linux","platformDescription":"test peer"}""",
     )
 
   private def sendEvent(socket: Socket, eventType: String, intent: Int, data: String): Unit =
@@ -45,22 +47,23 @@ class StudioMonitorSuite extends FunSuite:
     * answering it first also proves to this peer that subsequent events will be delivered, not dropped.
     */
   private def streamStatus(socket: Socket, result: Boolean, skipped: Int, total: Int): Unit =
-    val request = LocalWebSocketPeer.receiveMessage(socket = socket).data
-    val kind    = request.string(name = "requestType").rightValue
-    val id      = request.string(name = "requestId").rightValue
+    val request = LocalWebSocketPeer.receiveMessage(socket = socket)
+    val kind    = request.data.string(name = "requestType").rightValue
     assertEquals(kind, "GetStreamStatus")
-    val status =
-      if result then """{"result":true,"code":100}"""
-      else
-        """{"result":false,"code":702,"comment":"encoder overloaded"}""" // RequestProcessingFailed (comment required)
-    val data =
-      if result then
-        s""","responseData":{"outputActive":true,"outputReconnecting":true,"outputTimecode":"00:00:10.000","outputDuration":10000,"outputCongestion":0.25,"outputBytes":123456,"outputSkippedFrames":$skipped,"outputTotalFrames":$total}"""
-      else ""
-    LocalWebSocketPeer.send(
-      socket = socket,
-      text   = s"""{"op":7,"d":{"requestType":"$kind","requestId":"$id","requestStatus":$status$data}}""",
-    )
+    if result then
+      LocalWebSocketPeer.respond(
+        socket       = socket,
+        request      = request,
+        responseData =
+          s"""{"outputActive":true,"outputReconnecting":true,"outputTimecode":"00:00:10.000","outputDuration":10000,"outputCongestion":0.25,"outputBytes":123456,"outputSkippedFrames":$skipped,"outputTotalFrames":$total}""",
+      )
+    else
+      val id = request.data.string(name = "requestId").rightValue
+      LocalWebSocketPeer.send(
+        socket = socket,
+        text   =
+          s"""{"op":7,"d":{"requestType":"$kind","requestId":"$id","requestStatus":{"result":false,"code":702,"comment":"encoder overloaded"}}}""", // RequestProcessingFailed (comment required)
+      )
 
   test("reacts to stream and record events and snapshots health only on transitions"):
     val lines                       = mutable.Buffer.empty[String]
@@ -199,14 +202,22 @@ class StudioMonitorSuite extends FunSuite:
 
   test("a server-initiated close surfaces the close code to the monitor"):
     val lines                       = mutable.Buffer.empty[String]
+    val baselineSeen                = new java.util.concurrent.CountDownLatch(1)
     def serve(socket: Socket): Unit =
       greet(socket                = socket)
       streamStatus(socket, result = true, skipped = 0, total = 0) // baseline
-      // No event here: a close frame may legitimately overtake event delivery, and event rendering is
-      // covered deterministically in the lifecycle test above. This test pins only close-code surfacing.
+      // Wait for the worker to report the baseline before closing; otherwise Close cancels the
+      // worker before reportSnapshot runs. No event is sent here so close cannot race event delivery.
+      if !baselineSeen.await(5, java.util.concurrent.TimeUnit.SECONDS) then
+        fail(message = "timed out waiting for baseline snapshot report")
       LocalWebSocketPeer.sendClose(socket = socket, statusCode = 1000)
     val result = LocalWebSocketPeer.run(server = serve): uri =>
-      StudioMonitor.run(config = ObsConfig(uri = uri), report = lines += _)
+      StudioMonitor.run(
+        config = ObsConfig(uri = uri),
+        report = line =>
+          lines += line
+          baselineSeen.countDown(),
+      )
     assertEquals(
       lines.toVector,
       Vector("stream health: skipped 0 of 0 frames (0%), congestion 0.25, 123456 bytes sent"),
@@ -252,17 +263,13 @@ class StudioMonitorSuite extends FunSuite:
       streamStatus(socket, result = true, skipped = 0, total = 0) // baseline
       sendEvent(socket, "ExitStarted", 1, """{}""")
       LocalWebSocketPeer.expectClose(socket = socket)
-    val out    = new ByteArrayOutputStream
-    val err    = new ByteArrayOutputStream
-    val status = LocalWebSocketPeer.run(server = serve): uri =>
-      Console.withOut(out):
-        Console.withErr(err):
-          StudioMonitor.execute(args = Array(uri), environment = Map.empty)
+    val (status, stdout, stderr) = LocalWebSocketPeer.run(server = serve): uri =>
+      CliProcess.captureConsole:
+        StudioMonitor.execute(args = Array(uri), environment = Map.empty)
     assertEquals(status, 0)
-    assertEquals(err.toString("UTF-8"), "")
-    val rendered = out.toString("UTF-8")
-    assert(rendered.contains("stream health: skipped 0 of 0 frames (0%)"), rendered)
-    assert(rendered.contains("obs is shutting down"), rendered)
+    assertEquals(stderr, "")
+    assert(stdout.contains("stream health: skipped 0 of 0 frames (0%)"), stdout)
+    assert(stdout.contains("obs is shutting down"), stdout)
 
   test("CLI process exits unsuccessfully when configuration is invalid"):
     val (status, diagnostic) =
@@ -290,12 +297,13 @@ class StudioMonitorSuite extends FunSuite:
     val result = LocalWebSocketPeer.run(server = socket =>
       greet(socket, availableRequests = "\"GetVersion\",\"GetStreamStatus\",\"GetRecordStatus\"")
       streamStatus(socket, result     = true, skipped = 5, total = 100)
-      val request = LocalWebSocketPeer.receiveMessage(socket = socket).data
-      assertEquals(request.string(name = "requestType"), Right("GetRecordStatus"))
-      val id = request.string(name = "requestId").rightValue
-      LocalWebSocketPeer.send(
-        socket,
-        s"""{"op":7,"d":{"requestType":"GetRecordStatus","requestId":"$id","requestStatus":{"result":true,"code":100},"responseData":{"outputActive":false,"outputPaused":false,"outputTimecode":"00:00:00.000","outputDuration":0,"outputBytes":0}}}""",
+      val request = LocalWebSocketPeer.receiveMessage(socket = socket)
+      assertEquals(request.data.string(name = "requestType"), Right("GetRecordStatus"))
+      LocalWebSocketPeer.respond(
+        socket       = socket,
+        request      = request,
+        responseData =
+          """{"outputActive":false,"outputPaused":false,"outputTimecode":"00:00:00.000","outputDuration":0,"outputBytes":0}""",
       )
       LocalWebSocketPeer.expectClose(socket = socket)): uri =>
       SttpObsClient.connect(config = ObsConfig(uri = uri)): session =>
@@ -324,17 +332,12 @@ class StudioMonitorSuite extends FunSuite:
     assert(!StudioMonitor.snapshotWorthy(state = "OBS_WEBSOCKET_OUTPUT_STARTED"))
 
   test("CLI reports invalid input without attempting a socket"):
-    val out = new ByteArrayOutputStream
-    val err = new ByteArrayOutputStream
-    // Console capture mutates global streams; safe because munit runs tests sequentially by default.
-    // Do not enable parallel test execution for this suite.
-    Console.withOut(out):
-      Console.withErr(err):
-        assertEquals(StudioMonitor.execute(args = Array("invalid"), environment = Map.empty), 1)
-    assertEquals(out.toString("UTF-8"), "")
-    val failure = err.toString("UTF-8")
-    assert(failure.startsWith("OBS monitor failed: "), failure)
-    assert(failure.contains("InvalidConfiguration"), failure)
+    val (status, stdout, stderr) = CliProcess.captureConsole:
+      StudioMonitor.execute(args = Array("invalid"), environment = Map.empty)
+    assertEquals(status, 1)
+    assertEquals(stdout, "")
+    assert(stderr.startsWith("OBS monitor failed: "), stderr)
+    assert(stderr.contains("InvalidConfiguration"), stderr)
 
   test("run validates monitor options before connecting"):
     assertEquals(

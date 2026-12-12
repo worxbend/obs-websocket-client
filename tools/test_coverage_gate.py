@@ -351,6 +351,54 @@ class CoverageGateTests(unittest.TestCase):
             (root / "out/codegen/scoverage").mkdir(parents=True)
             self.assertEqual(stray_instrumentation(root), ["codegen"])
 
+    def test_missing_python_inventory_reports_error_without_crashing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest, reports = self.fixture(root)
+            del reports["core"]
+            python_path = root / "out/codegen/test/coverage.dest/coverage.json"
+            python_path.with_name("coverage-inventory.json").unlink()
+            python_path.with_name("tests.json").unlink()
+            _, errors = verify(root, reports, manifest)
+            self.assertIn("core: missing coverage XML", errors)
+            self.assertIn("codegen: missing Python statement inventory", errors)
+            self.assertIn("codegen: missing Python test result", errors)
+
+    def test_omitted_python_inventory_entry_reports_error_without_crashing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest, reports = self.fixture(root)
+            (root / "codegen/src/extra.py").write_text("y = 1\n")
+            python_path = root / "out/codegen/test/coverage.dest/coverage.json"
+            report = json.loads(python_path.read_text())
+            extra_counts = {
+                "num_statements": 1,
+                "covered_lines": 1,
+                "num_branches": 0,
+                "covered_branches": 0,
+                "missing_lines": 0,
+                "missing_branches": 0,
+                "excluded_lines": 0,
+            }
+            report["files"]["codegen/src/extra.py"] = {
+                "summary": extra_counts,
+                "executed_lines": [1],
+                "missing_lines": [],
+                "excluded_lines": [],
+                "executed_branches": [],
+                "missing_branches": [],
+            }
+            report["totals"]["num_statements"] += 1
+            report["totals"]["covered_lines"] += 1
+            python_path.write_text(json.dumps(report))
+            manifest_data = json.loads(manifest.read_text())
+            manifest_data["source_sha256"] = source_digest(root)
+            manifest.write_text(json.dumps(manifest_data))
+            python_path.with_name("tests.json").unlink()
+            _, errors = verify(root, reports, manifest)
+            self.assertIn("codegen: Python statement inventory differs from report", errors)
+            self.assertIn("codegen: missing Python test result", errors)
+
 
 if __name__ == "__main__":
     unittest.main()

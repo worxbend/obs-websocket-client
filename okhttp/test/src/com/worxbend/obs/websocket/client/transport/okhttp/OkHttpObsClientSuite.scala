@@ -1,14 +1,16 @@
 package com.worxbend.obs.websocket.client.transport.okhttp
 
 import com.worxbend.obs.websocket.client.reconnect.ReconnectPolicy
-import com.worxbend.obs.websocket.client.transport.sttp.{rightValue, LocalWebSocketPeer}
+import com.worxbend.obs.websocket.client.transport.sttp.{rightValue, LocalWebSocketPeer, SttpObsClient}
 import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer.{Fin, ObsOp, Opcode, Rsv1}
 import com.worxbend.obs.websocket.client.{ObsConfig, ObsError, PasswordProvider}
 import java.net.{InetAddress, ServerSocket, SocketTimeoutException}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.zip.Deflater
 import munit.FunSuite
+import okhttp3.OkHttpClient
 import scala.concurrent.duration.*
+import sttp.client4.okhttp.OkHttpSyncBackend
 
 /** okhttp-specific client cases; the cross-backend wire contract lives in [[OkHttpContractSuite]]. */
 class OkHttpObsClientSuite extends FunSuite:
@@ -125,3 +127,50 @@ class OkHttpObsClientSuite extends FunSuite:
       finally
         val _ = Thread.interrupted()
     assertEquals(result, Left(ObsError.Authentication(message = "lookup interrupted")))
+
+  test("custom client hardened with OkHttpClientOptions refuses extensions and redirects"):
+    val client = OkHttpClientOptions()
+      .configure(builder = new OkHttpClient.Builder(), connectionTimeout = 5.seconds)
+      .build()
+    val backend = OkHttpSyncBackend.usingClient(client = client)
+    try
+      def serve(socket: java.net.Socket): Unit =
+        val request = LocalWebSocketPeer.readHeaders(socket = socket)
+        assert(!request.toLowerCase.contains("sec-websocket-extensions"), "No extension may be offered")
+        LocalWebSocketPeer.acceptUpgrade(socket = socket, request = request)
+        LocalWebSocketPeer.send(socket          = socket, text    = Hello)
+        assertEquals(LocalWebSocketPeer.receiveMessage(socket = socket).op, ObsOp.Identify)
+        LocalWebSocketPeer.send(socket            = socket, text = LocalWebSocketPeer.Identified)
+        LocalWebSocketPeer.answerDiscovery(socket = socket)
+        LocalWebSocketPeer.expectClose(socket     = socket)
+      val connected = LocalWebSocketPeer.run(server = serve): uri =>
+        SttpObsClient.withBackend(
+          backend         = backend,
+          config          = ObsConfig(uri = uri),
+          abortConnection = () => OkHttpObsClient.abort(client = client),
+        )(_ => ())
+      assertEquals(connected, Right(()))
+
+      val target = new ServerSocket(0, 1, InetAddress.getLoopbackAddress)
+      try
+        def redirect(socket: java.net.Socket): Unit =
+          val location = s"http://localhost:${target.getLocalPort}/"
+          val _        = LocalWebSocketPeer.rejectUpgrade(
+            socket       = socket,
+            status       = "302 Found",
+            extraHeaders = Vector(s"Location: $location"),
+          )
+        val redirected = LocalWebSocketPeer.run(server = redirect): uri =>
+          SttpObsClient.withBackend(
+            backend         = backend,
+            config          = ObsConfig(uri = uri),
+            abortConnection = () => OkHttpObsClient.abort(client = client),
+          )(_ => ())
+        assertEquals(redirected, Left(ObsError.Transport(message = "WebSocket connection failed")))
+        target.setSoTimeout(200)
+        val _ = intercept[SocketTimeoutException](body = target.accept())
+      finally target.close()
+    finally
+      backend.close()
+      client.dispatcher.executorService.shutdown()
+      client.connectionPool.evictAll()

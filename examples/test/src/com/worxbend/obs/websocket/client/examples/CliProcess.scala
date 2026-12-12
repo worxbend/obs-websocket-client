@@ -1,13 +1,27 @@
 package com.worxbend.obs.websocket.client.examples
 
-import java.io.File
+import java.io.{ByteArrayOutputStream, File}
+import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Paths}
 import java.util.concurrent.TimeUnit
 
-/** Runs an example CLI in a child JVM, so tests can observe the real process exit status. */
+/** Helpers for testing example CLIs: child-JVM exit status checks and in-process console capture. */
 object CliProcess:
   private val ExitBudgetSeconds    = 15L
   private val CleanupBudgetSeconds = 5L
+
+  /** Evaluate `body` while capturing `scala.Console` stdout and stderr as UTF-8.
+    *
+    * Console capture mutates global streams; safe because MUnit runs tests sequentially by default. Do not enable
+    * parallel test execution for suites using this helper.
+    */
+  def captureConsole[A](body: => A): (A, String, String) =
+    val out    = new ByteArrayOutputStream
+    val err    = new ByteArrayOutputStream
+    val result = Console.withOut(out):
+      Console.withErr(err):
+        body
+    (result, out.toString(UTF_8), err.toString(UTF_8))
 
   /** Run `mainClass` with `args` and return its exit status and combined stdout/stderr. */
   def runMain(mainClass: String, args: String*): (Int, String) =

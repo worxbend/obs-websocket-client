@@ -4,7 +4,9 @@ import unittest
 from hashlib import sha256
 from html.parser import HTMLParser
 from pathlib import Path
+from unittest.mock import patch
 
+import build_site
 from build_site import (
     GUIDE_PAGES,
     MODULES,
@@ -14,6 +16,7 @@ from build_site import (
     html_filename,
     inline,
     layout,
+    local_link_error,
     markdown,
     target,
 )
@@ -152,3 +155,56 @@ class SiteTests(unittest.TestCase):
             self.assertEqual(set(resolved), set(MODULES))
             with self.assertRaises(SystemExit):
                 doc_jars(args[:-1])
+
+    def test_local_link_error_rejects_links_escaping_site_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            site = root / "out/site"
+            guide = site / "index.html"
+            scaladoc_dir = site / "api/core"
+            scaladoc = scaladoc_dir / "index.html"
+            sibling_dir = root / "out/site-elsewhere"
+            outside = root / "build.mill"
+            outside.write_text("// outside\n")
+            sibling_dir.mkdir(parents=True)
+            (sibling_dir / "secret.html").write_text("<p>sibling</p>")
+            scaladoc_dir.mkdir(parents=True)
+            guide.write_text("<p>guide</p>")
+            (site / "architecture.html").write_text("<p>arch</p>")
+            scaladoc.write_text("<p>api</p>")
+            (scaladoc_dir / "other.html").write_text("<p>other</p>")
+            (site / "escaped-link.html").symlink_to(outside)
+
+            with patch.object(build_site, "OUT", site):
+                for page, link, uses_site_base in (
+                    (guide, "architecture.html", True),
+                    (guide, "/obs-websocket-client/architecture.html", True),
+                    (guide, "#section", True),
+                    (guide, "https://example.com/doc", True),
+                    (scaladoc, "other.html", False),
+                    (scaladoc, "../core/other.html", False),
+                ):
+                    with self.subTest(valid=(page.name, link)):
+                        self.assertIsNone(local_link_error(page, link, uses_site_base))
+
+                missing = local_link_error(guide, "missing.html", True)
+                self.assertIsNotNone(missing)
+                self.assertIn("missing", missing)
+
+                escaped_base = local_link_error(guide, "/other/page.html", True)
+                self.assertIsNotNone(escaped_base)
+                self.assertIn("escapes", escaped_base)
+
+                for page, link, uses_site_base in (
+                    (guide, "../../build.mill", True),
+                    (guide, "/obs-websocket-client/../../build.mill", True),
+                    (scaladoc, "../../../../build.mill", False),
+                    (guide, "../site-elsewhere/secret.html", True),
+                    (guide, "/obs-websocket-client/../site-elsewhere/secret.html", True),
+                    (guide, "../../nonexistent.html", True),
+                    (guide, "escaped-link.html", True),
+                ):
+                    with self.subTest(escaping=(page.name, link)):
+                        error = local_link_error(page, link, uses_site_base)
+                        self.assertIsNotNone(error)
+                        self.assertIn("escapes", error)
