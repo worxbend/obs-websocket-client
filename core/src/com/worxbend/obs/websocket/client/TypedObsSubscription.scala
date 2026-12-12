@@ -18,7 +18,7 @@ final class TypedObsSubscription[E <: Event] private[client] (source: ObsSubscri
     case Next.Ended         => Next.Ended
 
   /** Clean closure completes silently; a concrete failure is emitted once before completion. */
-  def flow: Flow[Either[ObsError, E]] = Next.drain(() => next())
+  def flow: Flow[Either[ObsError, E]] = Next.drain(read = () => next())
 
   /** Total explicit policy drops on the shared source queue, retained after its scope or session ends. */
   def droppedEvents: Long = source.droppedEvents

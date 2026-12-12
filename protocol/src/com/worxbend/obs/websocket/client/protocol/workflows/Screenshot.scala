@@ -1,6 +1,6 @@
 package com.worxbend.obs.websocket.client.protocol.workflows
 
-import com.worxbend.obs.websocket.client.protocol.ProtocolError
+import com.worxbend.obs.websocket.client.protocol.{Protocol, ProtocolError}
 import com.worxbend.obs.websocket.client.protocol.requests.GetSourceScreenshotResponse
 import java.util.Base64
 import scala.util.control.Exception.catching
@@ -25,7 +25,7 @@ final class Screenshot private (val mediaType: String, private val data: Array[B
   override def toString: String = s"Screenshot($mediaType, ${data.length} bytes)"
 
 object Screenshot:
-  private val DefaultMaxBytes: Int = 16 * 1024 * 1024
+  private val DefaultMaxBytes: Int = Protocol.defaultMaxBytes
 
   /** Caps the `data:image/<type>;base64` prefix before the regex runs. */
   private val MaxHeaderLength: Int = 128

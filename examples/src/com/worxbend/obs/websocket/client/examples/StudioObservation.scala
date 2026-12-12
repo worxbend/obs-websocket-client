@@ -58,7 +58,7 @@ private[examples] object StudioObservation:
     private val wake    = Channel.buffered[Unit](1)
 
     def offer(event: Event): Unit =
-      pending.updateAndGet(_.add(event, capacity, policy)).discard
+      pending.updateAndGet(_.add(event = event, capacity = capacity, policy = policy)).discard
       wake.trySendOrClosed(()).discard
 
     def refreshed(): Unit =
@@ -94,9 +94,20 @@ private[examples] object StudioObservation:
       try
         @tailrec
         def loop(recoveries: Int): Either[ObsError, Unit] =
-          source.withEvents(read => observe(read, source, report, options, policy, recoveries)).flatten match
+          source
+            .withEvents(read =>
+              observe(
+                read       = read,
+                source     = source,
+                report     = report,
+                options    = options,
+                policy     = policy,
+                recoveries = recoveries,
+              )
+            )
+            .flatten match
             case Left(OverflowPolicy.SubscriptionOverflow) if recoveries < options.maxOverflowRecoveries =>
-              loop(recoveries + 1)
+              loop(recoveries = recoveries + 1)
             case terminal => terminal
         loop(recoveries = 0)
       catch
@@ -111,10 +122,8 @@ private[examples] object StudioObservation:
     policy:     Policy,
     recoveries: Int,
   ): Either[ObsError, Unit] = supervised:
-    val kind         = if recoveries > 0 then SnapshotKind.Recovery else SnapshotKind.Baseline
-    val initialPhase = kind match
-      case SnapshotKind.Recovery                           => Phase.Refreshing
-      case SnapshotKind.Baseline | SnapshotKind.Transition => Phase.Observing
+    val (kind, initialPhase) =
+      if recoveries > 0 then (SnapshotKind.Recovery, Phase.Refreshing) else (SnapshotKind.Baseline, Phase.Observing)
     val mailbox    = new Mailbox(capacity = options.pendingCapacity, initialPhase = initialPhase, policy = policy)
     val generation = new Generation(
       source     = source,
@@ -127,10 +136,10 @@ private[examples] object StudioObservation:
     val terminal = Channel.buffered[Next[Event]](2)
     val worker   = fork:
       val result = generation.work()
-      result.left.foreach(error => terminal.send(Next.Failed(error)))
+      result.left.foreach(error => terminal.send(Next.Failed(error = error)))
       result
     forkDiscard:
-      terminal.send(drain(read, mailbox))
+      terminal.send(drain(read = read, mailbox = mailbox))
     terminal.receive() match
       case Next.Failed(error) => Left(error) // scope cancellation discards this generation's pending work
       case end                =>
@@ -140,7 +149,7 @@ private[examples] object StudioObservation:
 
   /** The farewell line for the event that ended the stream, if it has one. */
   private def goodbye(end: Next[Event], policy: Policy): Option[String] = end match
-    case Next.Item(event) => policy.describe(event)
+    case Next.Item(event) => policy.describe(event = event)
     case _                => None
 
   @tailrec
@@ -148,8 +157,8 @@ private[examples] object StudioObservation:
     read() match
       case item @ Next.Item(_: ExitStarted) => item
       case Next.Item(event)                 =>
-        mailbox.offer(event)
-        drain(read, mailbox)
+        mailbox.offer(event = event)
+        drain(read          = read, mailbox = mailbox)
       case end => end
 
   /** One subscription generation: the scoped worker that reports its snapshots and drained batches. */

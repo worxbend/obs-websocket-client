@@ -48,7 +48,8 @@ def git(*args: str) -> str:
 
 
 def mill(*args: str) -> str:
-    command = [str(ROOT / "mill"), "--no-server", "--ticker", "false", *args]
+    launcher = "mill.bat" if os.name == "nt" else "mill"
+    command = [str(ROOT / launcher), "--no-server", "--ticker", "false", *args]
     return subprocess.check_output(command, cwd=ROOT, text=True, timeout=900).strip()
 
 

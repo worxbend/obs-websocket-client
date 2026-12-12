@@ -46,15 +46,15 @@ private[fs2] object Fs2Dispatcher:
     val cancellation                         = cancel()
     publishedRelease() match
       case Some(release) =>
-        try awaitEffect(release)
-        finally awaitFuture(cancellation)
+        try awaitEffect(effect     = release)
+        finally awaitFuture(future = cancellation)
       case None =>
-        awaitFuture(cancellation)
-        publishedRelease().foreach(awaitEffect)
+        awaitFuture(future = cancellation)
+        publishedRelease().foreach(release => awaitEffect(effect = release))
 
   private def awaitEffect(effect: IO[Unit]): Unit =
     val (future, _) = effect.unsafeToFutureCancelable()
-    awaitFuture(future)
+    awaitFuture(future = future)
 
   private def awaitFuture(future: Future[Unit]): Unit =
     uninterruptible:

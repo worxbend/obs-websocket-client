@@ -28,7 +28,7 @@ private[zio] object ZioRunner:
           case interrupted: InterruptedException =>
             val _ = future.cancel() // async request; Exit deliberately not awaited
             throw interrupted
-      completed(outcome)
+      completed(outcome = outcome)
 
   private[zio] def completed[A](outcome: Try[A]): A = outcome match
     case Success(value)                                                                       => value

@@ -28,7 +28,9 @@ final private[client] class MessageAssembler(maxMessageBytes: Int):
       val aggregated = builder(firstFragment = payload).append(payload)
       if finalFragment then Right(Some(aggregated.toString)) else Right(None)
 
+  private val MinBuilderCapacity: Int = 16
+
   /** The aggregation buffer, sized from the first fragment on first use. */
   private def builder(firstFragment: String): java.lang.StringBuilder =
-    if text eq null then text = new java.lang.StringBuilder(math.max(firstFragment.length * 2, 16))
+    if text eq null then text = new java.lang.StringBuilder(math.max(firstFragment.length * 2, MinBuilderCapacity))
     text

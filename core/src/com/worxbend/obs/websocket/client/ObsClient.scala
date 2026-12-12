@@ -1,8 +1,8 @@
 package com.worxbend.obs.websocket.client
 
-import com.worxbend.obs.websocket.client.protocol.*
+import com.worxbend.obs.websocket.client.protocol.{Protocol, WireMessage}
 import com.worxbend.obs.websocket.client.util.{Defect, TimedTake, Utf8}
-import ox.*
+import ox.{forkDiscard, supervised, Ox}
 import com.worxbend.obs.websocket.client.SessionActor.closeUninterruptibly
 import ox.channels.{Actor, ActorRef, BufferCapacity, Channel, ChannelClosed}
 import scala.util.control.NonFatal
@@ -62,7 +62,7 @@ object ObsClient:
     forkDiscard(readerLoop(transport = transport, config = config, logic = logic))
     try
       TimedTake.within(timeout = config.handshakeTimeout)(take = identified.receive())
-        .getOrElse(identifiedOrTimeout(identified))
+        .getOrElse(identifiedOrTimeout(identified = identified))
         .flatMap: initial =>
           val provisional =
             new ObsSession(metadata = initial, config = config, dependencies = dependencies, logic = logic, ids = ids)

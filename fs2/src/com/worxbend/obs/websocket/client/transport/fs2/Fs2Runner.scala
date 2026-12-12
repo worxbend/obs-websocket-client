@@ -27,7 +27,7 @@ private[fs2] object Fs2Runner:
         case interrupted: InterruptedException =>
           val _ = cancel()
           throw interrupted
-    completed(outcome)
+    completed(outcome = outcome)
 
   def completed[A](outcome: Try[Either[Throwable, A]]): A = unwrap(outcome = outcome) match
     case Right(value) => value

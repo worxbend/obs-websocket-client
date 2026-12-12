@@ -1,6 +1,6 @@
 package com.worxbend.obs.websocket.client
 
-import com.worxbend.obs.websocket.client.protocol.*
+import com.worxbend.obs.websocket.client.protocol.{Authentication, JsonObject, JsonValue, WireMessage}
 import com.worxbend.obs.websocket.client.protocol.enums.WebSocketCloseCode
 import com.worxbend.obs.websocket.client.SessionWire.malformed
 
@@ -16,20 +16,7 @@ private[client] object SessionHandshake:
       rpc     <- hello.int(name = "rpcVersion").left.map(malformed)
       version <- hello.string(name = "obsWebSocketVersion").left.map(malformed)
       _       <- if rpc >= RequestedRpcVersion then Right(()) else Left(ObsError.IncompatibleProtocol(version = rpc))
-      auth    <- hello.fields.get("authentication") match
-                case None                            => Right(Map.empty[String, JsonValue])
-                case Some(challengeSpec: JsonObject) =>
-                  for
-                    salt      <- challengeSpec.string(name = "salt").left.map(malformed)
-                    challenge <- challengeSpec.string(name = "challenge").left.map(malformed)
-                    secret    <- password.toRight(ObsError.Authentication(message = "Server requires a password"))
-                  yield Map(
-                    "authentication" -> JsonValue.Str(value =
-                      authenticationResponse(password = secret, salt = salt, challenge = challenge)
-                    )
-                  )
-                case _ =>
-                  Left(ObsError.MalformedPayload(path = "authentication", message = "Expected authentication object"))
+      auth    <- authenticationFields(hello = hello, password = password)
     yield version -> WireMessage(
       op   = SessionWire.Op.Identify,
       data = JsonObject(
@@ -39,6 +26,25 @@ private[client] object SessionHandshake:
         )
       ),
     )
+
+  private def authenticationFields(
+    hello:    JsonObject,
+    password: Option[String],
+  ): Either[ObsError, Map[String, JsonValue]] =
+    hello.fields.get("authentication") match
+      case None                            => Right(Map.empty[String, JsonValue])
+      case Some(challengeSpec: JsonObject) =>
+        for
+          salt      <- challengeSpec.string(name = "salt").left.map(malformed)
+          challenge <- challengeSpec.string(name = "challenge").left.map(malformed)
+          secret    <- password.toRight(ObsError.Authentication(message = "Server requires a password"))
+        yield Map(
+          "authentication" -> JsonValue.Str(value =
+            authenticationResponse(password = secret, salt = salt, challenge = challenge)
+          )
+        )
+      case _ =>
+        Left(ObsError.MalformedPayload(path = "authentication", message = "Expected authentication object"))
 
   /** The password String cannot be wiped, but its byte copy and every downstream hash buffer can. */
   private def authenticationResponse(password: String, salt: String, challenge: String): String =

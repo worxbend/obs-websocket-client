@@ -35,31 +35,33 @@ class Renderer:
         validate_provenance(provenance)
         context = {"schema": schema, "provenance": provenance, "base": BASE_PACKAGE}
         outputs = []
-        for request in schema.requests:
-            outputs.append(
-                RenderedFile(
-                    f"requests/{request.name}.scala",
-                    self.environment.get_template("request.scala.j2").render(
-                        **context, request=request
-                    ),
+        if schema.requests:
+            request_template = self.environment.get_template("request.scala.j2")
+            for request in schema.requests:
+                outputs.append(
+                    RenderedFile(
+                        f"requests/{request.name}.scala",
+                        request_template.render(**context, request=request),
+                    )
                 )
-            )
-        for event in schema.events:
-            outputs.append(
-                RenderedFile(
-                    f"events/{event.name}.scala",
-                    self.environment.get_template("event.scala.j2").render(**context, event=event),
+        if schema.events:
+            event_template = self.environment.get_template("event.scala.j2")
+            for event in schema.events:
+                outputs.append(
+                    RenderedFile(
+                        f"events/{event.name}.scala",
+                        event_template.render(**context, event=event),
+                    )
                 )
-            )
-        for enumeration in schema.enums:
-            outputs.append(
-                RenderedFile(
-                    f"enums/{enumeration.name}.scala",
-                    self.environment.get_template("enum.scala.j2").render(
-                        **context, enumeration=enumeration
-                    ),
+        if schema.enums:
+            enum_template = self.environment.get_template("enum.scala.j2")
+            for enumeration in schema.enums:
+                outputs.append(
+                    RenderedFile(
+                        f"enums/{enumeration.name}.scala",
+                        enum_template.render(**context, enumeration=enumeration),
+                    )
                 )
-            )
         for path, template in (
             ("Event.scala", "event_dispatch.scala.j2"),
             ("catalog-inventory.tsv", "inventory.tsv.j2"),

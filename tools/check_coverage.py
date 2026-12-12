@@ -267,7 +267,7 @@ def verify_python_report(root, path, started_ns):
     if not tests_path.is_file():
         errors.append("codegen: missing Python test result")
     else:
-        tests = json.loads(tests_path.read_text())
+        tests = json.loads(tests_path.read_text(encoding="utf-8"))
         if tests_path.stat().st_mtime_ns < started_ns:
             errors.append("codegen: stale Python test result")
         if (
@@ -290,7 +290,7 @@ def verify_python_report(root, path, started_ns):
 
 
 def verify(root, report_paths, manifest_path):
-    manifest = json.loads(manifest_path.read_text())
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     errors = []
     strays = stray_instrumentation(root)
     if strays:

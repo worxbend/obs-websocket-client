@@ -2,10 +2,10 @@
   -> RequestApi.scala. One facade class per category, one method per request:
 
   trait RequestApi[E] extends RequestExecutor[E]:
-    val scenes: ScenesRequests[E] = new ScenesRequests(this)
+    val scenes: ScenesApi[E] = new ScenesApi(this)
     ...
 
-  final class ScenesRequests[E] private[protocol] (executor: RequestExecutor[E]):
+  final class ScenesApi[E] private[protocol] (executor: RequestExecutor[E]):
     def getSceneList(<params>): Either[E, requests.GetSceneListResponse] =
       executor.request(requests.GetSceneList(<args>))
 #}

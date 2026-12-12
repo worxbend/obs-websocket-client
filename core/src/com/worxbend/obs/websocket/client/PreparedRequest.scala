@@ -1,6 +1,6 @@
 package com.worxbend.obs.websocket.client
 
-import com.worxbend.obs.websocket.client.protocol.*
+import com.worxbend.obs.websocket.client.protocol.{Catalog, JsonObject, JsonValue, RawRequest, Request}
 
 /** Immutable catalog-validated snapshot. No extensible getter is evaluated by admission or batch decoding. */
 final private[client] case class PreparedRequest(requestType: String, data: JsonObject):
@@ -13,9 +13,11 @@ final private[client] case class PreparedRequest(requestType: String, data: Json
 
 private[client] object PreparedRequest:
   def from(request: Request[?], available: Set[String]): Either[ObsError, PreparedRequest] =
-    val name = request.requestType
-    if !request.isInstanceOf[RawRequest] && !available.contains(name) then
-      Left(ObsError.UnsupportedRequest(requestType = name))
+    val name  = request.requestType
+    val isRaw = request match
+      case _: RawRequest => true
+      case _             => false
+    if !isRaw && !available.contains(name) then Left(ObsError.UnsupportedRequest(requestType = name))
     else
       val data = request.requestData
       Catalog.decodeRequest(name = name, data = data).left.map(SessionWire.invalid)

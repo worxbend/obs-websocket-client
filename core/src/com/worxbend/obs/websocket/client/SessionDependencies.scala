@@ -8,4 +8,4 @@ import java.util.UUID
   */
 final case class SessionDependencies(nextRequestId: () => String, nanoTime: () => Long = () => System.nanoTime())
 object SessionDependencies:
-  val live: SessionDependencies = SessionDependencies(() => UUID.randomUUID().toString)
+  val live: SessionDependencies = SessionDependencies(nextRequestId = () => UUID.randomUUID().toString)

@@ -14,8 +14,11 @@ from .errors import GenerationError
 from .schema import SchemaEnum
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_INTEGER = re.compile(r"-?(?:0|[1-9][0-9]*)")
 _TOKEN = re.compile(r"[ \t\n\r\f\v]+|-?(?:0|[1-9][0-9]*)|[A-Za-z_][A-Za-z0-9_]*|<<|[()&|]")
 _PRECEDENCE = {"|": 1, "&": 2, "<<": 3}
+_MAX_EXPRESSION_LENGTH = 4096
+_MAX_TOKENS = 256
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,7 +36,7 @@ class Parser:
         self.owner = owner
         self.tokens: list[str] = []
         position = 0
-        if len(raw) > 4096:
+        if len(raw) > _MAX_EXPRESSION_LENGTH:
             raise GenerationError(f"{owner} mask expression is too large")
         while position < len(raw):
             match = _TOKEN.match(raw, position)
@@ -43,7 +46,7 @@ class Parser:
             if not token.isspace():
                 self.tokens.append(token)
             position = match.end()
-        if len(self.tokens) > 256:
+        if len(self.tokens) > _MAX_TOKENS:
             raise GenerationError(f"{owner} mask expression has too many tokens")
         self.position = 0
 
@@ -79,7 +82,7 @@ class Parser:
             return result
         if _IDENTIFIER.fullmatch(token):
             return token
-        if re.fullmatch(r"-?(?:0|[1-9][0-9]*)", token):
+        if _INTEGER.fullmatch(token):
             value = int(token)
             if not -(2**63) <= value < 2**63:
                 raise GenerationError(f"{self.owner} value outside signed Long range: {token}")

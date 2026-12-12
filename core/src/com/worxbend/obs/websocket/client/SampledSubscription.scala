@@ -2,10 +2,10 @@ package com.worxbend.obs.websocket.client
 
 import com.worxbend.obs.websocket.client.protocol.Event
 import com.worxbend.obs.websocket.client.util.{Defect, TimedTake}
-import ox.*
-import ox.channels.{Channel, ChannelClosed}
+import ox.{checkInterrupt, discard, forkDiscard, supervised}
+import ox.channels.Channel
 import ox.flow.Flow
-import scala.concurrent.duration.*
+import scala.concurrent.duration.{Duration, DurationLong, FiniteDuration}
 import scala.annotation.tailrec
 import scala.util.control.NonFatal
 import java.util.concurrent.atomic.AtomicLong
@@ -22,13 +22,10 @@ final class SampledSubscription[K] private[client] (
   /** `Next.Ended` means clean end-of-stream; a terminal source failure or a key-function defect surfaces as
     * `Next.Failed` with its concrete `ObsError`.
     */
-  def next(): Next[EventWindow[K]] = channel.receiveOrClosed() match
-    case ChannelClosed.Error(error: SessionTerminated) => Next.Failed(error = error.error)
-    case _: ChannelClosed                              => Next.Ended
-    case window: EventWindow[K]                        => Next.Item(value = window)
+  def next(): Next[EventWindow[K]] = Next.receive(channel = channel)
 
   /** Clean closure completes silently; a concrete failure is emitted once before completion. */
-  def flow: Flow[Either[ObsError, EventWindow[K]]] = Next.drain(() => next())
+  def flow: Flow[Either[ObsError, EventWindow[K]]] = Next.drain(read = () => next())
 
   /** Total windows replaced before the consumer read them, retained after the stream ends. */
   def droppedWindows: Long = drops.get()

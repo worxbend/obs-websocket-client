@@ -33,8 +33,8 @@ object JsonValue:
   private val DuplicateKeyReason = "duplicate JSON key"
 
   // Larger than MaxDepth so every value that encodes today keeps encoding; it only stops stack overflow.
-  private val MaxEncodeDepth                = 1024
-  private[protocol] val EncodeNestingReason = s"JSON nesting exceeds $MaxEncodeDepth"
+  private val MaxEncodeDepth              = 1024
+  private val EncodeNestingReason: String = s"JSON nesting exceeds $MaxEncodeDepth"
 
   // jsoniter 2.41.x fixed message prefix for an unpaired UTF-16 surrogate in a string or key.
   private val SurrogateMessagePrefix = "illegal char sequence of surrogate pair"
@@ -169,8 +169,8 @@ object JsonValue:
   /** Classifies a [[render]] failure at path `$`: nesting bound, unpaired surrogate, or a fixed payload-free reason. */
   private[protocol] def encodeFailure(error: JsonWriterException): ProtocolError =
     val reason =
-      if isEncodeNesting(error = error) then EncodeNestingReason
-      else if isUnpairedSurrogate(error = error) then UnpairedSurrogateReason
+      if hasMessagePrefix(error = error, prefix = EncodeNestingReason) then EncodeNestingReason
+      else if hasMessagePrefix(error = error, prefix = SurrogateMessagePrefix) then UnpairedSurrogateReason
       else UnencodableReason
     ProtocolError(path = "$", message = reason)
 
@@ -180,13 +180,9 @@ object JsonValue:
     */
   def render(value: JsonValue): String = writeToString(value)
 
-  /** Whether a render failure is the encode nesting bound. Prefix match: jsoniter may append text to the message. */
-  private[protocol] def isEncodeNesting(error: JsonWriterException): Boolean =
-    Option(error.getMessage).exists(_.startsWith(EncodeNestingReason))
-
-  /** Whether a render failure is an unpaired UTF-16 surrogate. Prefix match: jsoniter appends the offset. */
-  private[protocol] def isUnpairedSurrogate(error: JsonWriterException): Boolean =
-    Option(error.getMessage).exists(_.startsWith(SurrogateMessagePrefix))
+  /** Prefix match: jsoniter appends offsets or additional detail after the fixed diagnostic prefix. */
+  private def hasMessagePrefix(error: JsonWriterException, prefix: String): Boolean =
+    Option(error.getMessage).exists(_.startsWith(prefix))
 
 /** The `parent` path tracks nesting for errors only and is excluded from equality. Single-list apply/copy remain
   * source-compatible.

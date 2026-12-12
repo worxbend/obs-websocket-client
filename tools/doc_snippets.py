@@ -28,7 +28,9 @@ def main(destination):
     ]
     count = 0
     for page in [root / "README.md", *sorted((root / "docs").rglob("*.md"))]:
-        for snippet in re.findall(r"```scala[^\S\n]*\n(.*?)\n```", page.read_text(), flags=re.S):
+        for snippet in re.findall(
+            r"```scala[^\S\n]*\n(.*?)\n```", page.read_text(encoding="utf-8"), flags=re.S
+        ):
             count += 1
             source.extend(
                 [
@@ -46,7 +48,7 @@ def main(destination):
             source.append("")
     if count == 0:
         raise SystemExit("No documentation examples found; compilation would be vacuous")
-    target.write_text("\n".join(source))
+    target.write_text("\n".join(source), encoding="utf-8")
     print(f"Prepared {count} verbatim Scala documentation snippets for compilation")
 
 

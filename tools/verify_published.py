@@ -96,10 +96,11 @@ def main() -> None:
     headers = request_headers(repository, dict(os.environ))
     version = os.environ["OBS_RELEASE_VERSION"]
     files: list[tuple[Path, str]] = []
+    launcher = "mill.bat" if os.name == "nt" else "mill"
     for module in LIBRARIES:
         shown = subprocess.check_output(
             [
-                str(ROOT / "mill"),
+                str(ROOT / launcher),
                 "--no-server",
                 "--ticker",
                 "false",

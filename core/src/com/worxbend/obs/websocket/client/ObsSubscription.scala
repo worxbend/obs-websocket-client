@@ -35,6 +35,12 @@ enum Next[+A]:
   case Ended
 
 object Next:
+  private[client] def receive[A](channel: Channel[A]): Next[A] = channel.receiveOrClosed() match
+    case ChannelClosed.Error(failure: SessionTerminated) if failure.error != ObsError.Closed =>
+      Next.Failed(error = failure.error)
+    case _: ChannelClosed    => Next.Ended
+    case value: A @unchecked => Next.Item(value = value)
+
   /** Every subscription flow shares this drain loop: items pass through, a concrete failure is emitted once before
     * completion, and a clean end completes silently. Only the mapping from a source read to the tri-state differs per
     * subscription type.
@@ -62,14 +68,10 @@ final class ObsSubscription private[client] (
     * concrete `ObsError`, never as a bare `Closed`. Once the session ends, including a clean close, the next read ends
     * the subscription at once and events still buffered are dropped.
     */
-  def next(): Next[Event] = channel.receiveOrClosed() match
-    case event: Event                                                                        => Next.Item(value = event)
-    case ChannelClosed.Error(failure: SessionTerminated) if failure.error != ObsError.Closed =>
-      Next.Failed(error = failure.error)
-    case _: ChannelClosed => Next.Ended
+  def next(): Next[Event] = Next.receive(channel = channel)
 
   /** Clean closure completes silently; a concrete failure is emitted once before completion. */
-  def flow: Flow[Either[ObsError, Event]] = Next.drain(() => next())
+  def flow: Flow[Either[ObsError, Event]] = Next.drain(read = () => next())
 
   /** Total explicit policy drops, retained by this subscription after its scope or session ends. */
   def droppedEvents: Long = losses()

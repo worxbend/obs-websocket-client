@@ -45,7 +45,7 @@ def run(output, measure=False, names=()):
             coverage.stop()
             coverage.save()
             coverage.json_report(outfile=str(output / "coverage.json"))
-            report = json.loads((output / "coverage.json").read_text())
+            report = json.loads((output / "coverage.json").read_text(encoding="utf-8"))
             inventory = {}
             for name in report["files"]:
                 filename = str(ROOT / name)

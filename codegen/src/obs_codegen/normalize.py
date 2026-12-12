@@ -171,17 +171,15 @@ def _categories(requests: tuple[RequestDefinition, ...]) -> tuple[RequestCategor
     groups: dict[str, list[RequestDefinition]] = {}
     for request in requests:
         groups.setdefault(request.category, []).append(request)
-    reject_duplicates("category", (category_name(category) for category in groups))
+    names = {category: category_name(category) for category in groups}
+    reject_duplicates("category", names.values())
     reject_duplicates(
         "category class",
-        (
-            category_name(category)[:1].upper() + category_name(category)[1:] + "Api"
-            for category in groups
-        ),
+        (name[:1].upper() + name[1:] + "Api" for name in names.values()),
     )
     result = []
     for category, members in sorted(groups.items()):
-        name = category_name(category)
+        name = names[category]
         validate_identifier("RequestApi", "category", name)
         if (
             "." in name

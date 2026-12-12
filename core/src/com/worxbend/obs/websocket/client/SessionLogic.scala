@@ -318,16 +318,18 @@ final private[client] class SessionLogic(
       .flatMap: id =>
         state.pending.get(id) match
           case None          => Right(()) // duplicate or late response: never revive a completed request
-          case Some(pending) =>
-            if pending.opcode != message.op then
-              Left(ObsError.MalformedPayload(path = "op", message = "Response opcode does not match request"))
-            else
-              val result =
-                if message.op == SessionWire.Op.RequestBatchResponse then Right(message.data)
-                else SessionWire.responseData(data = message.data, expectedType = pending.requestType, id = id)
-              state = state.copy(pending = state.pending - id)
-              pending.reply.trySend(result).discard
-              Right(())
+          case Some(pending) => deliverResponse(id = id, pending = pending, message = message)
+
+  private def deliverResponse(id: String, pending: Pending, message: WireMessage): Either[ObsError, Unit] =
+    if pending.opcode != message.op then
+      Left(ObsError.MalformedPayload(path = "op", message = "Response opcode does not match request"))
+    else
+      val result =
+        if message.op == SessionWire.Op.RequestBatchResponse then Right(message.data)
+        else SessionWire.responseData(data = message.data, expectedType = pending.requestType, id = id)
+      state = state.copy(pending = state.pending - id)
+      pending.reply.trySend(result).discard
+      Right(())
 
   private def event(data: JsonObject): Either[ObsError, Unit] =
     for
@@ -353,15 +355,15 @@ final private[client] class SessionLogic(
   private def onFull(id: String, subscriber: Subscriber, delivered: Event): Unit = subscriber.policy match
     case OverflowPolicy.Fail =>
       subscriber.channel
-        .errorOrClosed(SessionTerminated(OverflowPolicy.SubscriptionOverflow))
+        .errorOrClosed(SessionTerminated(error = OverflowPolicy.SubscriptionOverflow))
         .discard
       state = state.copy(subscribers = state.subscribers - id)
     case OverflowPolicy.DropNewest =>
       subscriber.dropped.incrementAndGet().discard
     case OverflowPolicy.DropOldest =>
       val dropped = SubscriptionDelivery.replaceOldest(
-        () => subscriber.channel.tryReceiveOrClosed(),
-        () => subscriber.channel.trySendOrClosed(delivered),
+        remove = () => subscriber.channel.tryReceiveOrClosed(),
+        offer  = () => subscriber.channel.trySendOrClosed(delivered),
       )
       subscriber.dropped.addAndGet(dropped).discard
 

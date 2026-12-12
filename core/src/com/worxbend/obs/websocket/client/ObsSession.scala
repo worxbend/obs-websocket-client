@@ -232,26 +232,40 @@ final class ObsSession private[client] (
         )
       )
     else
-      val prepared = requests.foldLeft[Either[ObsError, Vector[PreparedRequest]]](Right(Vector.empty))((acc, request) =>
-        acc.flatMap(values => prepare(request = request).map(values :+ _))
-      )
-      prepared.flatMap: snapshots =>
-        // Known admission rejection is unambiguous. Canceled admission acknowledgements can race queued work,
-        // so the exchange conservatively wraps failures whenever admission may already have happened.
-        val response =
-          exchanges.run(
-            requestType      = "RequestBatch",
-            responseOpcode   = SessionWire.Op.RequestBatchResponse,
-            options          = options,
-            postRegistration = ObsError.AmbiguousBatchOutcome(_),
-          ): id =>
-            SessionWire.requestBatch(
-              id            = id,
-              failurePolicy = failurePolicy,
-              execution     = execution,
-              entries       = snapshots.map(_.batchEntry),
-            )
-        response.flatMap(BatchWire.decode(_, requests = snapshots, policy = failurePolicy))
+      prepareBatch(requests = requests).flatMap: snapshots =>
+        executeBatch(
+          snapshots     = snapshots,
+          execution     = execution,
+          failurePolicy = failurePolicy,
+          options       = options,
+        )
+
+  private def prepareBatch(requests: Vector[Request[?]]): Either[ObsError, Vector[PreparedRequest]] =
+    requests.foldLeft[Either[ObsError, Vector[PreparedRequest]]](Right(Vector.empty)): (acc, request) =>
+      acc.flatMap(values => prepare(request = request).map(values :+ _))
+
+  private def executeBatch(
+    snapshots:     Vector[PreparedRequest],
+    execution:     BatchExecution,
+    failurePolicy: BatchFailurePolicy,
+    options:       RequestOptions,
+  ): Either[ObsError, Vector[BatchResult]] =
+    // Known admission rejection is unambiguous. Canceled admission acknowledgements can race queued work,
+    // so the exchange conservatively wraps failures whenever admission may already have happened.
+    val response =
+      exchanges.run(
+        requestType      = "RequestBatch",
+        responseOpcode   = SessionWire.Op.RequestBatchResponse,
+        options          = options,
+        postRegistration = ObsError.AmbiguousBatchOutcome(_),
+      ): id =>
+        SessionWire.requestBatch(
+          id            = id,
+          failurePolicy = failurePolicy,
+          execution     = execution,
+          entries       = snapshots.map(_.batchEntry),
+        )
+    response.flatMap(BatchWire.decode(_, requests = snapshots, policy = failurePolicy))
 
   /** Typed form of [[batch]] with the same error contract; results come back in tuple order.
     *
