@@ -5,15 +5,17 @@ import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer
 import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer.Opcode
 import java.net.{Socket, SocketException, SocketTimeoutException}
 import munit.FunSuite
+import org.apache.pekko.Done
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.http.scaladsl.model.ws.{BinaryMessage, Message, TextMessage}
-import org.apache.pekko.stream.Materializer
+import org.apache.pekko.stream.{KillSwitches, Materializer, SharedKillSwitch}
 import org.apache.pekko.stream.scaladsl.{Sink, Source}
 import org.apache.pekko.util.ByteString
 import ox.{sleep, timeout}
 import scala.concurrent.Promise
 import scala.concurrent.duration.*
-import sttp.client4.basicRequest
+import sttp.client4.{basicRequest, BackendOptions}
+import sttp.client4.pekkohttp.{PekkoHttpBackend, PekkoHttpClient}
 import sttp.client4.ws.async.asWebSocketAlwaysUnsafe
 import sttp.model.Uri
 
@@ -269,6 +271,58 @@ class PekkoLifetimeSuite extends FunSuite:
   test("awaiting native termination ignores a failed stream outcome"):
     val failed = scala.concurrent.Future.failed(new java.io.IOException("stream failed"))
     PekkoConnectionFactory.awaitTermination(failed)
+
+  test("compatibility create forwarder opens and closes a WebSocket connection"):
+    val system     = ActorSystem(name = "pekko-compat-create")
+    val connection = PekkoConnectionFactory.create(system = system, connectionTimeout = 1.second)
+    try
+      val result = LocalWebSocketPeer.run(server = socket =>
+        identifyAndDiscover(socket)
+        completeClose(socket)): uri =>
+        PekkoObsClient.withBackend(
+          backend         = connection.backend,
+          config          = ObsConfig(uri = uri),
+          abortConnection = () =>
+            val _ = ox.timeoutOption(500.millis)(connection.awaitClosed())
+            connection.abort(),
+        )(session => session.state)
+      assertEquals(result, Right(Right(ConnectionState.Ready)))
+      connection.awaitClosed()
+    finally
+      connection.abort()
+      OwnedActorSystem.shutdown(system = system)
+
+  test("compatibility AbortableClient constructor wires kill switch and completion promise"):
+    val system = ActorSystem(name = "pekko-compat-abortable-client")
+    val kill   = KillSwitches.shared("pekko-compat-abortable-client")
+    val closed = Promise[Done]()
+    val http   = Class
+      .forName("com.worxbend.obs.websocket.client.transport.pekko.PekkoConnectionFactory$AbortableClient")
+      .getConstructor(classOf[ActorSystem], classOf[SharedKillSwitch], classOf[Promise[Done]])
+      .newInstance(system, kill, closed)
+      .asInstanceOf[PekkoHttpClient]
+    val backend = PekkoHttpBackend.usingClient(
+      actorSystem = system,
+      options     = BackendOptions.Default.connectionTimeout(1.second),
+      http        = http,
+    )
+    try
+      val result = LocalWebSocketPeer.run(server = socket =>
+        identifyAndDiscover(socket)
+        completeClose(socket)): uri =>
+        PekkoObsClient.withBackend(
+          backend         = backend,
+          config          = ObsConfig(uri = uri),
+          abortConnection = () =>
+            val _ = ox.timeoutOption(500.millis)(PekkoConnectionFactory.awaitTermination(termination = closed.future))
+            kill.abort(new java.io.IOException("WebSocket connection aborted")),
+        )(session => session.state)
+      assertEquals(result, Right(Right(ConnectionState.Ready)))
+      assertEquals(PekkoRunner.await(future = closed.future), Done)
+    finally
+      kill.abort(new java.io.IOException("WebSocket connection aborted"))
+      val _ = PekkoRunner.await(future = backend.close())
+      OwnedActorSystem.shutdown(system = system)
 
   private def identifyAndDiscover(socket: Socket): Unit =
     LocalWebSocketPeer.identify(socket)

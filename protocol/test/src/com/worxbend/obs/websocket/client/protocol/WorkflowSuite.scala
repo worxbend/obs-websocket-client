@@ -249,3 +249,14 @@ class WorkflowSuite extends FunSuite:
       Screenshot.decode(dataUri = threeByteScreenshot).orFail,
     )
     assertEquals(Decibels(value = BigDecimal(-6)).orFail.toString, "Decibels(-6)")
+    val mul      = VolumeMultiplier(value = BigDecimal("0.5")).orFail
+    val browser  = BrowserInputSettings.empty.withCss(css = "body{}")
+    val geometry = window(x = 0).orFail
+    assertEquals(mul.toString, "VolumeMultiplier(0.5)")
+    assertEquals(browser.toString, s"BrowserInputSettings(${browser.toJson})")
+    assertEquals(geometry.toString, s"ProjectorGeometry(${geometry.base64})")
+    assertNotEquals[Any, Any](Decibels(value = BigDecimal(-6)).orFail, "not decibels")
+    assertNotEquals[Any, Any](mul, "not multiplier")
+    assertNotEquals[Any, Any](browser, "not browser settings")
+    assertNotEquals[Any, Any](geometry, "not geometry")
+    assertNotEquals[Any, Any](Screenshot.decode(dataUri = threeByteScreenshot).orFail, "not screenshot")

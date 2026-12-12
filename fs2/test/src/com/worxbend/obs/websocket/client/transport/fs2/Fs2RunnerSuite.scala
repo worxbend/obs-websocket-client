@@ -57,6 +57,14 @@ class Fs2RunnerSuite extends FunSuite:
     assert(thrown eq assertion)
     assertEquals(Fs2Runner.unwrap(outcome = Success(5)), 5)
 
+  test("unwrap keeps an ExecutionException whose cause is non-fatal"):
+    val cause   = new IOException("non-fatal")
+    val wrapped = new ExecutionException(cause)
+    val thrown  = intercept[ExecutionException]:
+      Fs2Runner.unwrap[Int](outcome = Failure(wrapped))
+    assert(thrown eq wrapped)
+    assert(thrown.getCause eq cause)
+
   test("interruption does not wait for native cancellation finalizers"):
     val started    = new CountDownLatch(1)
     val finalizing = new CountDownLatch(1)

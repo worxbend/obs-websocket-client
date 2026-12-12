@@ -97,6 +97,7 @@ class ObservationSuite extends FunSuite:
     assertEquals(window.values, Vector("one" -> event(index = 3), "three" -> event(index = 4)))
     assertEquals(window.coalesced, 1L)
     assertEquals(window.evicted, 1L)
+    assertEquals(EventWindow[String](), EventWindow(values = Vector.empty, coalesced = 0L, evicted = 0L))
 
   test("sampled subscriptions share terminal and loss accounting across next and flow"):
     val source  = new ObsSubscription(channel = Channel.buffered[Event](1), () => 5L)

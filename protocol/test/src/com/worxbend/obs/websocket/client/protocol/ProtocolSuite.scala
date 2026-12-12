@@ -2,7 +2,14 @@ package com.worxbend.obs.websocket.client.protocol
 
 import com.worxbend.obs.websocket.client.protocol.TestFixtures.orFail
 import munit.FunSuite
-import com.github.plokhotnyuk.jsoniter_scala.core.{JsonWriterException, ReaderConfig}
+import com.github.plokhotnyuk.jsoniter_scala.core.{
+  writeToString,
+  JsonReader,
+  JsonValueCodec,
+  JsonWriter,
+  JsonWriterException,
+  ReaderConfig,
+}
 import com.worxbend.obs.websocket.client.protocol.requests.*
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.language.implicitConversions
@@ -50,6 +57,21 @@ class ProtocolSuite extends FunSuite:
       Protocol.encodeChecked(message = message),
       Left(ProtocolError(path = "$", message = "String contains an unpaired UTF-16 surrogate")),
     )
+
+  test("encodeChecked encodes valid messages and collapses unrecognized writer failures"):
+    val message =
+      WireMessage(op = 6, data = JsonObject(fields = Map("requestType" -> JsonValue.Str(value = "GetVersion"))))
+    val encoded = Protocol.encodeChecked(message = message).orFail
+    assertEquals(Protocol.decode(text = encoded), Right(message))
+    val expected = ProtocolError(path = "$", message = "JSON value cannot be encoded")
+    def writerException(message: String): JsonWriterException =
+      val failingCodec: JsonValueCodec[Unit] = new JsonValueCodec[Unit]:
+        def decodeValue(in: JsonReader, default: Unit): Unit       = ()
+        def encodeValue(x:  Unit, out:           JsonWriter): Unit = out.encodeError(message)
+        def nullValue: Unit                                        = ()
+      intercept[JsonWriterException](writeToString(())(using failingCodec))
+    assertEquals(JsonValue.encodeFailure(error = writerException(message = null)), expected)
+    assertEquals(JsonValue.encodeFailure(error = writerException(message = "secret")), expected)
 
   test("malformed JSON never leaks its content"):
     List("secret", "{\"password\":\"secret\"", "[1,}", "{\"x\":1]", "[1}").foreach: input =>
@@ -277,3 +299,17 @@ class ProtocolSuite extends FunSuite:
       Left(ProtocolError(path = "xs[1]", message = "Expected string")),
     )
     assertEquals(codec.decode(value = JsonValue.Arr(value = Vector.empty), path = "xs"), Right(Vector.empty))
+
+  test("jsonArray codec round-trips undecoded arrays and rejects non-arrays"):
+    val elements = Vector(JsonValue.Str(value = "a"), JsonValue.Bool(value = true))
+    val encoded  = ValueCodec.jsonArray.encode(value = elements)
+    assertEquals(encoded, JsonValue.Arr(value = elements))
+    assertEquals(ValueCodec.jsonArray.decode(value = encoded, path = "xs"), Right(elements))
+    assertEquals(
+      ValueCodec.jsonArray.decode(value = JsonValue.Str(value = "x"), path = "xs"),
+      Left(ProtocolError(path = "xs", message = "Expected array")),
+    )
+    assertEquals(
+      JsonObject(fields = Map("items" -> JsonValue.Bool(value = false))).array(name = "items"),
+      Left(ProtocolError(path = "items", message = "Expected array")),
+    )

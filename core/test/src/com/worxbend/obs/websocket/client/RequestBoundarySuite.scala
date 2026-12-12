@@ -95,6 +95,23 @@ class RequestBoundarySuite extends FunSuite:
       assertEquals(h.outgoing.tryReceive(), None)
       assertEquals(h.logic.ask(_.statistics), SessionStats())
 
+  test("elapsed registration delay consumes the exchange budget inside the actor"):
+    supervised:
+      val calls = new java.util.concurrent.atomic.AtomicInteger(0)
+      val h     = new Harness(dependencies =
+        SessionDependencies(
+          nextRequestId = () => "actor-deadline",
+          nanoTime      = () => if calls.getAndIncrement() < 2 then 0L else 2.seconds.toNanos,
+        )
+      )
+      h.ready()
+      assertEquals(
+        h.session.rawRequest(requestType = "Probe", options = RequestOptions(timeout = Some(1.second))),
+        Left(ObsError.Timeout(operation = "Probe")),
+      )
+      assertEquals(h.outgoing.tryReceive(), None)
+      assertEquals(h.logic.ask(_.statistics), SessionStats())
+
   test("readiness rejects a supported mutation capability without admitting it"):
     supervised:
       val h = new Harness(available = Set("StartRecord"))

@@ -3,7 +3,7 @@ package com.worxbend.obs.websocket.client.transport.okhttp
 import com.worxbend.obs.websocket.client.reconnect.ReconnectPolicy
 import com.worxbend.obs.websocket.client.transport.sttp.{rightValue, LocalWebSocketPeer}
 import com.worxbend.obs.websocket.client.transport.sttp.LocalWebSocketPeer.{Fin, ObsOp, Opcode, Rsv1}
-import com.worxbend.obs.websocket.client.{ObsConfig, ObsError}
+import com.worxbend.obs.websocket.client.{ObsConfig, ObsError, PasswordProvider}
 import java.net.{InetAddress, ServerSocket, SocketTimeoutException}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.zip.Deflater
@@ -107,3 +107,21 @@ class OkHttpObsClientSuite extends FunSuite:
       ),
       invalidClientDeadline,
     )
+
+  test("aborting an interrupted caller still releases TCP and preserves the failure"):
+    val interruptedProvider = new PasswordProvider:
+      def password(): Either[ObsError, Option[String]] =
+        Thread.currentThread().interrupt()
+        Left(ObsError.Authentication(message = "lookup interrupted"))
+    def serve(socket: java.net.Socket): Unit =
+      LocalWebSocketPeer.upgrade(socket = socket)
+      try
+        while socket.getInputStream.read() != -1 do ()
+      catch case _: java.net.SocketException => ()
+    val result = LocalWebSocketPeer.run(server = serve): uri =>
+      try
+        OkHttpObsClient.connect(config = ObsConfig(uri = uri, passwordProvider = interruptedProvider)): _ =>
+          fail(message = "password lookup failed; the callback must not run")
+      finally
+        val _ = Thread.interrupted()
+    assertEquals(result, Left(ObsError.Authentication(message = "lookup interrupted")))

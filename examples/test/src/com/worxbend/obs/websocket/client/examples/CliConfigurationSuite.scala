@@ -39,3 +39,6 @@ class CliConfigurationSuite extends FunSuite:
   test("CLI output keeps printable text and characters just outside the escaped ranges"):
     for text <- Vector("OBS 32.0: 3 scenes", "\u2029", "\u2065", "\u206a", "\u00e9", "\ud83c\udfac")
     do assertEquals(CliConfiguration.printable(text = text), text)
+
+  test("exitOnFailure keeps the JVM running when status is zero"):
+    assertEquals(CliConfiguration.exitOnFailure(status = 0), ())

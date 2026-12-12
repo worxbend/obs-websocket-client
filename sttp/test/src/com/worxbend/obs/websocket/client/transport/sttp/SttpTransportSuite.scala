@@ -420,3 +420,15 @@ class SttpTransportSuite extends FunSuite:
     val sent = result.poll(5, java.util.concurrent.TimeUnit.SECONDS)
     assert(sent != null, "The send must produce a result instead of dying with the foreign exception")
     assertEquals(sent, Left(ObsError.Transport(message = closedWebSocketMessage, closeCode = None)))
+
+  test("default transport parameters send and receive without explicit write or idle timeouts"):
+    val peer      = new Peer(frames = List(WebSocketFrame.text("{}")))
+    val defaulted = new SttpTransport(
+      socket          = new SyncWebSocket(peer),
+      maxMessageBytes = 1024,
+      shutdownTimeout = 1.second,
+      abortConnection = () => (),
+    )
+    assertEquals(defaulted.send(text = "{}"), Right(()))
+    assertEquals(defaulted.receive(), Right("{}"))
+    assertEquals(peer.sent, List(WebSocketFrame.text("{}")))

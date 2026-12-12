@@ -20,6 +20,7 @@ class HandshakeHeadersSuite extends FunSuite:
     assertEquals(first, second)
     assertEquals(first.map(_.hashCode), second.map(_.hashCode))
     assertNotEquals(first, other)
+    assert(!HandshakeHeaders.empty.equals(that = "not-headers"))
 
   test("upgrade headers reject injection, invalid names, and reserved handshake fields"):
     val invalid = Vector(

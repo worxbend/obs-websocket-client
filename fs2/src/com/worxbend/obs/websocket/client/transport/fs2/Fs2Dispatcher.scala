@@ -18,10 +18,16 @@ private[fs2] object Fs2Dispatcher:
     * `InterruptedException` is rethrown with the interrupt flag restored (release failures are suppressed onto it).
     */
   def allocate()(using ResourceScope): Dispatcher[IO] =
+    allocateWith(start = () => Dispatcher.parallel[IO].allocated.unsafeToFutureCancelable())
+
+  /** [[allocate]] with a substitutable allocation starter, so tests can observe interrupted release suppression. */
+  private[fs2] def allocateWith(
+    start: () => (Future[(Dispatcher[IO], IO[Unit])], () => Future[Unit])
+  )(using ResourceScope): Dispatcher[IO] =
     // Not unsafeRunSync: it is `unsafeRunTimed(...).get`. On InterruptedException that path cancels without waiting,
     // returns None, and the .get becomes NoSuchElementException with the interrupt flag cleared. A tuple already
     // queued is not dequeued, and cancelling the completed fiber does not run Resource.allocated's release.
-    val (future, cancel) = Dispatcher.parallel[IO].allocated.unsafeToFutureCancelable()
+    val (future, cancel) = start()
     val taken            =
       try FutureAwait.park(future = future)
       catch

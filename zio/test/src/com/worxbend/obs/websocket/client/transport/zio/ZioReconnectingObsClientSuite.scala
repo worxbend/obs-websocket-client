@@ -109,3 +109,17 @@ class ZioReconnectingObsClientSuite extends FunSuite:
     ): (_, _) =>
       ReconnectDecision.Complete(value = ())
     assertEquals(result, Left(ObsError.InvalidConfiguration(message = "Write deadline must be positive")))
+
+  test("default connector uses the live ZIO client"):
+    def serve(socket: java.net.Socket): Unit =
+      LocalWebSocketPeer.identify(socket        = socket)
+      LocalWebSocketPeer.answerDiscovery(socket = socket)
+      LocalWebSocketPeer.expectClose(socket     = socket)
+
+    val connector = ZioReconnectingObsClient.connector(
+      options       = ZioOptions(),
+      clientOptions = JdkClientOptions(),
+    )
+    val result = LocalWebSocketPeer.run(server = serve): uri =>
+      connector.connect(config = ObsConfig(uri = uri))(_ => "connected")
+    assertEquals(result, Right("connected"))

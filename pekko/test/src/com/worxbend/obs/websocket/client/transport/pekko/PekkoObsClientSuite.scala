@@ -190,3 +190,32 @@ class PekkoObsClientSuite extends FunSuite:
     finally
       val _ = system.terminate()
       val _ = PekkoRunner.await(future = system.whenTerminated)
+
+  test("compatibility forwarder newSystemName delegates to OwnedActorSystem"):
+    val first  = PekkoObsClient.newSystemName()
+    val second = PekkoObsClient.newSystemName()
+    assert(first.startsWith(OwnedActorSystem.SystemNamePrefix))
+    assertEquals(systemId(name = second), systemId(name = first) + 1)
+
+  test("compatibility forwarder shutdownSystem terminates an actor system with default and explicit timeouts"):
+    val system = org.apache.pekko.actor.ActorSystem(name = "pekko-compat-shutdown")
+    try
+      PekkoObsClient.shutdownSystem(system = system)
+      assert(eventually(within = 2.seconds)(condition = system.whenTerminated.isCompleted))
+    finally
+      val _ = PekkoRunner.await(future = system.whenTerminated)
+
+    val wedged = org.apache.pekko.actor.ActorSystem(name = "pekko-compat-shutdown-wedged")
+    val gate   = new java.util.concurrent.Semaphore(0)
+    val _      = wedged.actorOf(
+      org.apache.pekko.actor.Props(new org.apache.pekko.actor.Actor:
+        override def postStop(): Unit           = gate.acquire()
+        def receive: PartialFunction[Any, Unit] = { case _ => () })
+    )
+    try
+      val start = System.nanoTime()
+      PekkoObsClient.shutdownSystem(system = wedged, timeout = 100.millis)
+      assert(System.nanoTime() - start < 2.seconds.toNanos)
+    finally
+      gate.release(10)
+      val _ = PekkoRunner.await(future = wedged.whenTerminated)

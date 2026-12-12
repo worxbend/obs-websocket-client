@@ -181,6 +181,17 @@ class SttpClientSuite extends FunSuite:
     val result  = connectInjected(backend = backend)
     assertEquals(result, Left(ObsError.Transport(message = "WebSocket connection failed")))
 
+  test("cause chains beyond the maximum depth stop before matching a handshake error"):
+    val handshake = new java.net.http.WebSocketHandshakeException(null)
+    val deepCause = (1 to 16).foldLeft[Throwable](handshake)((cause, depth) =>
+      new IllegalStateException(s"layer-$depth", cause)
+    )
+    val root    = new java.net.ConnectException("secret")
+    val _       = root.initCause(deepCause)
+    val backend = WebSocketSyncBackendStub.whenAnyRequest.thenThrow(root)
+    val result  = connectInjected(backend = backend)
+    assertEquals(result, Left(ObsError.Transport(message = "WebSocket connection failed")))
+
   test("injected backend remains usable after a rejected connection"):
     ox.resourceScope:
       val backend                               = ox.useInScope(HttpClientSyncBackend())(_.close())

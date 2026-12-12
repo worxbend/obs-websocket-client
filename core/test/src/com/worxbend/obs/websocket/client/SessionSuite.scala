@@ -547,6 +547,18 @@ class SessionSuite extends FunSuite:
     }
     assertEquals(result, Right(()))
 
+  test("batch timeout after registration reports ambiguous execution outcome"):
+    val result = connected()(_ => ()) { (session, _) =>
+      assertEquals(
+        session.batch(
+          requests = Vector(RawRequest(requestType = "Echo", requestData = empty)),
+          options  = RequestOptions(timeout = Some(50.millis)),
+        ),
+        Left(ObsError.AmbiguousBatchOutcome(cause = ObsError.Timeout(operation = "RequestBatch"))),
+      )
+    }
+    assertEquals(result, Right(()))
+
   test("in-flight bounds reject saturation and cancellation releases capacity"):
     val observed = Channel.buffered[Unit](1)
     val release  = Channel.buffered[Unit](1)
@@ -702,6 +714,47 @@ class SessionSuite extends FunSuite:
       Left(ObsError.InternalError(message = "Transport send defect: java.lang.IllegalStateException")),
     )
     assert(peer.closed.tryReceive().nonEmpty)
+
+  test("writer skips requests whose exchange already timed out while keeping the session open"):
+    val sendBlocked = Channel.buffered[Unit](1)
+    val releaseSend = Channel.buffered[Unit](1)
+    val sentTypes   = Channel.buffered[String](8)
+    val peer        = new Peer:
+      override def send(text: String): Either[ObsError, Unit] =
+        Protocol.decode(text = text).left.map(SessionWire.malformed).flatMap: message =>
+          val requestType = message.data.string(name = "requestType").getOrElse("")
+          if requestType == "First" then
+            sendBlocked.send(())
+            releaseSend.receiveOrClosed().discard
+          if message.op == 6 then sentTypes.send(requestType)
+          sent.send(message)
+          Right(())
+      override def close(): Unit =
+        releaseSend.doneOrClosed().discard
+        super.close()
+    supervised:
+      forkDiscard:
+        peer.hello()
+        peer.identify().discard
+        peer.discover()
+        peer.respond(request = peer.sent.receive())
+        peer.respond(request = peer.sent.receive())
+      val result = ObsClient.withTransport(transport = peer, config = config): session =>
+        supervised:
+          val first = fork(session.rawRequest(requestType = "First"))
+          sendBlocked.receive()
+          assertEquals(
+            session.rawRequest(requestType = "Echo", options = RequestOptions(timeout = Some(50.millis))),
+            Left(ObsError.Timeout(operation = "Echo")),
+          )
+          assertEquals(session.statistics.map(_.failedRequests), Right(1L))
+          releaseSend.send(())
+          assertEquals(first.join(), Right(empty))
+          assertEquals(session.rawRequest(requestType = "Second"), Right(empty))
+      assertEquals(result, Right(()))
+      assert(peer.closed.tryReceive().nonEmpty)
+      assertEquals(Vector.fill(3)(sentTypes.receive()), Vector("GetVersion", "First", "Second"))
+      assertEquals(sentTypes.tryReceive(), None)
 
   test("typed request and batch decoder failures remain typed"):
     val request = new Request[String]:

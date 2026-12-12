@@ -103,6 +103,25 @@ class Fs2DispatcherSuite extends FunSuite:
       waiting.join(2000)
       assertEquals(outcome.value, Some(Success(())))
 
+  test("interrupted allocation attaches release failures as suppressed and preserves the interrupt flag"):
+    val _       = Thread.interrupted()
+    val failure = new IOException("cancel failed")
+    val pending = Promise[(Dispatcher[IO], IO[Unit])]()
+    Thread.currentThread().interrupt()
+    val thrown =
+      try
+        ox.resourceScope:
+          try
+            val _ = Fs2Dispatcher.allocateWith(start = () => (pending.future, () => Future.failed(failure)))
+            fail("Interrupted allocation must throw InterruptedException")
+          catch
+            case error: InterruptedException =>
+              assert(Thread.currentThread().isInterrupted, "Interrupt flag must stay restored")
+              error
+      finally
+        val _ = Thread.interrupted()
+    assertEquals(thrown.getSuppressed.toList, List(failure))
+
   /** Runs `body` on a background thread and records its outcome. Opens `gate` and stops the thread afterwards. */
   private def inBackground(gate: Promise[Unit])(body: => Unit)(supervise: (Thread, Future[Unit]) => Unit): Unit =
     val outcome = Promise[Unit]()

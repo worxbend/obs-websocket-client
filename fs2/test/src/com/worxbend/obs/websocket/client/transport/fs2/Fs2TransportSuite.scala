@@ -359,3 +359,15 @@ class Fs2TransportSuite extends FunSuite:
       peer.abort()
       sending.interrupt()
       sending.join(2000)
+
+  test("default transport timeouts allow normal send and receive without an idle deadline"):
+    val peer      = new Peer(frames = List(WebSocketFrame.text("{}")))
+    val transport = new Fs2Transport(
+      socket          = peer,
+      maxMessageBytes = 1024,
+      shutdownTimeout = 1.second,
+      abortConnection = () => (),
+    )
+    assertEquals(transport.send(text = "{}"), Right(()))
+    assertEquals(transport.receive(), Right("{}"))
+    assertEquals(peer.sent, List(WebSocketFrame.text("{}")))

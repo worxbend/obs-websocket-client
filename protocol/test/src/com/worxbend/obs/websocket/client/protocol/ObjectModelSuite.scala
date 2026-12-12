@@ -35,6 +35,8 @@ class ObjectModelSuite extends FunSuite:
       val second = codec.decode(value = valid, path = "payload").orFail
       assertEquals(first, second, name)
       assertEquals(first.hashCode, second.hashCode, name)
+      assertEquals(first.toString, s"$name($valid)", name)
+      assertNotEquals[Any, Any](first, "not a model", name)
       val extended = valid.copy(fields = valid.fields.updated("futureSetting", JsonValue.Str(value = "changed")))
       assertNotEquals(first, codec.decode(value = extended, path = "payload").orFail, name)
 
@@ -166,11 +168,13 @@ class ObjectModelSuite extends FunSuite:
     assertEquals(scene, SceneRef.byName(value = "A").orFail)
     assertEquals(scene.hashCode, SceneRef.byName(value = "A").orFail.hashCode)
     assertNotEquals(scene, SceneRef.byUuid(value = "A").orFail)
+    assertNotEquals[Any, Any](scene, "not a scene")
     assertEquals(scene.toString, "SceneRef(Value(A), Missing)")
     val input = InputRef.byName(value = "A").orFail
     assertEquals(input, InputRef.byName(value = "A").orFail)
     assertEquals(input.hashCode, InputRef.byName(value = "A").orFail.hashCode)
     assertNotEquals(input, InputRef.byUuid(value = "A").orFail)
+    assertNotEquals[Any, Any](input, "not an input")
     assertEquals(input.toString, "InputRef(Value(A), Missing)")
 
   test("scene-item identifiers reject fractional and negative numbers without narrowing"):

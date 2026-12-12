@@ -2,6 +2,8 @@ package com.worxbend.obs.websocket.client.server
 
 import java.nio.file.Files
 import ox.ExitCode
+import scala.concurrent.duration.*
+import scala.jdk.CollectionConverters.*
 
 class MainSuite extends munit.FunSuite:
   private val loopbackSwaggerUrl: String = "http://127.0.0.1:8080/docs"
@@ -41,3 +43,30 @@ class MainSuite extends munit.FunSuite:
       )
       assert(!messages.exists(_.contains("secret-token")), messages)
     finally Files.delete(source)
+
+  test("non-loopback bind logs an unauthenticated endpoint warning"):
+    val config = Configuration(
+      http = HttpConfig(host = "0.0.0.0", port = 0),
+      obs  = ObsSettings(url = "ws://127.0.0.1:1", password = None),
+    )
+    ox.timeout(12.seconds):
+      ox.supervised:
+        val warnLogged                       = ox.channels.Channel.buffered[Unit](1)
+        val messages                         = java.util.concurrent.ConcurrentLinkedQueue[String]()
+        def onMessage(message: String): Unit =
+          val _ = messages.add(message)
+          if message.startsWith("HTTP endpoints are unauthenticated") then warnLogged.send(())
+        LogCapture.withLogListener(loggerClass = Main.getClass)(onMessage):
+          val serving = ox.forkCancellable:
+            ox.supervised(Main.serve(config = config))
+          try warnLogged.receive()
+          finally
+            val _ = serving.cancel()
+        val logged = messages.asScala.toVector
+        assert(logged.exists(_.startsWith("Swagger UI: http://127.0.0.1:")), logged)
+        assert(
+          logged.contains(
+            "HTTP endpoints are unauthenticated and bound to non-loopback host 0.0.0.0; /obs/version uses the configured OBS credentials"
+          ),
+          logged,
+        )

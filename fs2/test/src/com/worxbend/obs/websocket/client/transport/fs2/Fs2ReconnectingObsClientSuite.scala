@@ -111,3 +111,17 @@ class Fs2ReconnectingObsClientSuite extends FunSuite:
     ): (_, _) =>
       ReconnectDecision.Complete(value = ())
     assertEquals(result, Left(ObsError.InvalidConfiguration(message = "Write deadline must be positive")))
+
+  test("connector defaults to the live fs2 client connector"):
+    def serve(socket: java.net.Socket): Unit =
+      LocalWebSocketPeer.identify(socket        = socket)
+      LocalWebSocketPeer.answerDiscovery(socket = socket)
+      LocalWebSocketPeer.expectClose(socket     = socket)
+
+    val reconnectConnector = Fs2ReconnectingObsClient.connector(
+      options       = Fs2Options(),
+      clientOptions = JdkClientOptions(),
+    )
+    val result = LocalWebSocketPeer.run(server = serve): uri =>
+      reconnectConnector.connect(config = ObsConfig(uri = uri))(_ => "connected")
+    assertEquals(result, Right("connected"))

@@ -367,3 +367,15 @@ class ZioTransportSuite extends FunSuite:
       transport(peer = new Peer(frames = Nil, failure = Some(failure))).receive(),
       Left(ObsError.Transport(message = "WebSocket operation failed")),
     )
+
+  test("default transport parameters send and receive without explicit write or idle timeouts"):
+    val peer      = new Peer(frames = List(WebSocketFrame.text("{}")))
+    val defaulted = new ZioTransport(
+      socket          = peer,
+      maxMessageBytes = 1024,
+      shutdownTimeout = 1.second,
+      abortConnection = () => (),
+    )
+    assertEquals(defaulted.send(text = "{}"), Right(()))
+    assertEquals(defaulted.receive(), Right("{}"))
+    assertEquals(peer.sent, List(WebSocketFrame.text("{}")))
