@@ -40,11 +40,11 @@ def statement_key(root, attributes):
 def instrumented_statements(root, module):
     """Read the pinned Scoverage 3.0 format; preserve form-feed record separators."""
     path = root / "out" / module / "scoverage/data.dest/scoverage.coverage"
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     if not text.startswith("# Coverage data, format version: 3.0\n"):
         raise ValueError(f"{module}: unsupported instrumentation format")
     lines = text.split("\n")
-    first = next(i for i, line in enumerate(lines) if not line.startswith("#"))
+    first = next((i for i, line in enumerate(lines) if not line.startswith("#")), len(lines))
     inventory = []
     ids = set()
     for record in "\n".join(lines[first:]).split("\f"):
@@ -196,16 +196,20 @@ def verify_python_report(root, path, started_ns):
         )
     if path.stat().st_mtime_ns < started_ns:
         errors.append("codegen: stale Python coverage JSON")
-    report = json.loads(path.read_text())
+    report = json.loads(path.read_text(encoding="utf-8"))
     if report["meta"]["branch_coverage"] is not True:
         errors.append("codegen: Python branch measurement is disabled")
     expected = {
         p.resolve() for p in (root / "codegen/src").rglob("*.py") if "__pycache__" not in p.parts
     }
     inventory_path = path.with_name("coverage-inventory.json")
-    if inventory_path.stat().st_mtime_ns < started_ns:
-        errors.append("codegen: stale Python statement inventory")
-    inventory = json.loads(inventory_path.read_text())
+    if not inventory_path.is_file():
+        errors.append("codegen: missing Python statement inventory")
+        inventory = {}
+    else:
+        if inventory_path.stat().st_mtime_ns < started_ns:
+            errors.append("codegen: stale Python statement inventory")
+        inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
     files = report["files"]
     if set(inventory) != set(files):
         errors.append("codegen: Python statement inventory differs from report")
@@ -352,11 +356,14 @@ def main():
                     "instrumentation_sha256": digests,
                 },
                 indent=2,
-            )
+            ),
+            encoding="utf-8",
         )
         return 0
-    reports = {module: Path(path) for module, path in (item.split("=", 1) for item in args.report)}
     try:
+        reports = {
+            module: Path(path) for module, path in (item.split("=", 1) for item in args.report)
+        }
         for module in MODULES:
             if module not in reports:
                 candidates = list(

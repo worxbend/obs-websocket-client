@@ -5,7 +5,7 @@ import com.worxbend.obs.websocket.client.ObsError
 import _root_.zio.Task
 import java.io.IOException
 import scala.concurrent.duration.*
-import sttp.ws.{WebSocket, WebSocketClosed, WebSocketFrame}
+import sttp.ws.{WebSocket, WebSocketClosed, WebSocketException, WebSocketFrame}
 
 /** ZIO adapter over the shared transport loop; keeps only the effect runner invocation, frame mapping, and error
   * boundary. Each backend effect is driven through [[ZioRunner]], so every blocking wait is interruptible; interruption
@@ -45,15 +45,17 @@ final private[zio] class ZioTransport(
     socketBoundary(operation = ZioRunner.await(effect = socket.close()))
 
   private def toFrame(frame: WebSocketFrame): TransportFrame = frame match
-    case WebSocketFrame.Text(payload, finalFragment, _) => TransportFrame.Text(payload, finalFragment)
-    case _: WebSocketFrame.Binary                       => TransportFrame.Binary
-    case WebSocketFrame.Ping(payload)                   => TransportFrame.Ping(payload)
-    case _: WebSocketFrame.Pong                         => TransportFrame.Pong
-    case close: WebSocketFrame.Close                    => TransportFrame.Close(close.statusCode)
+    case WebSocketFrame.Text(payload, finalFragment, _) =>
+      TransportFrame.Text(payload = payload, finalFragment = finalFragment)
+    case _: WebSocketFrame.Binary     => TransportFrame.Binary
+    case WebSocketFrame.Ping(payload) => TransportFrame.Ping(payload = payload)
+    case _: WebSocketFrame.Pong       => TransportFrame.Pong
+    case close: WebSocketFrame.Close  => TransportFrame.Close(statusCode = close.statusCode)
 
   private def socketBoundary[A](operation: => A): Either[ObsError, A] =
     try Right(operation)
     catch
       case closed: WebSocketClosed =>
         Left(TransportErrors.closed(closeCode = closed.frame.map(_.statusCode)))
-      case _: IOException => Left(TransportErrors.IoFailed)
+      case _: WebSocketException => Left(TransportErrors.OperationFailed)
+      case _: IOException        => Left(TransportErrors.IoFailed)

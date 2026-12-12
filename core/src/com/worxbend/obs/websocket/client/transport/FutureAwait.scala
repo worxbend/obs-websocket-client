@@ -11,5 +11,7 @@ private[client] object FutureAwait:
     */
   def park[A](future: Future[A]): Try[A] =
     val completion = new LinkedBlockingQueue[Try[A]]()
-    future.onComplete(result => completion.put(result))(using ExecutionContext.parasitic)
+    future.onComplete { result =>
+      val _ = completion.offer(result)
+    }(using ExecutionContext.parasitic)
     completion.take()

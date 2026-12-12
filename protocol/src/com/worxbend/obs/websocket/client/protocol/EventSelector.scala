@@ -11,4 +11,4 @@ final class EventSelector[E <: Event] private (
 object EventSelector:
   /** Builds a selector for `eventType`; `select` returns `Some` only for events of subtype `E`. */
   def apply[E <: Event](eventType: String)(select: Event => Option[E]): EventSelector[E] =
-    new EventSelector(eventType, select)
+    new EventSelector(eventType = eventType, select = select)

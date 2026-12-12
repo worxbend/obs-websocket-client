@@ -13,6 +13,8 @@ trait ValueCodec[A]:
   def encode(value: A): JsonValue
 
 object ValueCodec:
+  private val ExpectedArray: String = "Expected array"
+
   /** Accepts `JsonValue.Str` only. */
   val string: ValueCodec[String] = simple[String](expected = "string")(write = JsonValue.Str.apply):
     case JsonValue.Str(v) => v
@@ -41,7 +43,7 @@ object ValueCodec:
   private[protocol] val jsonArray: ValueCodec[Vector[JsonValue]] = new ValueCodec[Vector[JsonValue]]:
     def decode(value: JsonValue, path: String): Either[ProtocolError, Vector[JsonValue]] = value match
       case JsonValue.Arr(values) => Right(values)
-      case _                     => Left(ProtocolError(path = path, message = "Expected array"))
+      case _                     => Left(ProtocolError(path = path, message = ExpectedArray))
     def encode(value: Vector[JsonValue]): JsonValue = JsonValue.Arr(value = value)
 
   private def simple[A](expected: String)(write: A => JsonValue)(read: PartialFunction[JsonValue, A]): ValueCodec[A] =
@@ -68,7 +70,7 @@ object ValueCodec:
                 loop(index = index + 1)
               case Left(error) => Left(error)
         loop(index = 0)
-      case _ => Left(ProtocolError(path = path, message = "Expected array"))
+      case _ => Left(ProtocolError(path = path, message = ExpectedArray))
     def encode(value: Vector[A]): JsonValue = JsonValue.Arr(value = value.map(element.encode))
 
   /** Maps JSON `null` to `None` in both directions; other values go through `element`. */

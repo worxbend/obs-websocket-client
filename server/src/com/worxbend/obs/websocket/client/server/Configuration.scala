@@ -20,9 +20,3 @@ private[server] object Configuration:
     if normalized.http.host.isEmpty then Left(ConfigurationError.InvalidHttpHost)
     else if normalized.http.port < 0 || normalized.http.port > MaxPort then Left(ConfigurationError.InvalidHttpPort)
     else normalized.obs.clientConfig.validate.left.map(_ => ConfigurationError.InvalidObsSettings).map(_ => normalized)
-
-  /** Invalid startup configuration is terminal; diagnostics never render the source or secret values. */
-  def read(source: ConfigSource): Configuration = load(source = source).fold(
-    error => throw new IllegalArgumentException(s"Invalid server configuration: $error"),
-    identity,
-  )

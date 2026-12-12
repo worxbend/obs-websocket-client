@@ -166,7 +166,7 @@ object ObsConfig:
     bare.equalsIgnoreCase("localhost") || bare == "::1" || isIpv4Loopback(host = bare)
 
   private def isIpv4Loopback(host: String): Boolean =
-    val octets = host.split("\\.")
+    val octets = host.split("\\.", -1)
     octets.length == 4 && octets.head == "127" && octets.forall(isOctet)
 
   private def isOctet(octet: String): Boolean =

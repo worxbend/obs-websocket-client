@@ -341,6 +341,18 @@ class StudioMonitorSuite extends FunSuite:
     assert(failure.startsWith("OBS monitor failed: "), failure)
     assert(failure.contains("InvalidConfiguration"), failure)
 
+  test("run validates monitor options before connecting"):
+    assertEquals(
+      StudioMonitor.run(
+        config         = ObsConfig(),
+        report         = _ => fail(message = "must not report"),
+        monitorOptions = MonitorOptions(maxOverflowRecoveries = -1),
+      ),
+      Left(ObsError.InvalidConfiguration(message =
+        "Monitor needs capacity >= 2, nonnegative recoveries, and positive shutdown deadline"
+      )),
+    )
+
   test("configuration delegates to the shared CLI resolution"):
     val args        = Array("ws://example.test:4455")
     val environment = Map("OBS_WS_PASSWORD" -> "secret")

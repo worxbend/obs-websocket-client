@@ -21,11 +21,13 @@ final private[client] case class DiagnosticRegistry(entries: Map[String, Diagnos
   /** Full buffer drops newest and counts it; a closed channel counts nothing. */
   def publish(event: SessionDiagnostic): Unit =
     entries.valuesIterator.foreach: entry =>
-      if entry.channel.trySendOrClosed(event) == false then entry.dropped.incrementAndGet().discard
+      entry.channel.trySendOrClosed(event) match
+        case false => entry.dropped.incrementAndGet().discard
+        case _     => ()
 
   /** Clean termination: observers complete silently. */
   def close(): Unit = entries.valuesIterator.foreach(_.channel.doneOrClosed().discard)
 
   /** Session failure: observers learn the concrete error, terminated exactly like event subscriptions. */
   def fail(error: ObsError): Unit =
-    entries.valuesIterator.foreach(_.channel.errorOrClosed(SessionTerminated(error)).discard)
+    entries.valuesIterator.foreach(_.channel.errorOrClosed(SessionTerminated(error = error)).discard)

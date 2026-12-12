@@ -260,10 +260,12 @@ class AbstractObsTransportSuite extends FunSuite:
     var aborts    = 0
     val transport = new ScriptedTransport(onAbort = () => aborts += 1)
     transport.onSendClose = () => throw new InterruptedException("teardown")
-    transport.close()
-    assertEquals(aborts, 2)
-    assert(Thread.currentThread().isInterrupted)
-    val _ = Thread.interrupted()
+    try
+      transport.close()
+      assertEquals(aborts, 2)
+      assert(Thread.currentThread().isInterrupted)
+    finally
+      val _ = Thread.interrupted()
 
   test("post-abort fork failures are mapped instead of flipping the result into a defect"):
     val started   = new java.util.concurrent.Semaphore(0)

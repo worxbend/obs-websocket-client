@@ -34,23 +34,18 @@ object SttpObsClient:
     options:       SttpOptions = SttpOptions(),
     clientOptions: JdkClientOptions = JdkClientOptions(),
   )(use: ObsSession => A): Either[ObsError, A] =
-    for
-      valid            <- config.validate
-      transportOptions <- options.validate
-      uri              <- websocketUri(config = valid)
-      result           <- resourceScope:
-                  ownedClient(clientOptions = clientOptions, connectionTimeout = valid.connectionTimeout).flatMap:
-                    client =>
-                      connectValidated(
-                        backend         = HttpClientSyncBackend.usingClient(client),
-                        uri             = uri,
-                        config          = valid,
-                        abortConnection = () => client.shutdownNow(),
-                        options         = transportOptions,
-                      )(
-                        use = use
-                      )
-    yield result
+    validated(config = config, options = options).flatMap: (valid, transportOptions, uri) =>
+      resourceScope:
+        ownedClient(clientOptions = clientOptions, connectionTimeout = valid.connectionTimeout).flatMap: client =>
+          connectValidated(
+            backend         = HttpClientSyncBackend.usingClient(client),
+            uri             = uri,
+            config          = valid,
+            abortConnection = () => client.shutdownNow(),
+            options         = transportOptions,
+          )(
+            use = use
+          )
 
   /** Internal total-operation budget for the HTTP sample. Validation precedes the clock and runtime allocation.
     * Native upgrade acquisition remains shielded, but its finite deadline is clipped AFTER client construction.
@@ -64,10 +59,8 @@ object SttpObsClient:
     clientOptions: JdkClientOptions = JdkClientOptions(),
   )(use: ObsSession => A): Either[ObsError, A] =
     for
-      valid            <- config.validate
-      transportOptions <- options.validate
-      uri              <- websocketUri(config = valid)
-      _                <- Either.cond(
+      (valid, transportOptions, uri) <- validated(config = config, options = options)
+      _                              <- Either.cond(
              budget > Duration.Zero,
              (),
              ObsError.InvalidConfiguration(message = "Operation budget must be positive"),
@@ -101,7 +94,9 @@ object SttpObsClient:
           acquisitionTimeout = config.connectionTimeout.min(acquisitionBudget)
           // readTimeout is ignored by sttp's JDK WebSocket path. Its native builder
           // reads connectTimeout from this non-owning view of the constructed client.
-          backend    = HttpClientSyncBackend.usingClient(new AcquisitionHttpClient(client, acquisitionTimeout))
+          backend = HttpClientSyncBackend.usingClient(
+                      new AcquisitionHttpClient(delegate = client, acquisitionTimeout = acquisitionTimeout)
+                    )
           transport <- open(
                          backend         = backend,
                          uri             = uri,
@@ -139,20 +134,26 @@ object SttpObsClient:
   )(
     use: ObsSession => A
   ): Either[ObsError, A] =
+    validated(config = config, options = options).flatMap: (valid, transportOptions, uri) =>
+      connectValidated(
+        backend         = backend,
+        uri             = uri,
+        config          = valid,
+        abortConnection = abortConnection,
+        options         = transportOptions,
+      )(
+        use = use
+      )
+
+  private def validated(
+    config:  ObsConfig,
+    options: SttpOptions,
+  ): Either[ObsError, (ObsConfig, SttpOptions, Uri)] =
     for
       valid            <- config.validate
       transportOptions <- options.validate
       uri              <- websocketUri(config = valid)
-      result           <- connectValidated(
-                  backend         = backend,
-                  uri             = uri,
-                  config          = valid,
-                  abortConnection = abortConnection,
-                  options         = transportOptions,
-                )(
-                  use = use
-                )
-    yield result
+    yield (valid, transportOptions, uri)
 
   /** Opens and uses one connection from already validated inputs, in a scope of its own that closes the transport
     * before returning. The caller keeps ownership of `backend` and of whatever `abortConnection` closes.

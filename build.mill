@@ -469,6 +469,7 @@ object release extends Module:
     os.write(input, upickle.default.write(resolved))
     os.proc(
       codegen.hostPythonCommand(),
+      "-I",
       (mill.api.BuildCtx.workspaceRoot / "tools" / "dependency_report.py").toString,
       input.toString,
       (Task.dest / "dependencies.json").toString,

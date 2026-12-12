@@ -99,8 +99,8 @@ object PekkoObsClient:
   )(
     use: ObsSession => A
   ): Either[ObsError, A] =
-    resourceScope:
-      validated(config = config, options = options).flatMap: (valid, validOptions, uri) =>
+    validated(config = config, options = options).flatMap: (valid, validOptions, uri) =>
+      resourceScope:
         runSession(
           backend         = backend,
           uri             = uri,
@@ -115,7 +115,7 @@ object PekkoObsClient:
         )
 
   /** Validates config, then options, then the sttp URI, stopping at the first failure. */
-  private def validated(
+  private[pekko] def validated(
     config:  ObsConfig,
     options: PekkoOptions,
   ): Either[ObsError, (ObsConfig, PekkoOptions, Uri)] =

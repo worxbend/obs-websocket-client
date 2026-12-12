@@ -39,23 +39,19 @@ object ZioObsClient:
     options:       ZioOptions = ZioOptions(),
     clientOptions: JdkClientOptions = JdkClientOptions(),
   )(use: ObsSession => A): Either[ObsError, A] =
-    for
-      valid        <- config.validate
-      validOptions <- options.validate
-      uri          <- websocketUri(config = valid)
-      result       <- resourceScope:
-                  clientOptions.buildChecked(connectionTimeout = valid.connectionTimeout).flatMap: built =>
-                    val client = useInScope(built)(_.shutdownNow())
-                    connectValidated(
-                      backend         = HttpClientZioBackend.usingClient(client = client),
-                      config          = valid,
-                      uri             = uri,
-                      abortConnection = () => client.shutdownNow(),
-                      options         = validOptions,
-                    )(
-                      use = use
-                    )
-    yield result
+    validated(config = config, options = options).flatMap: (valid, validOptions, uri) =>
+      resourceScope:
+        clientOptions.buildChecked(connectionTimeout = valid.connectionTimeout).flatMap: built =>
+          val client = useInScope(built)(_.shutdownNow())
+          connectValidated(
+            backend         = HttpClientZioBackend.usingClient(client = client),
+            config          = valid,
+            uri             = uri,
+            abortConnection = () => client.shutdownNow(),
+            options         = validOptions,
+          )(
+            use = use
+          )
 
   /** The caller retains ownership of the injected backend, including on failure. Acquisition runs shielded until the
     * backend finishes, because some backends (such as the JDK HttpClient) keep a late upgrade alive after the waiter
@@ -73,20 +69,26 @@ object ZioObsClient:
   )(
     use: ObsSession => A
   ): Either[ObsError, A] =
+    validated(config = config, options = options).flatMap: (valid, validOptions, uri) =>
+      connectValidated(
+        backend         = backend,
+        config          = valid,
+        uri             = uri,
+        abortConnection = abortConnection,
+        options         = validOptions,
+      )(
+        use = use
+      )
+
+  private def validated(
+    config:  ObsConfig,
+    options: ZioOptions,
+  ): Either[ObsError, (ObsConfig, ZioOptions, Uri)] =
     for
       valid        <- config.validate
       validOptions <- options.validate
       uri          <- websocketUri(config = valid)
-      result       <- connectValidated(
-                  backend         = backend,
-                  config          = valid,
-                  uri             = uri,
-                  abortConnection = abortConnection,
-                  options         = validOptions,
-                )(
-                  use = use
-                )
-    yield result
+    yield (valid, validOptions, uri)
 
   /** Shared tail of both entrypoints once config, options and URI are valid: acquire the transport and run the session
     * inside one resource scope.

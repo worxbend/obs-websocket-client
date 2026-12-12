@@ -45,24 +45,25 @@ object Screenshot:
     * `maxBytes`.
     */
   def decode(dataUri: String, maxBytes: Int = DefaultMaxBytes): Either[ProtocolError, Screenshot] =
-    val separator = dataUri.indexOf(',', 0, math.min(dataUri.length, MaxHeaderLength + 1))
     if maxBytes <= 0 then Left(ProtocolError(path = "maxBytes", message = "Must be positive"))
-    else if separator < 0 || separator > MaxHeaderLength then invalid(message = NotDataUri)
     else
-      dataUri.take(separator) match
-        case DataUriHeader(mediaType) =>
-          val payloadLength = dataUri.length.toLong - separator - 1
-          if payloadLength > maxEncodedLength(maxBytes = maxBytes) then invalid(message = OverLimit)
-          else
-            catching(classOf[IllegalArgumentException])
-              .either(Base64.getDecoder.decode(dataUri.substring(separator + 1)))
-              .left
-              .flatMap(_ => invalid(message = InvalidBase64))
-              .flatMap: decoded =>
-                if decoded.isEmpty then invalid(message = "Image data is empty")
-                else if decoded.length > maxBytes then invalid(message = OverLimit)
-                else Right(new Screenshot(mediaType = mediaType, data = decoded))
-        case _ => invalid(message = NotDataUri)
+      val separator = dataUri.indexOf(',', 0, math.min(dataUri.length, MaxHeaderLength + 1))
+      if separator < 0 then invalid(message = NotDataUri)
+      else
+        dataUri.take(separator) match
+          case DataUriHeader(mediaType) =>
+            val payloadLength = dataUri.length.toLong - separator - 1
+            if payloadLength > maxEncodedLength(maxBytes = maxBytes) then invalid(message = OverLimit)
+            else
+              catching(classOf[IllegalArgumentException])
+                .either(Base64.getDecoder.decode(dataUri.substring(separator + 1)))
+                .left
+                .flatMap(_ => invalid(message = InvalidBase64))
+                .flatMap: decoded =>
+                  if decoded.isEmpty then invalid(message = "Image data is empty")
+                  else if decoded.length > maxBytes then invalid(message = OverLimit)
+                  else Right(new Screenshot(mediaType = mediaType, data = decoded))
+          case _ => invalid(message = NotDataUri)
 
   /** Decodes `response.imageData` with [[decode]]; same limits and Left cases. */
   def fromResponse(

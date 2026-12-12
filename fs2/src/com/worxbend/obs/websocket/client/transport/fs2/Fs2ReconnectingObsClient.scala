@@ -51,14 +51,21 @@ object Fs2ReconnectingObsClient:
     clientOptions:   JdkClientOptions,
     clientConnector: ClientConnector,
   )(use: (ConnectionGeneration, ObsSession) => ReconnectDecision[A]): Either[ObsError, A] =
-    options.validate.flatMap: validOptions =>
-      Reconnect.run(
-        connector = connector(options = validOptions, clientOptions = clientOptions, clientConnector = clientConnector),
-        config    = config,
-        policy    = policy,
-        timing    = timing,
-        onNotice  = onNotice,
-      )(use = use)
+    for
+      validConfig  <- config.validate
+      validOptions <- options.validate
+      result       <- Reconnect.run(
+                  connector = connector(
+                    options         = validOptions,
+                    clientOptions   = clientOptions,
+                    clientConnector = clientConnector,
+                  ),
+                  config   = validConfig,
+                  policy   = policy,
+                  timing   = timing,
+                  onNotice = onNotice,
+                )(use = use)
+    yield result
 
   private[fs2] trait ClientConnector:
     def connect[A](config: ObsConfig, options: Fs2Options, clientOptions: JdkClientOptions)(

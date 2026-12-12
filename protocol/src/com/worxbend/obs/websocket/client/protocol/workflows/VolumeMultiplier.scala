@@ -15,7 +15,10 @@ final class VolumeMultiplier private (val value: BigDecimal):
       Left(ProtocolError(path = "inputVolumeMul", message = "Silence has no finite decibel value"))
     else if value < VolumeMultiplier.DecibelFloorMultiplier then
       Left(ProtocolError(path = "inputVolumeMul", message = "Volume is below the supported decibel range"))
-    else Decibels(value = BigDecimal(math.min(20 * math.log10(value.toDouble), Decibels.Max.toDouble)))
+    else
+      Decibels(value =
+        BigDecimal(math.min(VolumeMultiplier.DecibelFactor * math.log10(value.toDouble), Decibels.Max.toDouble))
+      )
 
   /** Builds a `SetInputVolume` request that sets `inputVolumeMul` for `input`; the caller sends it. */
   def set(input: InputRef): SetInputVolume =
@@ -30,11 +33,12 @@ final class VolumeMultiplier private (val value: BigDecimal):
   override def toString: String = s"VolumeMultiplier($value)"
 
 object VolumeMultiplier:
-  private val Min: BigDecimal = BigDecimal(0)
-  private val Max: BigDecimal = BigDecimal(20)
+  private val Min: BigDecimal    = BigDecimal(0)
+  private val Max: BigDecimal    = BigDecimal(20)
+  private val DecibelFactor: Int = 20
 
   /** Equals 10^(Decibels.Min / 20): the smallest multiplier with a dB value inside the supported range. */
-  private val DecibelFloorMultiplier: BigDecimal = BigDecimal(10).pow((Decibels.Min / 20).toIntExact)
+  private val DecibelFloorMultiplier: BigDecimal = BigDecimal(10).pow((Decibels.Min / DecibelFactor).toIntExact)
 
   /** Validates `value`. Left at path `inputVolumeMul` when it lies outside [0, 20]. */
   def apply(value: BigDecimal): Either[ProtocolError, VolumeMultiplier] =
@@ -43,4 +47,4 @@ object VolumeMultiplier:
     else Right(new VolumeMultiplier(value = value))
 
   private[workflows] def fromDecibels(value: Decibels): VolumeMultiplier =
-    new VolumeMultiplier(value = BigDecimal(math.pow(10, value.value.toDouble / 20)))
+    new VolumeMultiplier(value = BigDecimal(math.pow(10, value.value.toDouble / DecibelFactor)))

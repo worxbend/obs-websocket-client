@@ -348,10 +348,22 @@ class ZioTransportSuite extends FunSuite:
     val sending = new Thread(() => result.put(transport.send(text = "{}")))
     sending.setDaemon(true)
     sending.start()
-    peer.awaitSend()
-    transport.close()
-    sending.join(5000)
-    assert(!sending.isAlive, "The guarded send must finish promptly")
-    val sent = result.poll(5, java.util.concurrent.TimeUnit.SECONDS)
-    assert(sent != null, "The send must produce a result instead of dying with the foreign exception")
-    assertEquals(sent, Left(ObsError.Transport(message = closedWebSocketMessage, closeCode = None)))
+    try
+      peer.awaitSend()
+      transport.close()
+      sending.join(5000)
+      assert(!sending.isAlive, "The guarded send must finish promptly")
+      val sent = result.poll(5, java.util.concurrent.TimeUnit.SECONDS)
+      assert(sent != null, "The send must produce a result instead of dying with the foreign exception")
+      assertEquals(sent, Left(ObsError.Transport(message = closedWebSocketMessage, closeCode = None)))
+    finally
+      peer.abort()
+      sending.interrupt()
+      sending.join(2000)
+
+  test("non-close WebSocketException maps to a retryable operation failure"):
+    val failure = new sttp.ws.WebSocketBufferFull(1)
+    assertEquals(
+      transport(peer = new Peer(frames = Nil, failure = Some(failure))).receive(),
+      Left(ObsError.Transport(message = "WebSocket operation failed")),
+    )

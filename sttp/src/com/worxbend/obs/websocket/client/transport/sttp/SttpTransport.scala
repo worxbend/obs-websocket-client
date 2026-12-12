@@ -7,6 +7,7 @@ import _root_.sttp.ws.{WebSocketClosed, WebSocketException, WebSocketFrame}
 import java.io.IOException
 import java.util.concurrent.ExecutionException
 import scala.concurrent.duration.*
+import scala.util.control.NonFatal
 
 /** JDK sync adapter over the shared transport loop; keeps only the sttp frame mapping and the sync error boundary.
   *
@@ -47,20 +48,24 @@ final private[sttp] class SttpTransport(
     socketBoundary(operation = socket.close())
 
   private def toFrame(frame: WebSocketFrame): TransportFrame = frame match
-    case WebSocketFrame.Text(payload, finalFragment, _) => TransportFrame.Text(payload, finalFragment)
-    case _: WebSocketFrame.Binary                       => TransportFrame.Binary
-    case WebSocketFrame.Ping(payload)                   => TransportFrame.Ping(payload)
-    case _: WebSocketFrame.Pong                         => TransportFrame.Pong
-    case close: WebSocketFrame.Close                    => TransportFrame.Close(close.statusCode)
+    case WebSocketFrame.Text(payload, finalFragment, _) =>
+      TransportFrame.Text(payload = payload, finalFragment = finalFragment)
+    case _: WebSocketFrame.Binary     => TransportFrame.Binary
+    case WebSocketFrame.Ping(payload) => TransportFrame.Ping(payload = payload)
+    case _: WebSocketFrame.Pong       => TransportFrame.Pong
+    case close: WebSocketFrame.Close  => TransportFrame.Close(statusCode = close.statusCode)
 
   // sttp sync backend blocks via cf.get(): JDK send failure arrives as ExecutionException(cause). Unwrap so it maps
-  // like the async adapters; other causes stay TransportErrors.OperationFailed. Other WebSocketException subclasses
-  // (OkHttp's SendMessageException when the backend rejects a send) are retryable transport failures, not defects.
-  // transportError keeps the close code by matching WebSocketClosed before the generic cases.
+  // like the async adapters; fatal causes propagate unchanged while non-fatal ones map through transportError. Other
+  // WebSocketException subclasses (OkHttp's SendMessageException when the backend rejects a send) are retryable
+  // transport failures, not defects. transportError keeps the close code by matching WebSocketClosed first.
   private def socketBoundary[A](operation: => A): Either[ObsError, A] =
     try Right(operation)
     catch
-      case failure: ExecutionException => Left(transportError(failure = Option(failure.getCause).getOrElse(failure)))
+      case failure: ExecutionException =>
+        Option(failure.getCause).getOrElse(failure) match
+          case NonFatal(cause) => Left(transportError(failure = cause))
+          case fatal           => throw fatal
       case failure @ (_: IOException | _: WebSocketException) => Left(transportError(failure = failure))
 
   private def transportError(failure: Throwable): ObsError = failure match

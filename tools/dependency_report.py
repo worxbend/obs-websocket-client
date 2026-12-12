@@ -58,6 +58,14 @@ def inspect_jar(value: str) -> dict:
         }
     repository = Path(*jar.parts[: marker + 1])
     relative = jar.relative_to(repository)
+    if len(relative.parts) < 4:
+        return {
+            "coordinate": "unparsed",
+            "file": jar.name,
+            "sha256": hashlib.sha256(jar.read_bytes()).hexdigest(),
+            "licenses": [],
+            "license_status": "requires-review-no-cached-declaration",
+        }
     *group_parts, artifact, version, filename = relative.parts
     licenses = declared_licenses(jar.parent / f"{artifact}-{version}.pom", repository)
     return {
@@ -72,8 +80,10 @@ def inspect_jar(value: str) -> dict:
 
 
 def main() -> None:
+    if len(sys.argv) != 3:
+        raise SystemExit("Usage: dependency_report.py <resolved.json> <output.json>")
     source, destination = map(Path, sys.argv[1:])
-    modules = json.loads(source.read_text())
+    modules = json.loads(source.read_text(encoding="utf-8"))
     report = {
         "scope": "Resolved runtime dependencies; declarations are not a license compatibility assessment.",
         "modules": {
@@ -81,7 +91,7 @@ def main() -> None:
             for module, paths in sorted(modules.items())
         },
     }
-    destination.write_text(json.dumps(report, indent=2) + "\n")
+    destination.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(destination)
 
 

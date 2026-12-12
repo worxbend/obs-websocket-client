@@ -96,10 +96,7 @@ private[client] object SessionWire:
           )
         else
           // Raw lookup: eventData errors report paths relative to eventData itself, deliberately.
-          event.fields.get("eventData") match
-            case None                    => Right(JsonObject.empty)
-            case Some(value: JsonObject) => Right(value)
-            case _ => Left(ObsError.MalformedPayload(path = "eventData", message = "Expected object"))
+          optionalObject(parent = event, field = "eventData")
 
   // Errors from `data` accessors carry the `$.d.` prefix from Protocol.decode; locally built errors use relative paths.
   def responseData(data: JsonObject, expectedType: String, id: String): Either[ObsError, JsonObject] =
@@ -115,9 +112,11 @@ private[client] object SessionWire:
       result  <-
         if !success then
           Left(ObsError.RequestRejected(requestType = actualType, requestId = id, code = code, comment = comment))
-        else
-          data.fields.get("responseData") match
-            case None                    => Right(JsonObject.empty)
-            case Some(value: JsonObject) => Right(value)
-            case _ => Left(ObsError.MalformedPayload(path = "responseData", message = "Expected object"))
+        else optionalObject(parent = data, field = "responseData")
     yield result
+
+  private def optionalObject(parent: JsonObject, field: String): Either[ObsError, JsonObject] =
+    parent.fields.get(field) match
+      case None                    => Right(JsonObject.empty)
+      case Some(value: JsonObject) => Right(value)
+      case _                       => Left(ObsError.MalformedPayload(path = field, message = "Expected object"))

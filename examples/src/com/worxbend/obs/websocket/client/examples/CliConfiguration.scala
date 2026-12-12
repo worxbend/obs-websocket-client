@@ -20,7 +20,7 @@ private[examples] object CliConfiguration:
   /** Escapes peer-controlled text for a terminal: ISO control characters and bidirectional embedding, override and
     * isolate controls render as visible `\\uXXXX`, so an OBS payload cannot inject escape sequences or reorder output.
     */
-  private[examples] def printable(text: String): String =
+  def printable(text: String): String =
     text.flatMap(char => if isUnsafeForTerminal(char = char) then f"\\u${char.toInt}%04x" else char.toString)
 
   private def isUnsafeForTerminal(char: Char): Boolean =

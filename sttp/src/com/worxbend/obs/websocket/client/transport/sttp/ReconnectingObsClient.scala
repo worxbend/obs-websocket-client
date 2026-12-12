@@ -28,12 +28,22 @@ object ReconnectingObsClient:
     options:       SttpOptions = SttpOptions(),
     clientOptions: JdkClientOptions = JdkClientOptions(),
   )(use: (ConnectionGeneration, ObsSession) => ReconnectDecision[A]): Either[ObsError, A] =
-    options.validate.flatMap: validOptions =>
-      val connector = new ReconnectConnector:
-        def connect[B](attemptConfig: ObsConfig)(consume: ObsSession => B): Either[ObsError, B] =
-          SttpObsClient.connect(config = attemptConfig, options = validOptions, clientOptions = clientOptions)(use =
-            consume
-          )
-      Reconnect.run(connector = connector, config = config, policy = policy, timing = timing, onNotice = onNotice)(use =
-        use
-      )
+    for
+      validConfig  <- config.validate
+      validOptions <- options.validate
+      result       <-
+        val connector = new ReconnectConnector:
+          def connect[B](attemptConfig: ObsConfig)(consume: ObsSession => B): Either[ObsError, B] =
+            SttpObsClient.connect(config = attemptConfig, options = validOptions, clientOptions = clientOptions)(use =
+              consume
+            )
+        Reconnect.run(
+          connector = connector,
+          config    = validConfig,
+          policy    = policy,
+          timing    = timing,
+          onNotice  = onNotice,
+        )(
+          use = use
+        )
+    yield result

@@ -7,7 +7,7 @@ import org.apache.pekko.http.scaladsl.model.ws.PeerClosedConnectionException
 import org.apache.pekko.stream.{StreamDetachedException, StreamTcpException}
 import scala.concurrent.Future
 import scala.concurrent.duration.*
-import sttp.ws.{WebSocket, WebSocketClosed, WebSocketFrame}
+import sttp.ws.{WebSocket, WebSocketClosed, WebSocketException, WebSocketFrame}
 
 /** Pekko adapter over the shared transport loop; keeps only the future runner invocation, frame mapping, and error
   * boundary. Each backend future is driven through [[PekkoRunner]], so every blocking wait is interruptible.
@@ -58,11 +58,12 @@ final private[pekko] class PekkoTransport(
       awaitClosed()
 
   private def toFrame(frame: WebSocketFrame): TransportFrame = frame match
-    case WebSocketFrame.Text(payload, finalFragment, _) => TransportFrame.Text(payload, finalFragment)
-    case _: WebSocketFrame.Binary                       => TransportFrame.Binary
-    case WebSocketFrame.Ping(payload)                   => TransportFrame.Ping(payload)
-    case _: WebSocketFrame.Pong                         => TransportFrame.Pong
-    case close: WebSocketFrame.Close                    => TransportFrame.Close(close.statusCode)
+    case WebSocketFrame.Text(payload, finalFragment, _) =>
+      TransportFrame.Text(payload = payload, finalFragment = finalFragment)
+    case _: WebSocketFrame.Binary     => TransportFrame.Binary
+    case WebSocketFrame.Ping(payload) => TransportFrame.Ping(payload = payload)
+    case _: WebSocketFrame.Pong       => TransportFrame.Pong
+    case close: WebSocketFrame.Close  => TransportFrame.Close(statusCode = close.statusCode)
 
   private def socketBoundary[A](operation: => A): Either[ObsError, A] =
     try Right(operation)
@@ -75,6 +76,7 @@ final private[pekko] class PekkoTransport(
         Left(TransportErrors.closed(closeCode = None))
       case closed: PeerClosedConnectionException =>
         Left(TransportErrors.closed(closeCode = Some(closed.closeCode)))
+      case _: WebSocketException => Left(TransportErrors.OperationFailed)
       // Pekko reports a TCP failure such as a peer reset as an unchecked StreamTcpException, not an IOException.
       case _: (IOException | StreamTcpException) => Left(TransportErrors.IoFailed)
 

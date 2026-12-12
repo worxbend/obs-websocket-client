@@ -42,7 +42,7 @@ def build_snapshot(root):
 
 def main():
     root = Path(__file__).resolve().parents[1]
-    provenance = json.loads((root / "protocol-spec/provenance.json").read_text())
+    provenance = json.loads((root / "protocol-spec/provenance.json").read_text(encoding="utf-8"))
     schema = root / "protocol-spec/protocol.json"
     expected = schema_checksum(provenance)
     if hashlib.sha256(schema.read_bytes()).hexdigest() != expected:
@@ -62,15 +62,20 @@ def main():
                 ],
                 cwd=root,
                 check=True,
+                timeout=900,
             )
-        if snapshot(runs[0]) != snapshot(runs[1]):
+        first = snapshot(runs[0])
+        if first != snapshot(runs[1]):
             raise SystemExit("Generation is nondeterministic")
-        subprocess.run(mill_command(root) + ["protocol.generatedSources"], cwd=root, check=True)
-        if snapshot(runs[0]) != build_snapshot(root):
-            raise SystemExit("Build generated sources differ from reproducible output")
-        print(
-            f"Pinned schema verified; {len(snapshot(runs[0]))} generated files match byte-for-byte"
+        subprocess.run(
+            mill_command(root) + ["protocol.generatedSources"],
+            cwd=root,
+            check=True,
+            timeout=900,
         )
+        if first != build_snapshot(root):
+            raise SystemExit("Build generated sources differ from reproducible output")
+        print(f"Pinned schema verified; {len(first)} generated files match byte-for-byte")
 
 
 if __name__ == "__main__":

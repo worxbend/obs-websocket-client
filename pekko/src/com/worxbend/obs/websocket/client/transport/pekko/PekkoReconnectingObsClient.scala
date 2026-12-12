@@ -18,8 +18,7 @@ import ox.resourceScope
   * callback lasts at least `policy.resetAfter`; see [[com.worxbend.obs.websocket.client.reconnect.Reconnect]].
   *
   * One private actor system serves every attempt and terminates with a bounded wait when `run` returns; invalid
-  * config or options build none. The backend-agnostic loop lives in
-  * [[com.worxbend.obs.websocket.client.reconnect.Reconnect]].
+  * config or options build none.
   */
 object PekkoReconnectingObsClient:
   /** Owned settings (`options`) reused for every new connection generation; all generations share the run's actor
@@ -36,7 +35,7 @@ object PekkoReconnectingObsClient:
     onNotice: ReconnectNotice => Unit = _ => (),
     options:  PekkoOptions = PekkoOptions(),
   )(use: (ConnectionGeneration, ObsSession) => ReconnectDecision[A]): Either[ObsError, A] =
-    config.validate.flatMap(_ => options.validate).flatMap: validOptions =>
+    PekkoObsClient.validated(config = config, options = options).flatMap: (validConfig, validOptions, _) =>
       // One owned system for the whole run; each attempt aborts only its own transport.
       resourceScope:
         val system    = OwnedActorSystem.acquire()
@@ -45,6 +44,12 @@ object PekkoReconnectingObsClient:
             PekkoObsClient.withNativeSystem(system = system, config = attemptConfig, options = validOptions)(use =
               consume
             )
-        Reconnect.run(connector = connector, config = config, policy = policy, timing = timing, onNotice = onNotice)(
+        Reconnect.run(
+          connector = connector,
+          config    = validConfig,
+          policy    = policy,
+          timing    = timing,
+          onNotice  = onNotice,
+        )(
           use = use
         )

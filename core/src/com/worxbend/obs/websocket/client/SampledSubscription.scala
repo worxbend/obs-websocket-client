@@ -113,6 +113,8 @@ private[client] object SampledSubscription:
       )
       if lost > 0L then dropped.addAndGet(lost).discard
 
+  private val MaxOfferAttempts: Int = 2
+
   /** Counts a window only when it is not left queued. A real removal frees the slot, so `commit` publishes into it.
     * When both non-blocking offers fail and nothing is removable, the window is counted as dropped and not published.
     * On a source that then goes quiet, the consumer sees nothing newer than the previous window until the next
@@ -128,4 +130,4 @@ private[client] object SampledSubscription:
             commit()
             1L
           case None => if remaining > 1 then attempt(remaining = remaining - 1) else 1L
-    attempt(remaining = 2)
+    attempt(remaining = MaxOfferAttempts)

@@ -5,7 +5,7 @@ import com.worxbend.obs.websocket.client.transport.{AbstractObsTransport, Transp
 import com.worxbend.obs.websocket.client.ObsError
 import java.io.IOException
 import scala.concurrent.duration.*
-import sttp.ws.{WebSocket, WebSocketClosed, WebSocketFrame}
+import sttp.ws.{WebSocket, WebSocketClosed, WebSocketException, WebSocketFrame}
 
 /** fs2 adapter over the shared transport loop; keeps only the effect runner invocation, frame mapping, and error
   * boundary. Each backend effect is driven through [[Fs2Runner]], so every blocking wait is interruptible; interruption
@@ -45,14 +45,16 @@ final private[fs2] class Fs2Transport(
     socketBoundary(operation = Fs2Runner.await(effect = socket.close()))
 
   private def toFrame(frame: WebSocketFrame): TransportFrame = frame match
-    case WebSocketFrame.Text(payload, finalFragment, _) => TransportFrame.Text(payload, finalFragment)
-    case _: WebSocketFrame.Binary                       => TransportFrame.Binary
-    case WebSocketFrame.Ping(payload)                   => TransportFrame.Ping(payload)
-    case _: WebSocketFrame.Pong                         => TransportFrame.Pong
-    case close: WebSocketFrame.Close                    => TransportFrame.Close(close.statusCode)
+    case WebSocketFrame.Text(payload, finalFragment, _) =>
+      TransportFrame.Text(payload = payload, finalFragment = finalFragment)
+    case _: WebSocketFrame.Binary     => TransportFrame.Binary
+    case WebSocketFrame.Ping(payload) => TransportFrame.Ping(payload = payload)
+    case _: WebSocketFrame.Pong       => TransportFrame.Pong
+    case close: WebSocketFrame.Close  => TransportFrame.Close(statusCode = close.statusCode)
 
   private def socketBoundary[A](operation: => A): Either[ObsError, A] =
     try Right(operation)
     catch
       case closed: WebSocketClosed => Left(TransportErrors.closed(closeCode = closed.frame.map(_.statusCode)))
+      case _: WebSocketException   => Left(TransportErrors.OperationFailed)
       case _: IOException          => Left(TransportErrors.IoFailed)

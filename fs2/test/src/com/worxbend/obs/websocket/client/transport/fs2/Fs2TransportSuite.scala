@@ -122,6 +122,13 @@ class Fs2TransportSuite extends FunSuite:
       Left(ObsError.Transport(message = ioFailedMessage)),
     )
 
+  test("non-close WebSocketException maps to a retryable operation failure"):
+    val failure = new sttp.ws.WebSocketBufferFull(1)
+    assertEquals(
+      transport(peer = new Peer(frames = Nil, failure = Some(failure))).receive(),
+      Left(ObsError.Transport(message = "WebSocket operation failed")),
+    )
+
   test("an unmapped backend failure before any abort propagates as the original defect"):
     val defect = new UnsupportedOperationException("defect")
     val thrown = intercept[UnsupportedOperationException]:

@@ -1,6 +1,6 @@
 package com.worxbend.obs.websocket.client.protocol
 
-import com.worxbend.obs.websocket.client.protocol.requests.*
+import com.worxbend.obs.websocket.client.protocol.requests.{GetInputSettings, SetInputMute}
 
 /** Exactly one validated input selector. Pass `name` and `uuid` to the generated request fields. */
 final class InputRef private (val name: Field[String], val uuid: Field[String]):

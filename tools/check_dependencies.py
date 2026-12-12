@@ -10,6 +10,7 @@ Update the baseline intentionally after a reviewed build.mill change:
 """
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -37,11 +38,15 @@ def main():
     root = Path(__file__).resolve().parents[1]
     baseline_path = root / "dependency-baseline.json"
     report_path = root / "out/release/dependencyReport.dest/dependencies.json"
+    mill = str(root / ("mill.bat" if os.name == "nt" else "mill"))
     subprocess.run(
-        [str(root / "mill"), "--no-server", "release.dependencyReport"], cwd=root, check=True
+        [mill, "--no-server", "release.dependencyReport"],
+        cwd=root,
+        check=True,
+        timeout=900,
     )
-    baseline = json.loads(baseline_path.read_text())
-    current = json.loads(report_path.read_text())
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+    current = json.loads(report_path.read_text(encoding="utf-8"))
     if baseline == current:
         print(f"Resolved dependencies match {baseline_path.name}")
         return

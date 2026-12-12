@@ -1,32 +1,31 @@
 package com.worxbend.obs.websocket.client.server
 
-import com.typesafe.config.ConfigFactory
+import com.typesafe.config.{ConfigFactory, ConfigResolveOptions}
 import pureconfig.ConfigSource
 
 class ConfigurationSuite extends munit.FunSuite:
-  private def source(host: String = "127.0.0.1", port: String = "8080", url: String = "ws://localhost:4455") =
+  private def source(
+    host: String = "127.0.0.1",
+    port: String = "8080",
+    url:  String = "ws://localhost:4455",
+  ): ConfigSource =
     ConfigSource.string(s"""http { host = "$host", port = $port }, obs { url = "$url" }""")
 
-  /** The bundled application.conf resolved against `overrides` in place of the process environment. */
-  private def bundled(overrides: String): ConfigSource =
-    ConfigSource.fromConfig(
-      ConfigFactory.parseString(overrides).withFallback(ConfigFactory.parseResources("application.conf")).resolve()
-    )
+  /** The bundled application.conf resolved without ambient environment variables, against `overrides` when supplied. */
+  private def bundled(overrides: String = ""): ConfigSource =
+    val resolveOptions = ConfigResolveOptions.defaults().setUseSystemEnvironment(false)
+    val base           = ConfigFactory.parseResources("application.conf")
+    val combined       = if overrides.isEmpty then base else ConfigFactory.parseString(overrides).withFallback(base)
+    ConfigSource.fromConfig(combined.resolve(resolveOptions))
 
   private def loaded(source: ConfigSource): Configuration =
     Configuration.load(source = source).fold(error => fail(s"configuration rejected: $error"), identity)
 
   test("bundled HOCON loads loopback defaults without a password"):
-    // Shield substitutions from ambient HTTP_HOST/HTTP_PORT/OBS_WS_URL/OBS_WS_PASSWORD so the
-    // bundled defaults are asserted deterministically in any environment.
-    val config = Configuration.read(source =
-      bundled(overrides =
-        """HTTP_HOST="127.0.0.1", HTTP_PORT=8080, OBS_WS_URL="ws://localhost:4455", OBS_WS_PASSWORD=null"""
-      )
-    )
+    val config = loaded(source = bundled())
     assertEquals(
-      (config.http, config.obs.clientConfig.passwordProvider.password()),
-      (HttpConfig(host = "127.0.0.1", port = 8080), Right(None)),
+      (config.http, config.obs.url, config.obs.clientConfig.passwordProvider.password()),
+      (HttpConfig(host = "127.0.0.1", port = 8080), "ws://localhost:4455", Right(None)),
     )
 
   test("missing required configuration is rejected"):
@@ -101,11 +100,6 @@ class ConfigurationSuite extends munit.FunSuite:
       )
     )
     assertEquals(config.obs.clientConfig.passwordProvider.password(), Right(None))
-
-  test("invalid startup configuration terminates with a redacted diagnostic"):
-    val error = intercept[IllegalArgumentException]:
-      Configuration.read(source = ConfigSource.string("secret {"))
-    assertEquals(error.getMessage, "Invalid server configuration: MissingOrMalformed")
 
   test("bundled HOCON substitutions accept environment-style overrides"):
     val config = loaded(source =

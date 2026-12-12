@@ -152,6 +152,13 @@ class PekkoTransportSuite extends FunSuite:
       Left(ObsError.Transport(message = ioFailedMessage)),
     )
 
+  test("non-close WebSocketException maps to a retryable operation failure"):
+    val failure = new sttp.ws.WebSocketBufferFull(1)
+    assertEquals(
+      transport(peer = new Peer(frames = Nil, failure = Some(failure))).receive(),
+      Left(ObsError.Transport(message = "WebSocket operation failed")),
+    )
+
   test("outgoing byte limit rejects before sending"):
     val peer = new Peer(frames = Nil)
     assertEquals(

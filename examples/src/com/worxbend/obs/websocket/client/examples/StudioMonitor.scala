@@ -81,7 +81,12 @@ object StudioMonitor:
     report:         String => Unit,
     monitorOptions: MonitorOptions = MonitorOptions(),
   ): Either[ObsError, Unit] =
-    StudioObservation.run(observationSource(session), report, monitorOptions, policy)
+    StudioObservation.run(
+      source  = observationSource(session = session),
+      report  = report,
+      options = monitorOptions,
+      policy  = policy,
+    )
 
   private[examples] def observationSource(session: ObsSession): StudioObservation.Source =
     new StudioObservation.Source:
@@ -90,7 +95,7 @@ object StudioMonitor:
 
       def snapshot(kind: StudioObservation.SnapshotKind): Either[ObsError, Vector[String]] =
         session.request(request = GetStreamStatus()).flatMap: stream =>
-          val health = describeStatus(stream)
+          val health = describeStatus(status = stream)
           kind match
             case StudioObservation.SnapshotKind.Baseline | StudioObservation.SnapshotKind.Transition =>
               Right(Vector(health))
@@ -118,9 +123,12 @@ object StudioMonitor:
     options:        SttpOptions = DefaultTransportOptions,
     monitorOptions: MonitorOptions = MonitorOptions(),
   ): Either[ObsError, Unit] =
-    SttpObsClient
-      .connect(config = config, options = options)(use = session => monitor(session, report, monitorOptions))
-      .flatten
+    monitorOptions.validate.flatMap: _ =>
+      SttpObsClient
+        .connect(config = config, options = options)(use =
+          session => monitor(session = session, report = report, monitorOptions = monitorOptions)
+        )
+        .flatten
 
   def configuration(args: Array[String], environment: Map[String, String]): ObsConfig =
     CliConfiguration.fromCli(args = args, environment = environment)

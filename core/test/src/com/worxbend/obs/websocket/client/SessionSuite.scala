@@ -380,7 +380,7 @@ class SessionSuite extends FunSuite:
 
   test("loopback recognition covers localhost, 127.0.0.0/8 and ::1 without DNS resolution"):
     val loopback = Vector("localhost", "LOCALHOST", "127.0.0.1", "127.255.255.254", "::1", "[::1]")
-    val remote   = Vector("example.com", "127.evil.example.com", "10.0.0.1", "127.0.0.256", "127..0.1")
+    val remote   = Vector("example.com", "127.evil.example.com", "10.0.0.1", "127.0.0.256", "127..0.1", "127.0.0.1.")
     loopback.foreach(host => assert(ObsConfig.isLoopbackHost(host = host), s"$host must be loopback"))
     remote.foreach(host => assert(!ObsConfig.isLoopbackHost(host = host), s"$host must be remote"))
 
@@ -894,7 +894,7 @@ class SessionSuite extends FunSuite:
     def decodeResponse(data: JsonObject): Either[ProtocolError, JsonObject] = Right(data)
 
   test("per-operation deadlines validate and override the session default"):
-    connected() { peer =>
+    val result = connected() { peer =>
       val request = peer.sent.receive()
       assertEquals(request.data.string(name = "requestType"), Right("Echo"))
     } { (session, _) =>
@@ -907,10 +907,11 @@ class SessionSuite extends FunSuite:
         Left(ObsError.Timeout(operation = "Echo")),
       )
     }
+    assertEquals(result, Right(()))
 
   test("response envelopes retain unknown fields and decode errors from exactly one request"):
     val payload = JsonObject(fields = Map("future" -> JsonValue.Str(value = "retained")))
-    connected()(peer => peer.respond(request = peer.sent.receive(), response = payload)) { (session, _) =>
+    val result  = connected()(peer => peer.respond(request = peer.sent.receive(), response = payload)) { (session, _) =>
       val envelope =
         session.requestEnvelope(request = com.worxbend.obs.websocket.client.protocol.requests.GetVersion()).rightValue
       assertEquals(envelope.raw, payload)
@@ -922,17 +923,19 @@ class SessionSuite extends FunSuite:
         Left("obsVersion"),
       )
     }
+    assertEquals(result, Right(()))
 
   test("configured facade adapter shares request budget and typed decoder"):
-    connected()(peer => peer.respond(request = peer.sent.receive())) { (session, _) =>
+    val result = connected()(peer => peer.respond(request = peer.sent.receive())) { (session, _) =>
       assertEquals(
         session.withOptions(options = RequestOptions(timeout = Some(1.second))).request(request = versionRead),
         Right(empty),
       )
     }
+    assertEquals(result, Right(()))
 
   test("readiness retries explicit NotReady then returns read response"):
-    connected() { peer =>
+    val result = connected() { peer =>
       peer.respond(request = peer.sent.receive(), code = 207)
       peer.respond(
         request  = peer.sent.receive(),
@@ -942,15 +945,15 @@ class SessionSuite extends FunSuite:
       assertEquals(
         session
           .requestWhenReady(request = versionRead, policy = ReadinessPolicy(maxAttempts = 2, delay = Duration.Zero))
-          .toOption
-          .get
+          .rightValue
           .boolean(name = "ready"),
         Right(true),
       )
     }
+    assertEquals(result, Right(()))
 
   test("readiness rejects extension requests, mutation requests and invalid policies locally"):
-    connected()(_ => ()) { (session, peer) =>
+    val result = connected()(_ => ()) { (session, peer) =>
       assertEquals(
         session.requestWhenReady(request = RawRequest(requestType = "GetVersion")),
         Left(ReadinessPolicy.unsupportedRequest),
@@ -971,6 +974,7 @@ class SessionSuite extends FunSuite:
       assertEquals(ReadinessPolicy(maxAttempts = 1, delay = Duration.Zero).validate, Right(()))
       assertEquals(peer.sent.tryReceive(), None)
     }
+    assertEquals(result, Right(()))
 
   test("readiness delay rejects negative values"):
     assertEquals(
@@ -979,7 +983,7 @@ class SessionSuite extends FunSuite:
     )
 
   test("readiness attempts stop at their configured limit"):
-    connected()(peer => peer.respond(request = peer.sent.receive(), code = 207)) { (session, _) =>
+    val result = connected()(peer => peer.respond(request = peer.sent.receive(), code = 207)) { (session, _) =>
       assert(
         session
           .requestWhenReady(request = versionRead, policy = ReadinessPolicy(maxAttempts = 1))
@@ -991,9 +995,10 @@ class SessionSuite extends FunSuite:
           }
       )
     }
+    assertEquals(result, Right(()))
 
   test("readiness total deadline includes backoff"):
-    connected()(peer => peer.respond(request = peer.sent.receive(), code = 207)) { (session, _) =>
+    val result = connected()(peer => peer.respond(request = peer.sent.receive(), code = 207)) { (session, _) =>
       assertEquals(
         session.requestWhenReady(
           request = versionRead,
@@ -1003,6 +1008,7 @@ class SessionSuite extends FunSuite:
         Left(ObsError.Timeout(operation = "GetVersion")),
       )
     }
+    assertEquals(result, Right(()))
 
   test("startup readiness recovery is opt-in and finishes discovery before invoking the callback"):
     supervised:
@@ -1027,7 +1033,7 @@ class SessionSuite extends FunSuite:
       )
 
   test("diagnostics record metadata and complete counters despite bounded observer overflow"):
-    connected() { peer =>
+    val result = connected() { peer =>
       peer.respond(request = peer.sent.receive())
     } { (session, _) =>
       for capacity <- Vector(0, -1) do
@@ -1057,9 +1063,10 @@ class SessionSuite extends FunSuite:
       session.close()
       assert(session.withDiagnostics()(_ => ()).isLeft)
     }
+    assertEquals(result, Right(()))
 
   test("typed event subscriptions select matching generated values"):
-    connected()(_ => ()) { (session, peer) =>
+    val result = connected()(_ => ()) { (session, peer) =>
       val selector = com.worxbend.obs.websocket.client.protocol.events.CurrentProgramSceneChanged.selector
       assertEquals(
         session.withEvents(selector = selector): subscription =>
@@ -1084,14 +1091,16 @@ class SessionSuite extends FunSuite:
         Right(()),
       )
     }
+    assertEquals(result, Right(()))
 
   test("readiness returns non-NotReady server rejections without another attempt"):
-    connected()(peer => peer.respond(request = peer.sent.receive(), code = 500)) { (session, _) =>
+    val result = connected()(peer => peer.respond(request = peer.sent.receive(), code = 500)) { (session, _) =>
       assert(session.requestWhenReady(request = versionRead).left.toOption.exists {
         case ObsError.RequestRejected(_, _, 500, _) => true
         case _                                      => false
       })
     }
+    assertEquals(result, Right(()))
 
   test("startup readiness is bounded by the total discovery deadline"):
     supervised:

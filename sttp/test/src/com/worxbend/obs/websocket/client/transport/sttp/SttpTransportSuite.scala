@@ -156,6 +156,15 @@ class SttpTransportSuite extends FunSuite:
       Left(ObsError.Transport(message = "WebSocket operation failed")),
     )
 
+  test("failed future with fatal cause propagates unchanged"):
+    val fatal  = new InterruptedException("interrupted")
+    val thrown =
+      try
+        val _ = transport(peer = new Peer(frames = Nil, failure = Some(new ExecutionException(fatal)))).receive()
+        fail(message = "expected fatal cause to propagate")
+      catch case caught: InterruptedException => caught
+    assert(thrown eq fatal)
+
   test("backend send rejection is a redacted transport failure, not a thrown exception"):
     val rejected = new WebSocketException("secret") {}
     assertEquals(
@@ -311,7 +320,7 @@ class SttpTransportSuite extends FunSuite:
   final private class SilentPeer(frames: List[WebSocketFrame] = Nil) extends FakeSocket(frames):
     private val started                    = ox.channels.Channel.buffered[Unit](1)
     private val gate                       = new Semaphore(0)
-    var aborted                            = false
+    @volatile var aborted                  = false
     override def receive(): WebSocketFrame =
       if hasNextFrame then nextFrame()
       else
@@ -334,7 +343,7 @@ class SttpTransportSuite extends FunSuite:
       socket          = new SyncWebSocket(peer),
       maxMessageBytes = 1024,
       shutdownTimeout = shutdownTimeout,
-      () => peer.abort(),
+      abortConnection = () => peer.abort(),
       writeTimeout    = 1.second,
       readIdleTimeout = Some(deadline),
     )

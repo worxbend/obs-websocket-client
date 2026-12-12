@@ -1,6 +1,15 @@
 package com.worxbend.obs.websocket.client.protocol
 
-import com.github.plokhotnyuk.jsoniter_scala.core.*
+import com.github.plokhotnyuk.jsoniter_scala.core.{
+  readFromArray,
+  writeToString,
+  JsonReader,
+  JsonReaderException,
+  JsonValueCodec,
+  JsonWriter,
+  JsonWriterException,
+  ReaderConfig,
+}
 import java.math.MathContext
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.collection.mutable

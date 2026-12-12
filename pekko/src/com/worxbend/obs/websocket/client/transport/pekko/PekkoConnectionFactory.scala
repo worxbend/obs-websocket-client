@@ -48,7 +48,7 @@ private[pekko] object PekkoConnectionFactory:
     Connection(
       backend     = backend,
       abort       = () => kill.abort(new java.io.IOException("WebSocket connection aborted")),
-      awaitClosed = () => awaitTermination(closed.future),
+      awaitClosed = () => awaitTermination(termination = closed.future),
     )
 
   /** Binary-compatibility forwarder: 0.3.0 published this package-private member as public bytecode. It keeps the
@@ -94,7 +94,7 @@ private[pekko] object PekkoConnectionFactory:
     * wait stays interruptible.
     */
   private[pekko] def awaitTermination(termination: Future[Done]): Unit =
-    val _ = PekkoRunner.await(termination.transform(_ => Success(Done))(using ExecutionContext.parasitic))
+    val _ = PekkoRunner.await(future = termination.transform(_ => Success(Done))(using ExecutionContext.parasitic))
 
   final private class AbortableClient(
     system:          ActorSystem,
@@ -123,8 +123,9 @@ private[pekko] object PekkoConnectionFactory:
       val (upgrade, result) = http
         .webSocketClientFlow(
           request,
-          settings =
-            settings.withIdleTimeout(Duration.Inf).withTransport(new AbortableTransport(settings.transport, kill)),
+          settings = settings
+            .withIdleTimeout(Duration.Inf)
+            .withTransport(new AbortableTransport(delegate = settings.transport, kill = kill)),
         )
         .watchTermination(): (upgrade, done) =>
           val _ = closed.completeWith(done)
