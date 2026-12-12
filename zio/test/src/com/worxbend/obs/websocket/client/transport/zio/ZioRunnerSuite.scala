@@ -56,9 +56,9 @@ class ZioRunnerSuite extends FunSuite:
 
   test("interruption cancels the fiber and propagates promptly"):
     val started     = new CountDownLatch(1)
-    val cancelled   = new AtomicBoolean(false)
+    val cancelled   = new CountDownLatch(1)
     val interrupted = new AtomicBoolean(false)
-    val effect      = ZIO.succeed(started.countDown()) *> ZIO.never.onInterrupt(_ => ZIO.succeed(cancelled.set(true)))
+    val effect      = ZIO.succeed(started.countDown()) *> ZIO.never.onInterrupt(_ => ZIO.succeed(cancelled.countDown()))
     val waiting     = new Thread(() =>
       try
         ZioRunner.await(effect = effect)
@@ -76,9 +76,7 @@ class ZioRunnerSuite extends FunSuite:
       waiting.join(5000)
       assert(!waiting.isAlive, "Interrupted wait must finish promptly")
       assert(interrupted.get())
-      val deadline = 2.seconds.fromNow
-      while !cancelled.get() && deadline.hasTimeLeft() do Thread.sleep(5)
-      assert(cancelled.get(), "Interruption must cancel the underlying ZIO fiber")
+      assert(cancelled.await(2, SECONDS), "Interruption must cancel the underlying ZIO fiber")
     finally
       if waiting.isAlive then
         waiting.interrupt()

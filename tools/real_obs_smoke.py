@@ -257,7 +257,7 @@ def main():
             "Installing real OBS and private Xvfb in a mount-free disposable container...",
             flush=True,
         )
-        with (OUT / "install.log").open("w") as log:
+        with (OUT / "install.log").open("w", encoding="utf-8") as log:
             command(
                 name,
                 "sh",
@@ -319,7 +319,7 @@ def main():
         for phase in ("before-restart", "after-restart"):
             wait_ready(port)
             print(f"Running authenticated discovery and scene/event checks: {phase}", flush=True)
-            with (OUT / f"{phase}.log").open("w") as log:
+            with (OUT / f"{phase}.log").open("w", encoding="utf-8") as log:
                 run(
                     [str(ROOT / "mill"), "--no-server", "integration.test"],
                     cwd=ROOT,
@@ -328,7 +328,7 @@ def main():
                     stderr=subprocess.STDOUT,
                     timeout=600,
                 )
-            validate_phase_log((OUT / f"{phase}.log").read_text(), phase)
+            validate_phase_log((OUT / f"{phase}.log").read_text(encoding="utf-8"), phase)
             if phase == "before-restart":
                 restart_obs(name)
         version = command(
@@ -355,7 +355,7 @@ def main():
         remove_container(name)
     if evidence is not None:
         evidence["container_removed"] = True
-        (OUT / "evidence.json").write_text(json.dumps(evidence, indent=2))
+        (OUT / "evidence.json").write_text(json.dumps(evidence, indent=2), encoding="utf-8")
         print(
             f"Real OBS {version} smoke passed before and after restart. Evidence: {OUT}", flush=True
         )

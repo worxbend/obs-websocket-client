@@ -3,7 +3,7 @@ package com.worxbend.obs.websocket.client
 import com.worxbend.obs.websocket.client.protocol.{Protocol, WireMessage}
 import com.worxbend.obs.websocket.client.util.{Defect, TimedTake, Utf8}
 import ox.{forkDiscard, supervised, Ox}
-import com.worxbend.obs.websocket.client.SessionActor.closeUninterruptibly
+import com.worxbend.obs.websocket.client.SessionActor.{closeUninterruptibly, tellSafely}
 import ox.channels.{Actor, ActorRef, BufferCapacity, Channel, ChannelClosed}
 import scala.util.control.NonFatal
 
@@ -140,11 +140,10 @@ object ObsClient:
     try loop
     catch
       case NonFatal(cause) =>
-        logic.ask(
-          _.fail(error =
+        logic.tellSafely: state =>
+          state.fail(error =
             ObsError.InternalError(message = s"Transport $stage defect: ${Defect.describe(cause = cause)}")
           )
-        )
 
   // An interrupted blocked receive leaves Identified buffered, and a receive that completed but lost the deadline race
   // is recovered by TimedTake. This last poll catches a value queued after the receive was interrupted.

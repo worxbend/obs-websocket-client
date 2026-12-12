@@ -11,6 +11,7 @@ class MainSuite extends munit.FunSuite:
 
   test("swagger URL substitutes loopback for the IPv6 wildcard bind"):
     assertEquals(Main.swaggerUrl(host = "::", port = 8080), loopbackSwaggerUrl)
+    assertEquals(Main.swaggerUrl(host = "[::]", port = 8080), loopbackSwaggerUrl)
 
   test("swagger URL brackets an IPv6 host"):
     assertEquals(Main.swaggerUrl(host = "::1", port = 8080), "http://[::1]:8080/docs")

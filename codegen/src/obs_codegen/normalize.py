@@ -22,6 +22,7 @@ from .scala import quote
 from .schema import Overrides, Schema, SchemaEnum, SchemaField
 
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_NUMERIC_VALUE = re.compile(r"-?[0-9]+")
 _OBJECT_MEMBERS = frozenset(
     {
         "equals",
@@ -220,7 +221,7 @@ def _enum(enumeration: SchemaEnum) -> EnumDefinition:
     if "" in values:
         raise GenerationError(f"Enum {name} has an empty enum value (JSON null in the schema)")
     textual = tuple(
-        value for value in values if not (re.fullmatch(r"-?[0-9]+", value) or value.startswith("("))
+        value for value in values if not (_NUMERIC_VALUE.fullmatch(value) or value.startswith("("))
     )
     if textual and len(textual) != len(values):
         raise GenerationError(

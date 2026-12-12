@@ -1,6 +1,7 @@
 package com.worxbend.obs.websocket.client.integration
 
 import com.worxbend.obs.websocket.client.{EventSubscriptions, Next, ObsConfig, ObsError, PasswordProvider}
+import com.worxbend.obs.websocket.client.protocol.enums.WebSocketCloseCode
 import com.worxbend.obs.websocket.client.protocol.events.CurrentProgramSceneChanged
 import com.worxbend.obs.websocket.client.protocol.requests.{
   CreateScene,
@@ -20,6 +21,7 @@ import scala.util.Using
 /** Opt-in discovery plus separately enabled disposable scene mutations; absence is an explicit skip. */
 class RealObsSuite extends FunSuite:
   private val disposableObsRequired: String = "Disposable OBS is required"
+  private val authenticationFailedCode: Int = WebSocketCloseCode.AuthenticationFailed.value.toInt
 
   private def requireDisposable(): Unit =
     assume(sys.env.get("OBS_INTEGRATION_DISPOSABLE").contains("true"), disposableObsRequired)
@@ -40,9 +42,9 @@ class RealObsSuite extends FunSuite:
       PasswordProvider.fixed(value = Some(s"deliberately-wrong-${UUID.randomUUID()}"))
     )
     SttpObsClient.connect(config = config)(_ => ()) match
-      case Left(ObsError.Authentication(_, Some(4009))) => ()
-      case other => fail(s"Expected OBS authentication rejection with code 4009, received $other")
-    println("Verified incorrect-password authentication rejection with close code 4009")
+      case Left(ObsError.Authentication(_, Some(code))) if code == authenticationFailedCode => ()
+      case other => fail(s"Expected OBS authentication rejection with code $authenticationFailedCode, received $other")
+    println(s"Verified incorrect-password authentication rejection with close code $authenticationFailedCode")
 
   test("disposable real OBS authenticates and returns version and scenes"):
     requireDisposable()
@@ -113,19 +115,16 @@ class RealObsSuite extends FunSuite:
           s"Disposable scene cleanup failed: restore=$restored, remove=$removed",
         )
       Using.resource(TemporaryScene(name = temporary)): _ =>
-        val observed = session.withEvents(eventTypes = Set("CurrentProgramSceneChanged")): events =>
+        val observed = session.withEvents(selector = CurrentProgramSceneChanged.selector): events =>
           val _ = session
             .request(request = SetCurrentProgramScene(sceneName = Field.Value(value = temporary)))
             .orFail(step = "Scene switch")
-          val event = timeoutOption(config.requestTimeout)(events.next())
+          val changed = timeoutOption(config.requestTimeout)(events.next())
             .getOrElse(fail("Scene event deadline exceeded")) match
             case Next.Item(event)   => event
             case Next.Failed(error) => fail(s"Scene subscription failed: $error")
             case Next.Ended         => fail("Scene subscription ended")
-          event match
-            case changed: CurrentProgramSceneChanged =>
-              assertEquals(changed.sceneName, temporary)
-            case other => fail(s"Expected typed scene event, received ${other.eventType}")
+          assertEquals(changed.sceneName, temporary)
           val switched =
             session
               .request(request = GetSceneList())

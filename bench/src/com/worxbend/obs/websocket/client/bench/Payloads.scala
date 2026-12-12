@@ -14,12 +14,14 @@ private[bench] object Payloads:
     val items = (1 to 12).map(sceneItem).mkString(",")
     s"""{"op":5,"d":{"eventType":"SceneItemEnableStateChanged","eventIntent":4,"eventData":{"sceneName":"main","sceneItems":[$items],"batchId":"a1b2c3d4e5f6","obsWebSocketVersion":"5.6.3","platform":"linux"}}}"""
 
+  private val LargeAsciiBytes: Int = 64 * 1024
+
   /** ~64 KiB of ASCII, standing in for a large batched event. */
   val largeAscii: String =
     val chunk   = s"""{"key":"value","nested":{"list":[1,2,3,4,5],"flag":false},"padding":"${"x" * 96}"},"""
-    val builder = new StringBuilder(64 * 1024 + 16)
+    val builder = new StringBuilder(LargeAsciiBytes + 16)
     builder.append('[')
-    while builder.length < 64 * 1024 do builder.append(chunk)
+    while builder.length < LargeAsciiBytes do builder.append(chunk)
     builder.append("null]").toString
 
   /** Multi-byte-heavy text: CJK (3-byte UTF-8) and emoji (4-byte surrogate pairs). */

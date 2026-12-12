@@ -86,11 +86,22 @@ class Fs2DispatcherSuite extends FunSuite:
     finally release.unsafeRunSync()
 
   test("a failed allocation publishes nothing to release and returns once cancellation completes"):
-    val _ = Thread.interrupted()
-    Fs2Dispatcher.releaseInterruptedAllocation(
-      pollPublished = () => Some(Failure(new IllegalStateException("allocation failed"))),
-      cancel        = () => Future.successful(()),
-    )
+    val started    = new CountDownLatch(1)
+    val cancelGate = Promise[Unit]()
+    inBackground(gate = cancelGate)(
+      Fs2Dispatcher.releaseInterruptedAllocation(
+        pollPublished = () => Some(Failure(new IllegalStateException("allocation failed"))),
+        cancel        = () =>
+          started.countDown()
+          cancelGate.future,
+      )
+    ): (waiting, outcome) =>
+      assert(started.await(2, TimeUnit.SECONDS))
+      waiting.join(100)
+      assert(waiting.isAlive, "Failed allocation must still await cancellation")
+      val _ = cancelGate.success(())
+      waiting.join(2000)
+      assertEquals(outcome.value, Some(Success(())))
 
   /** Runs `body` on a background thread and records its outcome. Opens `gate` and stops the thread afterwards. */
   private def inBackground(gate: Promise[Unit])(body: => Unit)(supervise: (Thread, Future[Unit]) => Unit): Unit =
@@ -98,6 +109,7 @@ class Fs2DispatcherSuite extends FunSuite:
     val thread  = new Thread(() =>
       val _ = outcome.complete(Try(body))
     )
+    thread.setDaemon(true)
     thread.start()
     try supervise(thread, outcome.future)
     finally

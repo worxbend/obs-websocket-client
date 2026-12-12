@@ -3,7 +3,7 @@ package com.worxbend.obs.websocket.client.server
 import com.worxbend.obs.websocket.client.ObsConfig
 import java.net.{InetAddress, URI}
 import java.nio.file.Paths
-import ox.*
+import ox.{never, useInScope, ExitCode, Ox, OxApp}
 import org.slf4j.LoggerFactory
 import pureconfig.ConfigSource
 import _root_.sttp.tapir.server.netty.sync.{NettySyncServer, NettySyncServerBinding}
@@ -22,7 +22,7 @@ object Main extends OxApp:
     Configuration.load(source = configSource(args = args)) match
       case Left(error) =>
         logger.error("Invalid server configuration: {}", error)
-        ExitCode.Failure(1)
+        ExitCode.Failure(exitCode = 1)
       case Right(config) => serve(config = config)
 
   private[server] def configSource(args: Seq[String]): ConfigSource =
@@ -57,5 +57,6 @@ object Main extends OxApp:
     new URI("http", null, reachable, port, "/docs", null, null).toString
 
   private def isAnyLocal(host: String): Boolean =
-    try InetAddress.ofLiteral(host).isAnyLocalAddress
+    val bare = host.stripPrefix("[").stripSuffix("]")
+    try InetAddress.ofLiteral(bare).isAnyLocalAddress
     catch case _: IllegalArgumentException => false

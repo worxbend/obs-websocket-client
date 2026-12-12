@@ -5,7 +5,7 @@ import cats.effect.unsafe.IORuntime
 import com.worxbend.obs.websocket.client.transport.FutureAwait
 import java.util.concurrent.ExecutionException
 import scala.util.{Failure, Success, Try}
-import scala.util.control.NonFatal
+import scala.util.control.ControlThrowable
 
 /** Runs backend effects on the shared global cats-effect runtime while presenting the blocking `ObsTransport` seam.
   * cats-effect's cancelable future publishes success, error, and independent cancellation, including completion of
@@ -40,7 +40,12 @@ private[fs2] object Fs2Runner:
     case Success(value) => value
     case Failure(error) => throw boxedFatal(error = error).getOrElse(error)
 
-  /** The fatal cause Promise wrapped in an `ExecutionException`, if any. */
+  /** The fatal cause Promise wrapped in an `ExecutionException`, if any. Mirrors `scala.concurrent.impl.Promise.resolve`.
+    */
   private def boxedFatal(error: Throwable): Option[Throwable] = error match
-    case execution: ExecutionException => Option(execution.getCause).filterNot(NonFatal(_))
+    case execution: ExecutionException => Option(execution.getCause).filter(boxedByPromise)
     case _                             => None
+
+  private def boxedByPromise(cause: Throwable): Boolean = cause match
+    case _: Error | _: InterruptedException | _: ControlThrowable => true
+    case _                                                        => false

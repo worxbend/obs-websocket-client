@@ -44,13 +44,17 @@ class Fs2RunnerSuite extends FunSuite:
   test("only the outer fatal failure channel is unboxed"):
     val wrapped  = new ExecutionException(new LinkageError("fatal"))
     val ordinary = intercept[ExecutionException]:
-      Fs2Runner.completed[Int](Success(Left(wrapped)))
+      Fs2Runner.completed[Int](outcome = Success(Left(wrapped)))
     assert(ordinary eq wrapped)
 
   test("unwrap rethrows a Promise-boxed fatal cause bare"):
     val fatal = new LinkageError("fatal")
     assert(thrownFatal(body = Fs2Runner.unwrap[Int](outcome = Failure(new ExecutionException(fatal)))).exists(_ eq
       fatal))
+    val assertion = new AssertionError("boxed assertion")
+    val thrown    = intercept[AssertionError]:
+      Fs2Runner.unwrap[Int](outcome = Failure(new ExecutionException(assertion)))
+    assert(thrown eq assertion)
     assertEquals(Fs2Runner.unwrap(outcome = Success(5)), 5)
 
   test("interruption does not wait for native cancellation finalizers"):
@@ -109,6 +113,7 @@ class Fs2RunnerSuite extends FunSuite:
         val _ = Fs2Runner.await(effect = effect)
       catch case _: InterruptedException => interrupted.set(true)
     )
+    waiting.setDaemon(true)
     waiting.start()
     try
       assert(started.await(2, TimeUnit.SECONDS))

@@ -1,9 +1,10 @@
 package com.worxbend.obs.websocket.client
 
-import com.worxbend.obs.websocket.client.protocol.*
+import com.worxbend.obs.websocket.client.protocol.{Event, EventSelector, JsonObject, RawRequest, Request, RequestApi}
 import com.worxbend.obs.websocket.client.SessionActor.{askOrClosed, closeUninterruptibly}
+import com.worxbend.obs.websocket.client.util.TimedTake
 import ox.channels.{ActorRef, Channel}
-import ox.{sleep, timeoutOption, uninterruptible}
+import ox.{sleep, uninterruptible}
 import java.util.concurrent.atomic.AtomicLong
 import scala.concurrent.duration.FiniteDuration
 
@@ -118,7 +119,7 @@ final class ObsSession private[client] (
   private def retryReadyWithin[A](budget: FiniteDuration, policy: ReadinessPolicy, operation: String)(
     run: => Either[ObsError, A]
   ): Either[ObsError, A] =
-    val outcome = timeoutOption(budget)(retryReady(policy = policy)(run = run))
+    val outcome = TimedTake.within(timeout = budget)(take = retryReady(policy = policy)(run = run))
     outcome.getOrElse(Left(ObsError.Timeout(operation = operation)))
 
   private def retryReady[A](policy: ReadinessPolicy)(run: => Either[ObsError, A]): Either[ObsError, A] =

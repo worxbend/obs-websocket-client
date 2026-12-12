@@ -8,19 +8,18 @@ private[protocol] object NestedFields:
       fields = dotted.toVector
         .sortBy(_._1)
         .foldLeft(parents):
-          case (current, (path, value)) => put(fields = current, path = path.split('.').toList, value = value)
+          case (current, (path, value)) => put(fields = current, path = path, value = value)
     )
 
-  private def put(fields: Map[String, JsonValue], path: List[String], value: JsonValue): Map[String, JsonValue] =
-    path match
-      case Nil            => fields
-      case key :: Nil     => fields.updated(key, value)
-      case parent :: rest =>
+  private def put(fields: Map[String, JsonValue], path: String, value: JsonValue): Map[String, JsonValue] =
+    splitFirst(name = path) match
+      case None                  => fields.updated(path, value)
+      case Some((parent, child)) =>
         fields.get(parent) match
           case None =>
-            fields.updated(parent, JsonObject(fields = put(fields = Map.empty, path = rest, value = value)))
+            fields.updated(parent, JsonObject(fields = put(fields = Map.empty, path = child, value = value)))
           case Some(obj: JsonObject) =>
-            fields.updated(parent, JsonObject(fields = put(fields = obj.fields, path = rest, value = value)))
+            fields.updated(parent, JsonObject(fields = put(fields = obj.fields, path = child, value = value)))
           // Preserve an invalid explicit parent so request validation rejects it instead of silently repairing it.
           case Some(_) => fields
 

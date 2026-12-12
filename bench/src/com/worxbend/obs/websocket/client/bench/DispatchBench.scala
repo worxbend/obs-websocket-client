@@ -1,7 +1,16 @@
 package com.worxbend.obs.websocket.client.bench
 
-import com.worxbend.obs.websocket.client.*
-import com.worxbend.obs.websocket.client.protocol.*
+import com.worxbend.obs.websocket.client.{
+  ConnectionMetadata,
+  ConnectionState,
+  EventRepresentation,
+  ObsConfig,
+  ObsError,
+  OverflowPolicy,
+  SessionDiagnostic,
+  SessionLogic,
+}
+import com.worxbend.obs.websocket.client.protocol.{Event, WireMessage}
 import com.worxbend.obs.websocket.client.util.Utf8
 import java.util.concurrent.atomic.AtomicLong
 import org.openjdk.jmh.annotations.*
@@ -18,15 +27,17 @@ class DispatchBench extends ThroughputBench:
   @Param(Array("0", "1"))
   var diagnostics: Int = 0
 
-  private var logic: SessionLogic                        = scala.compiletime.uninitialized
-  private var message: WireMessage                       = scala.compiletime.uninitialized
-  private var bytes: Int                                 = 0
-  private var events: Array[Channel[Event]]              = scala.compiletime.uninitialized
-  private var records: Array[Channel[SessionDiagnostic]] = scala.compiletime.uninitialized
+  private val channelCapacity: Int = 4
+
+  private var logic: SessionLogic                         = scala.compiletime.uninitialized
+  private var decodedEvent: Either[ObsError, WireMessage] = scala.compiletime.uninitialized
+  private var bytes: Int                                  = 0
+  private var events: Array[Channel[Event]]               = scala.compiletime.uninitialized
+  private var records: Array[Channel[SessionDiagnostic]]  = scala.compiletime.uninitialized
 
   @Setup(Level.Trial)
   def setup(): Unit =
-    val outgoing   = Channel.buffered[WireMessage](4)
+    val outgoing   = Channel.buffered[WireMessage](channelCapacity)
     val identified = Channel.buffered[Either[ObsError, ConnectionMetadata]](1)
     logic = new SessionLogic(
       config                 = ObsConfig(),
@@ -40,7 +51,7 @@ class DispatchBench extends ThroughputBench:
     require(logic.incoming(message = decoded(text = identifiedFrame)), "identify must complete")
     require(logic.phase == ConnectionState.Ready, "session must be ready")
     events = Array.tabulate(subscribers): index =>
-      val channel = Channel.buffered[Event](4)
+      val channel = Channel.buffered[Event](channelCapacity)
       required(
         result = logic.subscribe(
           id             = s"e$index",
@@ -54,15 +65,15 @@ class DispatchBench extends ThroughputBench:
       )
       channel
     records = Array.tabulate(diagnostics): index =>
-      val channel = Channel.buffered[SessionDiagnostic](4)
+      val channel = Channel.buffered[SessionDiagnostic](channelCapacity)
       required(
         result = logic.subscribeDiagnostics(id = s"d$index", channel = channel, dropped = new AtomicLong(0L)),
         what   = "diagnostic subscription must register",
       )
       channel
-    message = decoded(text = Frames.event)
-    bytes   = Utf8.recordedLength(encodedBytes = Utf8.encodedLength(text = Frames.event))
-    require(logic.received(bytes = bytes, decoded = Right(message)), "event frame must be accepted")
+    decodedEvent = Right(decoded(text = Frames.event))
+    bytes        = Utf8.recordedLength(encodedBytes = Utf8.encodedLength(text = Frames.event))
+    require(logic.received(bytes = bytes, decoded = decodedEvent), "event frame must be accepted")
     (events.iterator ++ records.iterator).foreach: channel =>
       channel.tryReceiveOrClosed() match
         case null | _: ChannelClosed => throw new IllegalStateException("every subscriber must receive the event frame")
@@ -71,7 +82,7 @@ class DispatchBench extends ThroughputBench:
 
   @Benchmark
   def received(bh: Blackhole): Unit =
-    bh.consume(logic.received(bytes = bytes, decoded = Right(message)))
+    bh.consume(logic.received(bytes = bytes, decoded = decodedEvent))
     var index = 0
     while index < events.length do
       bh.consume(events(index).tryReceiveOrClosed())

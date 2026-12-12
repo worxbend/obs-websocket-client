@@ -2,8 +2,9 @@ package com.worxbend.obs.websocket.client
 
 import com.worxbend.obs.websocket.client.protocol.{JsonObject, WireMessage}
 import com.worxbend.obs.websocket.client.SessionActor.{askOrClosed, tellSafely}
+import com.worxbend.obs.websocket.client.util.TimedTake
 import ox.channels.{ActorRef, Channel}
-import ox.{discard, timeoutOption, uninterruptible}
+import ox.{discard, uninterruptible}
 import scala.concurrent.duration.{Duration, DurationLong, FiniteDuration}
 
 /** Owns one request's total registration/wait budget and unconditional owner-checked cancellation.
@@ -54,22 +55,23 @@ final private[client] class RequestExchange(
       val remaining = budget - (dependencies.nanoTime() - started).nanos
       val completed = (if remaining <= Duration.Zero then None
                        else
-                         timeoutOption(remaining):
+                         TimedTake.within(timeout = remaining):
                            val prepared = message(id)
                            submitted = true
                            logic
-                             .askOrClosed(state =>
-                               registerInActor(
-                                 state          = state,
-                                 id             = id,
-                                 requestType    = requestType,
-                                 responseOpcode = responseOpcode,
-                                 prepared       = prepared,
-                                 reply          = reply,
-                                 admission      = admission,
-                                 started        = started,
-                                 budget         = budget,
-                               )
+                             .askOrClosed(f =
+                               state =>
+                                 registerInActor(
+                                   state          = state,
+                                   id             = id,
+                                   requestType    = requestType,
+                                   responseOpcode = responseOpcode,
+                                   prepared       = prepared,
+                                   reply          = reply,
+                                   admission      = admission,
+                                   started        = started,
+                                   budget         = budget,
+                                 )
                              )
                              .flatMap(_ => reply.receive())
       ).getOrElse(reply.tryReceive().getOrElse(Left(ObsError.Timeout(operation = requestType))))
